@@ -249,7 +249,7 @@ async fn delete_file(
     Path(id): Path<Uuid>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    files::delete_upload(&state.pool, state.objects.as_ref(), user_id, id).await?;
+    files::delete_upload(&state.pool, user_id, id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

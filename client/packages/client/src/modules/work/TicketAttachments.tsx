@@ -3,8 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Ticket } from '@penfii/contracts'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { useSession } from '../identity'
 import { canDetachAttachment } from '../spaces/capabilities'
 import { AttachButton } from '../files/AttachButton'
@@ -13,6 +13,7 @@ import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
 import { TrashIcon } from '../../design/icons'
 import { IconButton, useConfirm } from '../../design/ui'
+import { QueryError } from '../../ui/QueryError'
 
 export type TicketAttachmentHandle = { addFiles: (files: File[]) => void }
 
@@ -49,7 +50,7 @@ export const TicketAttachments = forwardRef<TicketAttachmentHandle, { ticket: Ti
     <section id="ticket-attachments" className="ticket-section ticket-attachments">
       <h3>{t('work.attachments.title')}</h3>
       <FileDropZone onFiles={addFiles} disabled={!canEdit} className="ticket-attachments-body">
-        {attachments.isError ? <p className="board-error" role="alert">{t('work.attachments.loadError')}</p> : null}
+        {attachments.isError ? <QueryError query={attachments} message={t('work.attachments.loadError')} compact /> : null}
         {attachments.isSuccess && items.length === 0 && uploads.length === 0 ? (
           <p className="hint">{canEdit ? t('work.attachments.drop') : t('work.attachments.empty')}</p>
         ) : null}

@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Conversation, ConversationChange, Message, ServerFrame } from '@penfii/contracts'
-import { ApiError } from '@penfii/api-client'
+import type { Conversation, ConversationChange, Message, ConversationFrame, HeartbeatFrame, ReceivedFrame } from '@penfii/contracts'
+import { ApiError, isApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { openLiveSocket, type LiveSocket } from '../../realtime/liveSocket'
+import { readUntilAnswered, wakeReads } from '../../realtime/retryRead'
 import { readAllChanges } from './realtime'
 
 type LiveContextValue = {
@@ -14,17 +15,19 @@ type LiveContextValue = {
   /** Conversation snapshot taken before the socket opens. Null until that read finishes. */
   snapshot: Conversation | null
   snapshotError: unknown
+  /** Starts the first read again now (the person asked): the error is taken off until it is answered. */
+  retrySnapshot: () => void
   catalog: ReadonlyMap<string, Message>
   publish: (messages: readonly Message[]) => void
 }
 
 const LiveContext = createContext<LiveContextValue | null>(null)
 
-function parseFrame(data: string): ServerFrame | null {
+function parseFrame(data: string): Exclude<ConversationFrame, HeartbeatFrame> | null {
   try {
     const value = JSON.parse(data) as unknown
     if (typeof value !== 'object' || value === null) return null
-    const frame = value as Partial<ServerFrame>
+    const frame = value as ReceivedFrame<ConversationFrame>
     if (frame.v !== 1) return null
     if (frame.type === 'resync_required') return { v: 1, type: 'resync_required' }
     if (
@@ -48,12 +51,12 @@ function parseFrame(data: string): ServerFrame | null {
   }
 }
 
-function asChange(frame: Extract<ServerFrame, { type: 'conversation.change' }>): ConversationChange {
+function asChange(frame: Extract<ConversationFrame, { type: 'conversation.change' }>): ConversationChange {
   return {
     conversationId: frame.conversationId,
     changeSeq: frame.changeSeq,
     messageId: frame.messageId,
-    messageVersion: frame.messageVersion,
+    messageVersion: frame.messageVersion ?? 0,
     changeKind: frame.changeKind,
   }
 }
@@ -101,8 +104,15 @@ export function ConversationLiveProvider({
     })
   }, [])
 
+  const [attempt, setAttempt] = useState(0)
+  const retrySnapshot = useCallback(() => {
+    setSnapshotError(null)
+    setAttempt((count) => count + 1)
+  }, [])
+
   useEffect(() => {
     const epoch = generation.current
+    const abort = new AbortController()
     let live: LiveSocket | null = null
     let closed = false
     let flushTimer = 0
@@ -131,7 +141,15 @@ export function ConversationLiveProvider({
       if (frame.type === 'resync_required') {
         setResyncCount((count) => count + 1)
         const from = afterRef.current
-        void readAllChanges(conversationId, from)
+        const catchUp = () => readAllChanges(conversationId, from).catch(async (caught: unknown) => {
+          if (!(isApiError(caught) && caught.code === 'resync_required')) throw caught
+          // The server no longer holds the changes that far back: start from the conversation as it is now.
+          const conversation = await api.getConversation(conversationId)
+          afterRef.current = conversation.lastChangeSeq
+          setResyncCount((count) => count + 1)
+          return []
+        })
+        void readUntilAnswered(catchUp, abort.signal)
           .then((caughtUp) => {
             if (generation.current !== epoch) return
             enqueue(caughtUp)
@@ -141,8 +159,9 @@ export function ConversationLiveProvider({
       }
       enqueue([asChange(frame)])
     }
-    void api
-      .getConversation(conversationId)
+    void readUntilAnswered(() => api.getConversation(conversationId), abort.signal,
+      // Said once, and kept while the read is tried again, so the screen does not blink.
+      (caught) => setSnapshotError((current: unknown) => current ?? caught))
       .then((conversation) => {
         if (closed || generation.current !== epoch) return
         afterRef.current = conversation.lastChangeSeq
@@ -155,6 +174,7 @@ export function ConversationLiveProvider({
           hello: () => ({ v: 1, type: 'hello', afterChangeSeq: afterRef.current }),
           probe: () => api.getConversation(conversationId),
           onFrame,
+          onOpen: wakeReads,
           // The person lost this conversation (removed from the channel or the Project): a normal end, said as "cannot
           // open" like a refused read, with no failed request.
           onStop: (status) => {
@@ -169,11 +189,12 @@ export function ConversationLiveProvider({
       })
     return () => {
       closed = true
+      abort.abort()
       live?.close()
       window.clearTimeout(flushTimer)
       bufferRef.current = []
     }
-  }, [conversationId])
+  }, [attempt, conversationId])
 
   const value = useMemo<LiveContextValue>(() => {
     return {
@@ -182,10 +203,11 @@ export function ConversationLiveProvider({
       changes,
       snapshot,
       snapshotError,
+      retrySnapshot,
       catalog,
       publish,
     }
-  }, [catalog, changes, publish, resyncCount, snapshot, snapshotError])
+  }, [catalog, changes, publish, resyncCount, retrySnapshot, snapshot, snapshotError])
 
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>
 }

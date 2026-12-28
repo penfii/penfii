@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { APIRequestContext } from '@playwright/test'
 import { accountA } from '../support/accounts'
-import { apiAs } from '../support/api'
+import { apiAs, call } from '../support/api'
 import { expect, test } from '../support/test'
 
 // PFI-103 (docs/markdown/consumers.md, Templates): a template's Markdown is edited and deleted in the web app. The
@@ -9,13 +8,6 @@ import { expect, test } from '../support/test'
 // asks first and leaves that document as it is.
 
 const headers = { 'x-penfii-client': '1' }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 type Doc = { id: string; contentMd: string }
 type Template = { id: string; name: string; contentMd: string; version: number }

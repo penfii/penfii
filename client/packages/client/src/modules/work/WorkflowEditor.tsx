@@ -11,15 +11,15 @@ import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
 import { notify } from '../../design/notices'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
-import { QueryError } from '../../ui/QueryError'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
+import { QueryError, lostRead } from '../../ui/QueryError'
 import { UnsavedBlocker, type UnsavedCopy } from '../../ui/UnsavedBlocker'
 import { ResizablePanel } from '../../shell/ResizablePanel'
 import { errorCode, errorDetails } from './ticketModel'
 import { StatePanel, StatesList, dirtyStates, sortStates, ticketCounts, useStateCommands, nameTaken, type StateEdits, type StateEdit } from './workflowStates'
 import { MOBILE_MAX_WIDTH, STACKED_MAX_WIDTH } from '../../design/layout'
-import { markOwnRefresh, refreshOwn } from './ownWrites'
+import { markOwnRefresh, refreshOwn } from '../../data/ownWrites'
 import {
   FIELD_RULE_FIELDS, HIERARCHY_KINDS, fieldRule, isValueless, opsFor, INPUT_FIELDS, PRIORITY_VALUES, RESTRICT_KINDS,
   bodyOf, deadEnds, exitTransitions, inGroup, issuesFor, layoutStates, newTransition, ruleCounts, sameBody, withGroup,
@@ -259,7 +259,7 @@ function WorkflowEditorBody({ workspaceId, projectId }: { workspaceId: string; p
     return draftUnsaved ? saveDraft() : true
   }, [locked, stateDirty, states, edits, commands, setStateEdit, draftUnsaved, saveDraft])
 
-  if (definition.isError) return <div className="page-scroll"><QueryError query={definition} /></div>
+  if (lostRead(definition)) return <div className="page-scroll"><QueryError query={definition} /></div>
   if (!def || !body || !saved) return <div className="page-scroll"><p className="hint">{t('loading')}</p></div>
 
   const name = (id: string | null) => (id === null ? t('wfe.from.any') : (states.find((s) => s.id === id)?.name ?? '?'))
@@ -295,8 +295,8 @@ function WorkflowEditorBody({ workspaceId, projectId }: { workspaceId: string; p
       {restored && draftTab ? <p className="hint wfe-note" role="status">{t('wfe.draft.restored')}</p> : null}
       {dangling > 0 ? (
         <p className="wfe-note wfe-dangling" role="alert">
-          {t('wfe.draft.dangling', { count: String(dangling) })}{' '}
-          {manage ? <Button variant="secondary" onClick={() => update((c) => ({ ...c, transitions: c.transitions.filter((item) => (item.fromStatusId === null || knownStates.has(item.fromStatusId)) && knownStates.has(item.toStatusId)) }))}>{t('wfe.draft.dangling.remove', { count: String(dangling) })}</Button> : null}
+          {t('wfe.draft.dangling', { count: dangling })}{' '}
+          {manage ? <Button variant="secondary" onClick={() => update((c) => ({ ...c, transitions: c.transitions.filter((item) => (item.fromStatusId === null || knownStates.has(item.fromStatusId)) && knownStates.has(item.toStatusId)) }))}>{t('wfe.draft.dangling.remove', { count: dangling })}</Button> : null}
         </p>
       ) : null}
       <div role="tablist" className="wfe-tabs" aria-label={t('wfe.tabs')}>
@@ -764,14 +764,14 @@ function ReviewDialog({ review, body, states, onChange, onApply, onClose, onAddE
   }
   const unacknowledged = report?.warnings.filter((warning) => !covered(warning.code) && !review.acknowledged.has(warning.code)) ?? []
   const ready = report !== null && report.valid && unacknowledged.length === 0 && endsConfirmed && finalsAnswered && !review.applying
-  const why = (state: WorkflowState) => [state.isInitial ? t('wfe.review.ends.start') : null, tickets(state.id) > 0 ? t('wfe.review.ends.tickets', { count: String(tickets(state.id)) }) : null].filter(Boolean).join(' · ') || t('wfe.review.ends.reached')
+  const why = (state: WorkflowState) => [state.isInitial ? t('wfe.review.ends.start') : null, tickets(state.id) > 0 ? t('wfe.review.ends.tickets', { count: tickets(state.id) }) : null].filter(Boolean).join(' · ') || t('wfe.review.ends.reached')
   return (
     <Dialog open title={t('wfe.review.title')} onClose={() => { if (!review.applying) onClose() }} size="md">
       {review.state === 'checking' ? <p className="hint" role="status">{t('wfe.review.checking')}</p> : null}
       {review.failed ? <p className="form-error" role="alert">{t('wfe.apply.failed')}</p> : null}
       {report ? (
         <div className="wfe-review">
-          <p>{t('wfe.review.impact', { added: String(report.impact.added), removed: String(report.impact.removed), changed: String(report.impact.changed) })}</p>
+          <p>{t('wfe.review.impact', { added: report.impact.added, removed: report.impact.removed, changed: report.impact.changed })}</p>
           {report.errors.length > 0 ? (
             <section aria-label={t('wfe.review.errors')}>
               <h3>{t('wfe.review.errors')}</h3>
@@ -832,7 +832,7 @@ function ReviewDialog({ review, body, states, onChange, onApply, onClose, onAddE
           <section aria-label={t('wfe.review.states')}>
             <h3>{t('wfe.review.states')}</h3>
             <ul>
-              {report.impact.states.map((state) => <li key={state.id}><strong>{state.name}</strong> — {t('wfe.review.paths', { tickets: String(state.tickets), before: String(state.pathsOutBefore), after: String(state.pathsOutAfter) })}</li>)}
+              {report.impact.states.map((state) => <li key={state.id}><strong>{state.name}</strong> — {t('wfe.review.paths', { tickets: state.tickets, before: state.pathsOutBefore, after: state.pathsOutAfter })}</li>)}
             </ul>
           </section>
         </div>

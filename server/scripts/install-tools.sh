@@ -4,8 +4,8 @@
 # `cargo install --locked`. Bump a version together with its checksums.
 set -euo pipefail
 
-DENY_VERSION=0.20.2
-SHEAR_VERSION=1.14.0
+DENY_VERSION=0.22.3
+SHEAR_VERSION=1.14.1
 SQLX_VERSION=0.8.6
 BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
 
@@ -24,12 +24,12 @@ fetch() ( # name url sha256 path-in-archive
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)
     arch=x86_64
-    deny_sha=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
-    shear_sha=9004df4eb031a456026c4326ae0d0ce545321527a67be90f4524c1be729dc40e ;;
+    deny_sha=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+    shear_sha=7b4cec5ec12e22717670721ace1edbd97a65cb9e08864466d292a3009bb85d1a ;;
   Linux-aarch64)
     arch=aarch64
-    deny_sha=995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d
-    shear_sha=d83f7c5b02c4c237d0454697c12df041df0bd83ffecc1aba46c6e06315fd47e1 ;;
+    deny_sha=7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d
+    shear_sha=7b8c61cca4f2628cbc847ba4dfda37924b8dd2dba8ba19fe4107797f87e6b3ea ;;
   *) arch="" ;;
 esac
 

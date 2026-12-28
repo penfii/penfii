@@ -588,7 +588,7 @@ async fn t24_a_doc_comment_notifies_only_mentioned_people_who_can_read_the_page(
 }
 
 //  the `doc` kind
-fn doc_with(blocks: Value) -> Value {
+pub(super) fn doc_with(blocks: Value) -> Value {
     json!({"schema":"penfii.doc","version":1,"blocks": blocks})
 }
 

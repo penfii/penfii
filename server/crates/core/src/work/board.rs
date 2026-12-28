@@ -399,7 +399,8 @@ pub async fn ticket_change_visible(
     change_kind: &str,
     actor_id: Uuid,
 ) -> Result<bool, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     require_project_role(&mut conn, project_id, actor_id, false).await?;
     let row: Option<(Uuid, Option<Uuid>)> =
         sqlx::query_as("SELECT project_id, channel_id FROM penfii.tickets WHERE id=$1")
@@ -467,7 +468,8 @@ pub async fn ticket_readable(
     actor_id: Uuid,
     ticket_id: Uuid,
 ) -> Result<Uuid, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     readable_home(&mut conn, ticket_id, actor_id, true)
         .await?
         .ok_or(CoreError::NotFound)
@@ -480,7 +482,8 @@ pub async fn ticket_announceable(
     actor_id: Uuid,
     ticket_id: Uuid,
 ) -> Result<Option<Uuid>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     readable_home(&mut conn, ticket_id, actor_id, false).await
 }
 
@@ -491,7 +494,8 @@ pub async fn project_readable(
     project_id: Uuid,
     actor_id: Uuid,
 ) -> Result<(), CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     require_project_role(&mut conn, project_id, actor_id, false).await?;
     Ok(())
 }
@@ -572,7 +576,7 @@ pub async fn create_project_label_keyed(
         color: row.try_get("color")?,
         group_id: None,
     };
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor_id),

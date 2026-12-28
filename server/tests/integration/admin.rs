@@ -530,7 +530,7 @@ async fn disabling_an_account_ends_every_session_and_blocks_sign_in(pool: PgPool
     );
 
     // The operator's switch (admin-cli) does the same when no owner can act.
-    penfii_core::admin::operator_set_account_disabled(&env.pool, &member.email, true)
+    penfii_core::accounts::operator_set_account_disabled(&env.pool, &member.email, true)
         .await
         .unwrap();
     assert_eq!(env.get(&back, "/v1/me").await.0, StatusCode::UNAUTHORIZED);
@@ -538,7 +538,7 @@ async fn disabling_an_account_ends_every_session_and_blocks_sign_in(pool: PgPool
         login(&env.app, &member.email, PASSWORD).await.0,
         StatusCode::UNAUTHORIZED
     );
-    penfii_core::admin::operator_set_account_disabled(&env.pool, &member.email, false)
+    penfii_core::accounts::operator_set_account_disabled(&env.pool, &member.email, false)
         .await
         .unwrap();
     assert_eq!(
@@ -546,7 +546,7 @@ async fn disabling_an_account_ends_every_session_and_blocks_sign_in(pool: PgPool
         StatusCode::OK
     );
     assert!(
-        penfii_core::admin::operator_set_account_disabled(&env.pool, "nobody@penfii.test", true)
+        penfii_core::accounts::operator_set_account_disabled(&env.pool, "nobody@penfii.test", true)
             .await
             .is_err()
     );
@@ -2324,6 +2324,31 @@ async fn deleting_a_department_moves_its_teams_and_sub_departments_up_one_level(
             "{expected} {actions:?}"
         );
     }
+    // Every row about a department names it, also one about a department that is gone.
+    let (_, audit) = env
+        .get(
+            &env.owner,
+            &format!("/v1/workspaces/{}/audit?action=department.", env.ws),
+        )
+        .await;
+    let mut named: Vec<(&str, Option<&str>)> = audit["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["action"].as_str().unwrap(), row["targetLabel"].as_str()))
+        .collect();
+    named.sort_unstable();
+    assert_eq!(
+        named,
+        [
+            ("department.created", Some("Dev")),
+            ("department.created", Some("Infra")),
+            ("department.created", Some("Ops")),
+            ("department.created", Some("Product")),
+            ("department.deleted", Some("Dev")),
+            ("department.deleted", Some("Ops")),
+        ]
+    );
 }
 
 #[sqlx::test(migrations = false)]

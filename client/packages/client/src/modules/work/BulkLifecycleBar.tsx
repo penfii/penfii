@@ -1,4 +1,5 @@
 import type { BulkResult } from '@penfii/contracts'
+import { selectedText } from './BulkBar'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { BulkResultView } from './BulkBar'
@@ -12,6 +13,7 @@ import { ArchiveExcluded } from './archiveFeedback'
  */
 export function BulkLifecycleBar({
   count,
+  hidden = 0,
   plan,
   scope,
   running,
@@ -22,6 +24,7 @@ export function BulkLifecycleBar({
   onClear,
 }: {
   count: number
+  hidden?: number
   /** How many of the chosen an Archive would take, and why the rest stay out. */
   plan: ArchivePlan
   /** One line on what the choice covers (the loaded, filtered Tickets). */
@@ -33,15 +36,15 @@ export function BulkLifecycleBar({
   onRun: (action: LifecycleAction) => void
   onClear: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const failed = result !== null && result.failed > 0
   return (
     <div className="bulk-bar" role="region" aria-label={t('bulk.title')}>
       <div className="bulk-controls">
         {count > 0 ? (
           <>
-            <strong>{t('bulk.lifecycle.selected', { count: String(count) })}</strong>
-            <Button type="button" disabled={running !== null || plan.ids.length === 0} onClick={() => onRun('ARCHIVE')}>{t('bulk.lifecycle.archiveCount', { count: String(plan.ids.length) })}</Button>
+            <strong>{hidden > 0 ? selectedText(t, locale, count, hidden) : t('bulk.lifecycle.selected', { count: count.toLocaleString(locale) })}</strong>
+            <Button type="button" disabled={running !== null || plan.ids.length === 0} onClick={() => onRun('ARCHIVE')}>{t('bulk.lifecycle.archiveCount', { count: plan.ids.length })}</Button>
             <Button type="button" variant="secondary" disabled={running !== null} onClick={() => onRun('TRASH')}>{t('bulk.lifecycle.trash')}</Button>
             {failed && last ? <Button type="button" variant="secondary" disabled={running !== null} onClick={() => onRun(last)}>{t('bulk.lifecycle.retry')}</Button> : null}
           </>
@@ -50,12 +53,12 @@ export function BulkLifecycleBar({
       </div>
       <ArchiveExcluded plan={plan} count={count} />
       {count > 0 ? <p className="bulk-scope">{scope}</p> : null}
-      {running ? <p className="hint" role="status">{t('bulk.lifecycle.running', { done: String(running.done), total: String(running.total) })}</p> : null}
+      {running ? <p className="hint" role="status">{t('bulk.lifecycle.running', { done: running.done, total: running.total })}</p> : null}
       {result ? (
         <p className={failed ? 'board-error' : 'hint'} role={failed ? 'alert' : 'status'}>
           {failed
-            ? t(last === 'TRASH' ? 'bulk.lifecycle.trashPartial' : last === 'ARCHIVE' ? 'bulk.lifecycle.archivePartial' : 'bulk.lifecycle.partial', { total: String(result.total), ok: String(result.succeeded), failed: String(result.failed) })
-            : t(last === 'TRASH' ? 'bulk.lifecycle.trashDone' : last === 'ARCHIVE' ? 'bulk.lifecycle.archiveDone' : 'bulk.lifecycle.allDone', { total: String(result.total) })}
+            ? t(last === 'TRASH' ? 'bulk.lifecycle.trashPartial' : last === 'ARCHIVE' ? 'bulk.lifecycle.archivePartial' : 'bulk.lifecycle.partial', { total: result.total, ok: result.succeeded, failed: result.failed })
+            : t(last === 'TRASH' ? 'bulk.lifecycle.trashDone' : last === 'ARCHIVE' ? 'bulk.lifecycle.archiveDone' : 'bulk.lifecycle.allDone', { total: result.total })}
         </p>
       ) : null}
       {failed ? <BulkResultView result={result} names={names} /> : null}

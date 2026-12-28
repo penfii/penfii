@@ -1,5 +1,5 @@
 import { isApiError } from '@penfii/api-client'
-import { shortLength, shortText } from '../modules/markdown-editor/shortCount'
+import { shortLength, shortText } from '../ui/shortCount'
 
 export { LABEL_MAX as CHANNEL_NAME_MAX, labelProblem as channelNameProblem } from '../ui/labelRule'
 

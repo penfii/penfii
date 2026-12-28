@@ -120,7 +120,7 @@ function InboxRow({ item, archive, actions, count = 1 }: { item: InboxItem; arch
           {item.state === 'UNREAD' && !archive ? <span className="unread-dot" role="img" aria-label={t('inbox.unreadDot')} /> : null}
           {t(`inbox.kind.${item.kind}`, { actor: item.actor?.name ?? t('inbox.someone') })}
           {item.actor?.kind === 'INTEGRATION' ? <> <IntegrationMark /></> : null}
-          {count > 1 ? <span className="inbox-count">{t('inbox.messageCount', { count: String(count) })}</span> : null}
+          {count > 1 ? <span className="inbox-count">{t('inbox.messageCount', { count: count })}</span> : null}
           {/* CA-08: where and when follow what happened, so a row is two lines. */}
           <small className="hint inbox-meta">
             {placeLabel(item.place, t) ? <><span className="inbox-place">{placeLabel(item.place, t)}</span> · </> : null}

@@ -10,7 +10,7 @@ import { LocaleToggle, useI18n, CatalogPart } from '../i18n/I18nProvider'
 import type { MessageKey } from '../i18n/messages'
 import { useReauth, useSession } from '../modules/identity'
 import { ConnectSteps } from '../modules/identity/ConnectSteps'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import {
   chosenScopes,
   countSelection,
@@ -26,6 +26,7 @@ import {
   type ConsentScope,
   type KnownScope,
 } from './consentModel'
+import { lostRead } from '../ui/QueryError'
 import './consent.css'
 
 /** What a requested scope adds beyond plain editing, said next to it so a group does not read as "edit Tickets" only. */
@@ -112,7 +113,7 @@ function ConsentPageBody() {
   const pendingCounts = data ? countSelection(data.scopes, new Set(pending.current)) : counts
   const { run, dialog } = useReauth({
     lead: riskyNames.length > 0 ? t('consent.reauthLead', { names: riskyNames.join(t('consent.listJoin')) }) : undefined,
-    passwordNote: t('consent.reauthPasswordNote', { reading: String(pendingCounts.reading), changes: String(pendingCounts.changes), risky: String(pendingCounts.risky) }),
+    passwordNote: t('consent.reauthPasswordNote', { reading: pendingCounts.reading, changes: pendingCounts.changes, risky: pendingCounts.risky }),
     providerNote: t('consent.reauthProviderNote'),
     beforeProviderLeave: () => keep('provider', pending.current),
   })
@@ -145,7 +146,8 @@ function ConsentPageBody() {
     setSelected(next)
     setNotice(said)
     // A provider that did not confirm the person comes back with its reason in the address; the page has said it.
-    if (params.has('auth_error')) {
+    // `reauth_stale` is said by `ReauthStale` (it may still be loading) and leaves the address when that is closed.
+    if (params.has('auth_error') && params.get('auth_error') !== 'reauth_stale') {
       const kept = new URLSearchParams(params)
       kept.delete('auth_error')
       setParams(kept, { replace: true })
@@ -275,13 +277,13 @@ function ConsentPageBody() {
       </ConsentFrame>
     )
   }
-  if (view.isError || me.isError) {
+  if (lostRead(view) || lostRead(me)) {
     return (
       <ConsentFrame>
         <section className="card consent-card consent-end">
           <p role="alert" className="form-error">{t('consent.loadFailed')}</p>
           <div className="row-actions">
-            <Button type="button" variant="secondary" onClick={() => void (view.isError ? view.refetch() : me.refetch())}>{t('consent.retry')}</Button>
+            <Button type="button" variant="secondary" onClick={() => void (lostRead(view) ? view.refetch() : me.refetch())}>{t('consent.retry')}</Button>
           </div>
         </section>
       </ConsentFrame>
@@ -429,8 +431,8 @@ function ConsentPageBody() {
           ) : null}
           <div className="consent-decision-bar">
             <p className="consent-summary" aria-live="polite">
-              <strong>{t('consent.summary', { count: String(counts.total) })}</strong>{' '}
-              <span>{t('consent.summaryKinds', { reading: String(counts.reading), changes: String(counts.changes), risky: String(counts.risky) })}</span>
+              <strong>{t('consent.summary', { count: counts.total })}</strong>{' '}
+              <span>{t('consent.summaryKinds', { reading: counts.reading, changes: counts.changes, risky: counts.risky })}</span>
             </p>
             <div className="consent-actions">
               <Button type="button" variant="secondary" disabled={locked} onClick={() => void decide(false)}>
@@ -526,10 +528,10 @@ function ScopeGroup({
           <span className="consent-group-title">{title}</span>
         </label>
         <span className="badge badge-accent consent-count">
-          {state === 'all' ? t('consent.group.all', { count: String(members.length) }) : t('consent.group.some', { selected: String(checked), count: String(members.length) })}
+          {state === 'all' ? t('consent.group.all', { count: members.length }) : t('consent.group.some', { selected: checked, count: members.length })}
         </span>
         <button type="button" className="consent-details" aria-expanded={open} aria-controls={listId} disabled={locked} onClick={onOpen}>
-          {t('consent.group.details', { count: String(members.length) })}
+          {t('consent.group.details', { count: members.length })}
           <span aria-hidden="true" className="consent-chevron" data-open={open || undefined} />
         </button>
       </div>

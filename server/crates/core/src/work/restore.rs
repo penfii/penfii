@@ -15,10 +15,10 @@ use super::{
     ticket,
 };
 use crate::error::CoreError;
-use crate::plan_fields::{self, ScheduleInput};
 use crate::platform::{self, ChangeNotice};
 use crate::project_role::{channel_allowed, require_ticket_editor};
-use crate::work_history::{self, RESTORABLE_FIELDS};
+use crate::work::plan_fields::{self, ScheduleInput};
+use crate::work::work_history::{self, RESTORABLE_FIELDS};
 
 #[derive(Debug, Clone)]
 pub struct RestoreInput {
@@ -327,10 +327,11 @@ pub async fn restore_ticket(
         return Ok((replay, None));
     }
     if old.revision_no != expected_revision {
-        return Err(CoreError::conflict_extra(
+        return Err(CoreError::stale(
             "version_conflict",
             "ticket revision conflict",
-            serde_json::from_value(json!({"currentRevision":old.revision_no})).unwrap_or_default(),
+            "currentRevision",
+            old.revision_no,
         ));
     }
     let source: Value = sqlx::query_scalar(

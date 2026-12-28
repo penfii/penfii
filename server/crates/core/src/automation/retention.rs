@@ -46,12 +46,8 @@ pub async fn purge(pool: &PgPool, days: i64) -> Result<u64, CoreError> {
 }
 
 /// Hourly background pass; a failure is logged and tried again on the next tick.
-pub fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {
+pub fn spawn(pool: PgPool, days: i64) -> tokio::task::JoinHandle<()> {
     crate::lifecycle::spawn_worker("automation run retention", async move {
-        let days = days_from(&crate::config::process_env).unwrap_or_else(|error| {
-            tracing::error!(%error, "automation run retention: using the default");
-            DEFAULT_DAYS
-        });
         while !crate::lifecycle::stopping() {
             match crate::lifecycle::guarded("automation run retention", purge(&pool, days)).await {
                 Ok(removed) if removed > 0 => {

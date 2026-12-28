@@ -550,7 +550,7 @@ async fn later_holds_messages_and_files_and_hides_what_you_can_no_longer_open(po
     assert!(l["title"].as_str().unwrap().contains("열린 메시지"));
     // A file needs a message to live in.
     let file_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO penfii.files(id,workspace_id,storage_key,filename,byte_size,detected_mime,state,created_by) VALUES($1,$2,$3,'plan.pdf',2048,'application/pdf','AVAILABLE',$4)")
+    sqlx::query("INSERT INTO penfii.files(id,workspace_id,storage_key,filename,byte_size,detected_mime,state,created_by) VALUES($1,$2,$3,'plan.pdf',2860,'application/pdf','AVAILABLE',$4)")
         .bind(file_id).bind(ws).bind(format!("p62/{file_id}")).bind(world.owner_id).execute(&world.pool).await.unwrap();
     sqlx::query("INSERT INTO penfii.message_attachments(id,message_id,file_id) VALUES($1,$2,$3)")
         .bind(Uuid::new_v4())
@@ -562,6 +562,9 @@ async fn later_holds_messages_and_files_and_hides_what_you_can_no_longer_open(po
     let (s, f) = later_add(world, &o, ws, "FILE", &file_id.to_string(), Some("읽기")).await;
     assert!(s.is_success(), "{f}");
     assert_eq!(f["title"], "plan.pdf");
+    // The size reads as it does beside the message the file is in.
+    let subtitle = f["subtitle"].as_str().unwrap();
+    assert!(subtitle.ends_with(" · 2.8 KB"), "{subtitle}");
     assert_eq!(f["conversationId"], vault.to_string());
 
     // Someone outside the vault cannot save what is inside it, and gets no hint.
@@ -666,6 +669,91 @@ async fn later_holds_messages_and_files_and_hides_what_you_can_no_longer_open(po
 
 fn vault_message_id(message: &Value) -> Uuid {
     message["id"].as_str().unwrap().parse().unwrap()
+}
+
+/// PFI-269: each due Reminder has its own transaction, so one that always fails does not hold back the others.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_reminder_that_fails_does_not_hold_back_the_others(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("p269-{}", Uuid::new_v4())).await;
+    let (o_id, o) = member(world, ws, "rm").await;
+    let (project_id, _) = new_project(world, ws, "Reminders").await;
+    grant_user(world, &project_id, o_id, "VIEWER").await;
+    let mut reminders = Vec::new();
+    for (key, minutes) in [("first", 20.0), ("second", 10.0)] {
+        let (_, ticket) = make_ticket(
+            world,
+            &project_id,
+            &format!("p269-{key}"),
+            json!({"title":key}),
+        )
+        .await;
+        let ticket_id = ticket["id"].as_str().unwrap().to_owned();
+        let (_, later) = later_add(world, &o, ws, "TICKET", &ticket_id, None).await;
+        let path = format!("/v1/later/{}/reminder", later["id"].as_str().unwrap());
+        let due = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        let body = json!({"dueAt":due,"timeZone":"Asia/Seoul"});
+        let (s, reminder, _) = call(&world.app, "PUT", &path, Some(&o), None, Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{reminder}");
+        let id = Uuid::parse_str(reminder["id"].as_str().unwrap()).unwrap();
+        sqlx::query(
+            "UPDATE penfii.reminders SET due_at = now() - make_interval(mins => $2::int) WHERE id=$1",
+        )
+        .bind(id)
+        .bind(minutes as i32)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+        reminders.push(id);
+    }
+    sqlx::query(&format!(
+        "CREATE FUNCTION penfii.poison_reminder() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN IF NEW.id = '{}' THEN RAISE EXCEPTION 'poisoned'; END IF; RETURN NEW; END $$",
+        reminders[0]
+    ))
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER poison BEFORE UPDATE ON penfii.reminders FOR EACH ROW
+         EXECUTE FUNCTION penfii.poison_reminder()",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let states = || async {
+        let mut states = Vec::new();
+        for id in &reminders {
+            let state: String =
+                sqlx::query_scalar("SELECT state FROM penfii.reminders WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&world.pool)
+                    .await
+                    .unwrap();
+            states.push(state);
+        }
+        states
+    };
+    // A pass of one still reaches the second: the failed one does not use up the pass.
+    let fired = penfii_core::reminders::fire_due(&world.pool, 1, Some(ws))
+        .await
+        .unwrap();
+    assert_eq!(fired, 1);
+    assert_eq!(states().await, ["SCHEDULED", "FIRED"]);
+    let fired = penfii_core::reminders::fire_due(&world.pool, 50, Some(ws))
+        .await
+        .unwrap();
+    assert_eq!(fired, 0);
+    // Once the cause is gone it fires.
+    sqlx::query("DROP TRIGGER poison ON penfii.reminders")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let fired = penfii_core::reminders::fire_due(&world.pool, 50, Some(ws))
+        .await
+        .unwrap();
+    assert_eq!(fired, 1);
+    assert_eq!(states().await, ["FIRED", "FIRED"]);
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]

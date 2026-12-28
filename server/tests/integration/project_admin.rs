@@ -5,6 +5,7 @@
 
 use axum::http::StatusCode;
 use penfii_core::CoreError;
+use penfii_core::accounts;
 use penfii_core::admin;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -189,13 +190,13 @@ impl Env {
     }
 
     async fn disable(&self, who: &Person) {
-        admin::operator_set_account_disabled(&self.pool, &who.email, true)
+        accounts::operator_set_account_disabled(&self.pool, &who.email, true)
             .await
             .unwrap();
     }
 
     async fn enable(&self, who: &Person) {
-        admin::operator_set_account_disabled(&self.pool, &who.email, false)
+        accounts::operator_set_account_disabled(&self.pool, &who.email, false)
             .await
             .unwrap();
     }
@@ -690,7 +691,7 @@ async fn the_warning_before_leaving_names_the_projects_that_lose_their_last_admi
     );
 
     // And it only warns: removing and disabling go through, and the operator's disable reports the same.
-    let change = admin::operator_set_account_disabled(&pool, &lead.email, true)
+    let change = accounts::operator_set_account_disabled(&pool, &lead.email, true)
         .await
         .unwrap();
     assert_eq!(change.impacts.len(), 1);
@@ -713,7 +714,7 @@ async fn the_warning_before_leaving_names_the_projects_that_lose_their_last_admi
             .any(|p| p.kind == "NO_DIRECT_ADMIN")
     );
     // Disabling again says nothing: the person no longer counts as an admin.
-    let again = admin::operator_set_account_disabled(&pool, &lead.email, true)
+    let again = accounts::operator_set_account_disabled(&pool, &lead.email, true)
         .await
         .unwrap();
     assert!(again.impacts.is_empty());

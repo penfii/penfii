@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext, Page } from '@playwright/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { expect, test } from '../support/test'
 
 /**
@@ -11,14 +11,6 @@ import { expect, test } from '../support/test'
  * menu item is gone when its menu closes). The selection, the scroll and the keyboard's way back in are kept; no control is
  * made up to hold the focus. Data: `e2e-pfi115-*`.
  */
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T>(request: APIRequestContext, method: 'GET' | 'POST', path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.ok(), `${method} ${path} -> ${response.status()}: ${text}`).toBe(true)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 const form = (page: Page) => page.locator('.create-form')
 const createButton = (page: Page) => form(page).getByRole('button', { name: /^Create/ }).last()

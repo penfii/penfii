@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { APIRequestContext } from '@playwright/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { expectReachable } from '../support/reachable'
 import { expect, test } from '../support/test'
 
@@ -14,14 +13,6 @@ import { expect, test } from '../support/test'
  * The person is made for the test and is in exactly 15 Teams (an explicit fixture): the shared accounts gain no Teams, so other
  * specs, engines and repeats see the same data (PFI-121).
  */
-const HEADERS = { 'content-type': 'application/json', 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 for (const size of [{ width: 1280, height: 600 }, { width: 390, height: 844 }]) {
   test(`the author card of a person in 15 Teams stays inside the window with its action in reach at ${String(size.width)}x${String(size.height)}`, async ({ page, request }) => {

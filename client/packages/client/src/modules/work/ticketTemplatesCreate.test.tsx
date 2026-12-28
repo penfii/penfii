@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 import type { TicketTemplate } from '@penfii/contracts'
+import { ownDraft } from '../../app/tabDrafts'
 import { fixtureBoard } from './testFixtures'
 import { ticketDraftKey, writeTicketDraft, type TicketDraft } from './ticketDraft'
 
@@ -179,5 +180,42 @@ describe('the ticket template menu of the create form', () => {
     expect(await titleBox()).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.queryByText(/Could not load the templates/)).toBeNull())
+  })
+})
+
+describe('a default template that arrives after the person typed', () => {
+  /** Opens the form with the template list still being read. */
+  function late() {
+    let arrive: (value: TicketTemplate[]) => void = () => undefined
+    api.listTicketTemplates.mockReturnValue(new Promise<TicketTemplate[]>((resolve) => { arrive = resolve }))
+    mount()
+    return () => act(async () => { arrive([template({ isDefault: true })]) })
+  }
+  const close = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Create ticket' })).toBeNull())
+  }
+  const stored = () => JSON.parse(ownDraft(ticketDraftKey('u1', 'w', 'p', {})) ?? 'null') as { title: string; priority: string | null } | null
+
+  it('fills only what is untouched, and what was typed is still the person\'s to keep', async () => {
+    const arrive = late()
+    fireEvent.change(await titleBox(), { target: { value: 'typed before it' } })
+    await arrive()
+    await screen.findByText("Applied the default template 'Bug report'.")
+    expect((await titleBox()).value).toBe('typed before it')
+    expect((screen.getByRole('combobox', { name: 'Priority' }) as HTMLSelectElement).value).toBe('HIGH')
+    await close()
+    expect(stored()).toMatchObject({ title: 'typed before it', priority: 'HIGH' })
+    expect(await screen.findByText('Ticket draft kept')).toBeTruthy()
+  })
+
+  it('on a form nobody typed in, is where the form starts: closing keeps nothing', async () => {
+    const arrive = late()
+    await titleBox()
+    await arrive()
+    await screen.findByText("Applied the default template 'Bug report'.")
+    await close()
+    expect(stored()).toBeNull()
+    expect(screen.queryByText('Ticket draft kept')).toBeNull()
   })
 })

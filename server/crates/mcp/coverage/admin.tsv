@@ -37,6 +37,7 @@ POST	/v1/tickets/{id}/commands/unarchive	other	tickets domain (FEA-164)
 POST	/v1/webhooks/{id}/revoke	tool	webhook_revoke (the route asks a recent sign-in; the tool does not: revoking returns no secret and only stops a credential, so an agent that finds a leaked hook can stop it. It is Destructive, so a Workspace administrator has to allow it, and it is audited; creating and rotating stay web-only)
 POST	/v1/webhooks/{id}/rotate	web	KEEP-security: Rotates a secret; needs a recent sign-in (RecentActor)
 GET	/v1/workspaces/{id}/audit	tool	audit_list
+GET	/v1/workspaces/{id}/storage	tool	workspace_storage
 GET	/v1/workspaces/{id}/channels-without-manager	tool	recovery_channels_without_manager
 GET	/v1/workspaces/{id}/docs-without-manager	tool	recovery_docs_without_manager
 GET	/v1/workspaces/{id}/projects-without-admin	tool	recovery_projects_without_admin

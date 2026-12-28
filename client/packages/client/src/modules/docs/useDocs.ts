@@ -2,8 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
 import type { DocVisibility } from '@penfii/contracts'
 import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { startScope, type ShareScope } from './ShareScopePicker'
 
 const shareFields = (scope: ShareScope) => ({ visibility: scope.visibility, scopeProjectId: scope.projectId, scopeTeamId: scope.teamId })

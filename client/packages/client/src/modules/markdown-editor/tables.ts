@@ -96,9 +96,11 @@ export function tableEnter(state: EditState): TableMove | null {
   if (!found) return null
   const { lines, index, table } = found
   const line = lines[index]!
-  if (index !== table.last || state.start !== line.to) return null
-  const cells = cellsOf(line)
-  if (cells.every((c) => c.from === c.to) && index > table.first + 1) {
+  if (index !== table.last) return null
+  const empty = cellsOf(line).every((c) => c.from === c.to)
+  // The row the first Enter added has the caret in its first cell, not at its end: an empty row is left from anywhere in it.
+  if (state.start !== line.to && !empty) return null
+  if (empty && index > table.first + 1) {
     // An empty last row ends the table: it is taken away and a blank line follows the table.
     const value = `${state.value.slice(0, line.from)}\n${state.value.slice(line.to)}`
     return { value, start: line.from + 1, end: line.from + 1 }

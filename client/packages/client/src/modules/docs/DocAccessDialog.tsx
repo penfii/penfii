@@ -6,11 +6,12 @@ import { api } from '../../api'
 import { Button, Dialog, Select } from '../../design/ui'
 import { ShareScopePicker, type ShareScope } from './ShareScopePicker'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { useScopeLabel } from './useScopeLabel'
-import { refreshOwn } from '../work/ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 import { CloseIcon } from '../../design/icons'
+import { QueryError, failedOf } from '../../ui/QueryError'
 
 type Row = { userId: string; name: string; role: DocAccessRole }
 
@@ -157,7 +158,7 @@ function AccessForm({ page, workspaceId, onClose }: { page: DocPage; workspaceId
                 <option value="EDITOR">{t('docs.access.editor')}</option>
                 <option value="VIEWER">{t('docs.access.viewer')}</option>
               </Select>
-              <button type="button" aria-label={`${t('docs.delete')}: ${row.name}`} onClick={() => setRows((current) => current.filter((r) => r.userId !== row.userId))}><CloseIcon /></button>
+              <button type="button" className="icon-button" aria-label={`${t('docs.delete')}: ${row.name}`} onClick={() => setRows((current) => current.filter((r) => r.userId !== row.userId))}><CloseIcon /></button>
             </li>
           ))}
         </ul>
@@ -185,7 +186,7 @@ function AccessForm({ page, workspaceId, onClose }: { page: DocPage; workspaceId
           <p className="hint">{t('docs.access.readOnly')}</p>
         )}
       </fieldset>
-      {failed ? <p className="board-error" role="alert">{t('docs.access.loadFailed')}</p> : null}
+      {failed ? <QueryError query={failedOf(doc, participants)!} message={t('docs.access.loadFailed')} compact /> : null}
       {error ? <p className="board-error" role="alert">{error}</p> : null}
       <div className="dialog-actions">
         <Button variant="ghost" onClick={onClose}>{t('docs.dismiss')}</Button>

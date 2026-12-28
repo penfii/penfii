@@ -14,6 +14,8 @@
 .md-body li > ul.contains-task-list { padding-inline-start: 1.5rem; }
 .md-body li.task-list-item { list-style: none; }
 .md-body ul.contains-task-list > li:not(.task-list-item) { margin-inline-start: 1.4rem; }
+/* Read only, so not a touch target: the phone's 24px for checkboxes one presses does not apply. */
+.mobile-shell .md-body input[type="checkbox"]:disabled { width: 1rem; height: 1rem; margin-block: 0; vertical-align: -0.15em; }
 .md-body blockquote { margin: 0.4em 0; padding-inline-start: 0.75rem; border-inline-start: 3px solid var(--border-strong); color: var(--text-secondary); }
 .md-body hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
 .md-body :not(pre) > code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; padding: 0.1em 0.35em; border-radius: var(--radius-sm, 4px); background: var(--bg-sunken); }

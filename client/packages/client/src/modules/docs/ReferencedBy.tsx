@@ -1,10 +1,9 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { docQueries } from './queries'
 
 /** Docs that reference a Ticket. Sources the viewer cannot read are absent. */
 export function ReferencedBy({ ticketId, workspaceId }: { ticketId: string; workspaceId: string }) {
@@ -13,8 +12,7 @@ export function ReferencedBy({ ticketId, workspaceId }: { ticketId: string; work
       workspaceId={workspaceId}
       labelKey="docs.refs.title"
       emptyKey="docs.refs.empty"
-      queryKey={queryKeys.ticketReferences(ticketId)}
-      queryFn={(cursor) => api.getTicketReferences(ticketId, cursor)}
+      query={docQueries.ticketReferences(ticketId)}
     />
   )
 }
@@ -23,22 +21,15 @@ function ReferenceList({
   workspaceId,
   labelKey,
   emptyKey,
-  queryKey,
-  queryFn,
+  query,
 }: {
   workspaceId: string
   labelKey: 'docs.refs.title'
   emptyKey: 'docs.refs.empty'
-  queryKey: readonly unknown[]
-  queryFn: (cursor?: string) => Promise<{ items: Array<{ sourceKind: string; sourceId: string; title: string; context: { parentTitlePath?: string[] }; updatedAt: string }>; nextCursor: string | null }>
+  query: ReturnType<typeof docQueries.ticketReferences>
 }) {
   const { t, locale } = useI18n()
-  const refs = useInfiniteQuery({
-    queryKey,
-    queryFn: ({ pageParam }) => queryFn(pageParam),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
-  })
+  const refs = useInfiniteQuery(query)
   const items = refs.data?.pages.flatMap((p) => p.items) ?? []
   return (
     <section className="referenced-by" aria-label={t(labelKey)}>

@@ -40,6 +40,8 @@ pub fn to_api_problems(problems: &[Problem]) -> Vec<AutomationProblem> {
             pointer: p.pointer.clone(),
             code: p.code.clone(),
             message: p.message.clone(),
+            text_code: Some(p.text_code.clone()),
+            text_values: Some(p.values.iter().cloned().collect()),
         })
         .collect()
 }
@@ -245,19 +247,21 @@ pub(crate) async fn scope_problems(
         .await?
         .filter(|_| disabled == Some(false))
     else {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/scope",
             "approver_inactive",
-            "the approver is no longer an active member",
+            "approver_inactive",
+            &[],
         ));
         return Ok(out);
     };
     let ws_manager = matches!(role.as_str(), "OWNER" | "ADMIN");
     if scope.project_ids.is_empty() {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/scope/projectIds",
             "missing_input",
-            "choose at least one project",
+            "no_project",
+            &[],
         ));
     }
     let projects: HashSet<Uuid> = scope.project_ids.iter().copied().collect();
@@ -271,28 +275,31 @@ pub(crate) async fn scope_problems(
         .fetch_one(&mut *conn)
         .await?;
         if !exists {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 pointer,
                 "invalid_reference",
-                "unknown project",
+                "unknown_project",
+                &[],
             ));
             continue;
         }
         if !ws_manager {
             if rule_project != Some(*project) {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     pointer,
                     "out_of_authority",
-                    "only a workspace admin approves other projects",
+                    "admin_other_projects",
+                    &[],
                 ));
                 continue;
             }
             let (_, role) = project_role::project_role(conn, *project, approver).await?;
             if !role.as_deref().is_some_and(project_role::can_manage) {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     pointer,
                     "out_of_authority",
-                    "project admin required",
+                    "project_admin",
+                    &[],
                 ));
             }
         }
@@ -310,47 +317,52 @@ pub(crate) async fn scope_problems(
         .fetch_optional(&mut *conn)
         .await?;
         let Some(row) = row else {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 pointer,
                 "invalid_reference",
-                "unknown channel",
+                "unknown_channel",
+                &[],
             ));
             continue;
         };
         if !readable.contains(channel) {
             // Not found, as for anyone else who cannot see the channel.
-            out.push(Problem::new(
+            out.push(Problem::said(
                 pointer,
                 "invalid_reference",
-                "unknown channel",
+                "unknown_channel",
+                &[],
             ));
             continue;
         }
         let archived: Option<DateTime<Utc>> = row.try_get("archived_at")?;
         if archived.is_some() {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 pointer.clone(),
                 "invalid_reference",
-                "the channel is archived",
+                "channel_archived",
+                &[],
             ));
         }
         let channel_project: Option<Uuid> = row.try_get("project_id")?;
         let inside = channel_project.is_some_and(|p| projects.contains(&p));
         if !ws_manager && !inside {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 pointer,
                 "out_of_authority",
-                "only a workspace admin approves channels outside the project",
+                "admin_outside_channels",
+                &[],
             ));
         }
     }
     for (i, channel) in scope.disclosure_channel_ids.iter().enumerate() {
         let pointer = format!("/scope/disclosureChannelIds/{i}");
         if !channels.contains(channel) {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 pointer,
                 "invalid_value",
-                "a disclosure channel must also be an approved channel",
+                "disclosure_not_approved",
+                &[],
             ));
             continue;
         }
@@ -362,10 +374,11 @@ pub(crate) async fn scope_problems(
                 .flatten();
         let inside = channel_project.is_some_and(|p| projects.contains(&p));
         if !ws_manager && !inside {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 pointer,
                 "out_of_authority",
-                "only a workspace admin may accept disclosure to this channel",
+                "admin_disclosure",
+                &[],
             ));
         }
     }
@@ -403,10 +416,11 @@ async fn full_problems(
                 .fetch_one(&mut *conn)
                 .await?;
         if !known {
-            problems.push(Problem::new(
+            problems.push(Problem::said(
                 "/settings/timeZone",
                 "invalid_value",
-                "unknown time zone",
+                "unknown_time_zone",
+                &[],
             ));
         }
     }
@@ -461,13 +475,14 @@ async fn assignee_problems(
                 found = work::assignee_problem(conn, workspace, project, None, who, true).await?;
             }
             if let Some(problem) = found {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     format!("/branches/{b}/actions/{a}/params/assigneeId"),
                     problem.code(),
                     match problem {
-                        work::AssigneeProblem::NotMember => "this person is not an active member of the workspace, so the step cannot give them tickets",
-                        _ => "this person does not take part in the rule's project, so the step cannot give them its tickets",
+                        work::AssigneeProblem::NotMember => "assignee_not_member",
+                        _ => "assignee_outside_project",
                     },
+                    &[],
                 ));
             }
         }
@@ -632,10 +647,11 @@ pub(crate) async fn approval_problems(
     rule_id: Uuid,
 ) -> Result<Vec<Problem>, CoreError> {
     let Some((approver, workspace_id, project_id, scope)) = approved(conn, rule_id).await? else {
-        return Ok(vec![Problem::new(
+        return Ok(vec![Problem::said(
             "/scope",
             "not_approved",
-            "the rule has no approval",
+            "not_approved",
+            &[],
         )]);
     };
     scope_problems(conn, approver, workspace_id, project_id, &scope).await
@@ -914,7 +930,7 @@ async fn create_rule_in(
     .bind(actor)
     .execute(&mut *tx)
     .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut *tx,
         request.workspace_id,
         Some(actor),
@@ -1023,7 +1039,9 @@ pub async fn list_rules(
     state: Option<&str>,
     query: Option<&str>,
 ) -> Result<Vec<AutomationRuleSummary>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let manager = workspace_manager(&mut tx, workspace_id, actor).await?;
     let rows = sqlx::query(&format!(
         "SELECT {RULE_COLUMNS} FROM penfii.automation_rules
@@ -1070,7 +1088,9 @@ pub async fn get_rule(
     actor: Uuid,
     rule_id: Uuid,
 ) -> Result<AutomationRuleDetail, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let rule = load_rule(&mut tx, rule_id, false).await?;
     require_manage(
         &mut tx,
@@ -1158,7 +1178,7 @@ pub async fn update_rule(
     .execute(&mut *tx)
     .await?;
     if request.definition.is_some() || owner != rule.owner_user_id {
-        crate::admin::audit(&mut tx, rule.workspace_id, Some(actor), "automation.rule_updated", "AUTOMATION_RULE", rule_id, json!({"definition": request.definition.is_some(), "ownerChanged": owner != rule.owner_user_id})).await?;
+        crate::audit::audit(&mut tx, rule.workspace_id, Some(actor), "automation.rule_updated", "AUTOMATION_RULE", rule_id, json!({"definition": request.definition.is_some(), "ownerChanged": owner != rule.owner_user_id})).await?;
     }
     let rule = load_rule(&mut tx, rule_id, false).await?;
     let out = detail(&mut tx, actor, &rule).await?;
@@ -1270,7 +1290,7 @@ pub async fn activate_rule(
     .bind(event_kind)
     .execute(&mut *tx)
     .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         rule.workspace_id,
         Some(actor),
@@ -1337,7 +1357,7 @@ pub async fn deactivate_rule(
     .execute(&mut *tx)
     .await?;
     cancel_queued(&mut tx, rule_id, "rule_disabled").await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         rule.workspace_id,
         Some(actor),
@@ -1495,7 +1515,7 @@ async fn reapprove_in(
     .bind(definition::event_kind(&parsed).map(str::to_owned))
     .execute(&mut *conn)
     .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         conn,
         rule.workspace_id,
         Some(actor),
@@ -1534,7 +1554,7 @@ pub async fn sweep_approvals(
             ApprovalCheck::TargetClosed { channel_id } => ("TARGET_ARCHIVED", Some(channel_id)),
         };
         suspend(&mut tx, id, reason, target).await?;
-        crate::admin::audit(
+        crate::audit::audit(
             &mut tx,
             workspace_id,
             None,
@@ -1629,7 +1649,7 @@ pub async fn delete_rule(pool: &PgPool, actor: Uuid, rule_id: Uuid) -> Result<()
     .execute(&mut *tx)
     .await?;
     cancel_queued(&mut tx, rule_id, "rule_deleted").await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         rule.workspace_id,
         Some(actor),
@@ -1648,7 +1668,9 @@ pub async fn list_versions(
     actor: Uuid,
     rule_id: Uuid,
 ) -> Result<Vec<AutomationVersionInfo>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let rule = load_rule(&mut tx, rule_id, false).await?;
     require_manage(
         &mut tx,

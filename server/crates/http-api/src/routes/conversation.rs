@@ -108,6 +108,7 @@ async fn update_channel(
         body.visibility.as_deref(),
         body.description.as_deref(),
         body.allow_member_invites,
+        body.expected.as_ref(),
     )
     .await?;
     state.publish(notices);
@@ -127,7 +128,7 @@ async fn list_channel_members(
     Path(id): Path<Uuid>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let items = conversation::list_channel_members(&state.pool, user_id, id).await?;
+    let items = conversation::queries::list_channel_members(&state.pool, user_id, id).await?;
     Ok(Json(json!({ "items": items })).into_response())
 }
 
@@ -180,7 +181,10 @@ async fn get_conversation(
     Path(id): Path<Uuid>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    Ok(Json(conversation::get_conversation(&state.pool, user_id, id).await?).into_response())
+    Ok(
+        Json(conversation::queries::get_conversation(&state.pool, user_id, id).await?)
+            .into_response(),
+    )
 }
 
 async fn list_messages(
@@ -487,6 +491,7 @@ async fn list_changes(
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
     let changes =
-        conversation::list_changes(&state.pool, user_id, id, query.after_seq, query.limit).await?;
+        conversation::queries::list_changes(&state.pool, user_id, id, query.after_seq, query.limit)
+            .await?;
     Ok(Json(changes).into_response())
 }

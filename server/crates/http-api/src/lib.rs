@@ -8,15 +8,19 @@ mod error;
 mod extract;
 mod knowledge;
 mod mcp_routes;
+mod ops;
 mod origin;
 mod routes;
 mod ticket_files;
+mod turns;
 mod write_id;
 mod ws;
 
 use std::time::Duration;
 
 pub use diag::Diag;
+pub use error::DatabaseFullMark;
+pub use ops::{OpsState, ops_router};
 
 use axum::extract::{MatchedPath, Request};
 use axum::middleware::Next;
@@ -45,7 +49,7 @@ pub struct AppState {
     pub objects: Option<ObjectStore>,
     pub search: Option<penfii_core::search::SearchEngine>,
     pub knowledge: KnowledgeConfig,
-    /// Browser origins that may open the co-editing socket besides the server's own (`PENFII_ALLOWED_ORIGINS`).
+    /// Browser origins that may open the WebSockets besides the server's own (`PENFII_ALLOWED_ORIGINS`).
     pub allowed_origins: Vec<String>,
     /// External sign-in providers this instance offers.
     pub providers: std::sync::Arc<penfii_core::identity::provider::AuthProviders>,
@@ -70,6 +74,8 @@ pub struct AppState {
     pub upload_wait: std::time::Duration,
     /// How long an upload body may send nothing while it holds part of that budget.
     pub upload_idle: std::time::Duration,
+    /// Live sockets that are open now (the operator listener reports them).
+    pub open_sockets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl AppState {
@@ -176,6 +182,12 @@ pub struct RouterConfig {
     /// How long an upload body may stall (no bytes arrive) before it is refused and its share of the
     /// budget given back. Tests make it short.
     pub upload_idle: std::time::Duration,
+    /// Counts the live sockets that are open; give the same one to [`ops_router`].
+    pub open_sockets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// When a write was refused because the database is full; the operator listener reports it.
+    pub database_full: DatabaseFullMark,
+    /// The turns of each person's requests (`PENFII_HTTP_USER_CONCURRENCY`); tests keep a handle to hold turns.
+    pub turns: std::sync::Arc<penfii_core::fairness::UserGates>,
 }
 
 impl RouterConfig {
@@ -201,6 +213,11 @@ impl RouterConfig {
             upload_budget_bytes: None,
             upload_wait: std::time::Duration::from_secs(30),
             upload_idle: std::time::Duration::from_secs(30),
+            open_sockets: Default::default(),
+            database_full: Default::default(),
+            turns: std::sync::Arc::new(penfii_core::fairness::UserGates::new(
+                penfii_core::fairness::DEFAULT_USER_CONCURRENCY,
+            )),
         }
     }
 }
@@ -251,6 +268,9 @@ pub fn router_from(config: RouterConfig) -> Router {
         upload_budget_bytes,
         upload_wait,
         upload_idle,
+        open_sockets,
+        database_full,
+        turns,
     } = config;
     let changes = changes.unwrap_or_else(|| broadcast::channel(256).0);
     let allowed_origins = origin::allowed_origins_from_env();
@@ -266,6 +286,7 @@ pub fn router_from(config: RouterConfig) -> Router {
                 limits: limits.clone(),
                 mailer: mailer.clone(),
                 invite_links: invite_links.clone(),
+                turns: turns.clone(),
             },
             mcp_listen,
         ))
@@ -291,9 +312,16 @@ pub fn router_from(config: RouterConfig) -> Router {
         upload_budget,
         upload_wait,
         upload_idle,
+        open_sockets,
     };
     let doc_text = extract::DocBodyLimit::for_text(state.knowledge.doc_max_content_bytes);
-    let routes = api_routes().layer(axum::Extension(doc_text));
+    let routes = api_routes()
+        .layer(middleware::from_fn_with_state(
+            database_full,
+            error::mark_database_full,
+        ))
+        .layer(middleware::from_fn_with_state(turns, turns::scope))
+        .layer(axum::Extension(doc_text));
     assemble(routes, state, &allowed_origins, diag)
 }
 
@@ -563,6 +591,7 @@ mod tests {
             upload_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
             upload_wait: std::time::Duration::from_secs(30),
             upload_idle: std::time::Duration::from_secs(30),
+            open_sockets: Default::default(),
         }
     }
 

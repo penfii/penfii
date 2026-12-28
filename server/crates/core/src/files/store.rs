@@ -1,7 +1,7 @@
 //! S3-compatible object storage. Binary stays out of PostgreSQL.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{BoxStream, StreamExt as _};
@@ -25,6 +25,8 @@ pub enum StoreError {
     /// The store could not be reached, did not answer in time, or answered that it is overloaded
     /// or not ready, also after the client's own retries. Trying again later may work.
     Unavailable(String),
+    /// The store has no space left for what was to be written.
+    Full(String),
     /// Anything else (refused credentials, a malformed answer, ...).
     Other(String),
 }
@@ -34,7 +36,8 @@ impl std::fmt::Display for StoreError {
         match self {
             Self::Missing(detail) => write!(f, "object missing: {detail}"),
             Self::Unavailable(detail) => write!(f, "object storage unavailable: {detail}"),
-            Self::Other(detail) => write!(f, "object read failed: {detail}"),
+            Self::Full(detail) => write!(f, "object storage full: {detail}"),
+            Self::Other(detail) => write!(f, "object storage failed: {detail}"),
         }
     }
 }
@@ -44,7 +47,9 @@ impl StoreError {
         if matches!(error, object_store::Error::NotFound { .. }) {
             return Self::Missing(error.to_string());
         }
-        if is_transient(&error) {
+        if is_full(&error.to_string()) {
+            Self::Full(error.to_string())
+        } else if is_transient(&error) {
             Self::Unavailable(error.to_string())
         } else {
             Self::Other(error.to_string())
@@ -58,9 +63,19 @@ impl From<StoreError> for crate::CoreError {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Unavailable(detail) => Self::StorageUnavailable(detail),
+            StoreError::Full(detail) => Self::StorageFull(detail),
             other => Self::Internal(other.to_string()),
         }
     }
+}
+
+/// Whether the store's answer says it has no room. The pinned MinIO answers a full volume with `500 InternalError`,
+/// "... cause(no space left on device)" (recorded on a small tmpfs volume); `XMinioStorageFull` is its answer when the
+/// free space is under its reserve, and `507` is how other S3 stores say it.
+fn is_full(answer: &str) -> bool {
+    answer.contains("no space left on device")
+        || answer.contains("XMinioStorageFull")
+        || answer.contains("non-2xx status code: 507")
 }
 
 /// Whether the failure says the store is out of reach or not ready, as opposed to a refusal or a
@@ -109,6 +124,10 @@ pub struct ObjectStore {
     outage: Arc<AtomicBool>,
     /// Test hook: the next this many `put` calls fail before they write anything. Shared by clones.
     put_failures: Arc<AtomicU32>,
+    /// Test hook: that many writes are answered "no space left".
+    full_failures: Arc<AtomicU32>,
+    /// When a write was last answered "no space left" (Unix seconds; 0 is never). Shared by clones.
+    refused_full: Arc<AtomicI64>,
     /// Test hook: every successful `put` waits here before returning its response (see [`WriteGate`]).
     gate: Option<Arc<GateState>>,
 }
@@ -203,6 +222,8 @@ impl ObjectStore {
             delete_failures: Arc::new(AtomicU32::new(0)),
             outage: Arc::new(AtomicBool::new(false)),
             put_failures: Arc::new(AtomicU32::new(0)),
+            full_failures: Arc::new(AtomicU32::new(0)),
+            refused_full: Arc::default(),
             gate: None,
         }))
     }
@@ -217,6 +238,8 @@ impl ObjectStore {
             delete_failures: Arc::new(AtomicU32::new(0)),
             outage: Arc::new(AtomicBool::new(false)),
             put_failures: Arc::new(AtomicU32::new(0)),
+            full_failures: Arc::new(AtomicU32::new(0)),
+            refused_full: Arc::default(),
             gate: None,
         }
     }
@@ -236,6 +259,26 @@ impl ObjectStore {
     /// The next `count` calls to [`put`] fail without writing. Tests use it. Clones share the counter.
     pub fn fail_next_puts(&self, count: u32) {
         self.put_failures.store(count, Ordering::SeqCst);
+    }
+
+    /// How long ago this process was last refused a write for lack of space. `doctor` only reads, so
+    /// this is how a full store shows there.
+    pub fn seconds_since_full(&self) -> Option<u64> {
+        let at = self.refused_full.load(Ordering::SeqCst);
+        (at > 0).then(|| u64::try_from(chrono::Utc::now().timestamp() - at).unwrap_or(0))
+    }
+
+    fn full(&self, error: StoreError) -> StoreError {
+        if matches!(error, StoreError::Full(_)) {
+            self.refused_full
+                .store(chrono::Utc::now().timestamp(), Ordering::SeqCst);
+        }
+        error
+    }
+
+    /// Test hook: the next `count` writes are answered "no space left".
+    pub fn fill_up(&self, count: u32) {
+        self.full_failures.store(count, Ordering::SeqCst);
     }
 
     /// The next `count` calls to [`delete`] fail without touching the store. Tests use it. Clones
@@ -270,7 +313,7 @@ impl ObjectStore {
             )
             .await
             .map_err(|error| error.to_string())?;
-        let status = reqwest::Client::builder()
+        let status = crate::net::http_client()
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|error| error.to_string())?
@@ -288,7 +331,7 @@ impl ObjectStore {
 
     /// Writes an object. The payload is the caller's own buffers (`Bytes`, or a list of chunks), written as
     /// they are: no copy of the content is made here.
-    pub async fn put(&self, key: &str, payload: impl Into<PutPayload>) -> Result<(), String> {
+    pub async fn put(&self, key: &str, payload: impl Into<PutPayload>) -> Result<(), StoreError> {
         self.write(self.inner.as_ref(), key, payload.into()).await
     }
 
@@ -297,9 +340,11 @@ impl ObjectStore {
         key: &str,
         payload: PutPayload,
         deadline: Instant,
-    ) -> Result<(), String> {
+    ) -> Result<(), StoreError> {
         if Instant::now() >= deadline {
-            return Err("object write deadline elapsed".into());
+            return Err(StoreError::Unavailable(
+                "object write deadline elapsed".into(),
+            ));
         }
         let store = self
             .upload_s3
@@ -307,7 +352,7 @@ impl ObjectStore {
             .map_or(self.inner.as_ref(), |s3| s3);
         timeout_at(deadline, self.write(store, key, payload))
             .await
-            .map_err(|_| "object write deadline elapsed".to_owned())?
+            .map_err(|_| StoreError::Unavailable("object write deadline elapsed".into()))?
     }
 
     async fn write(
@@ -315,15 +360,21 @@ impl ObjectStore {
         store: &dyn object_store::ObjectStore,
         key: &str,
         payload: PutPayload,
-    ) -> Result<(), String> {
+    ) -> Result<(), StoreError> {
         if self.put_failures.load(Ordering::SeqCst) > 0 {
             self.put_failures.fetch_sub(1, Ordering::SeqCst);
-            return Err("object write failed: injected".into());
+            return Err(StoreError::Unavailable(
+                "object write failed: injected".into(),
+            ));
+        }
+        if self.full_failures.load(Ordering::SeqCst) > 0 {
+            self.full_failures.fetch_sub(1, Ordering::SeqCst);
+            return Err(self.full(StoreError::Full("object write failed: injected".into())));
         }
         store
             .put(&Path::from(key), payload)
             .await
-            .map_err(|error| format!("object write failed: {error}"))?;
+            .map_err(|error| self.full(StoreError::from_store(error)))?;
         if let Some(gate) = &self.gate {
             gate.arrived.fetch_add(1, Ordering::SeqCst);
             gate.changed.notify_waiters();
@@ -404,6 +455,23 @@ impl ObjectStore {
         }
     }
 
+    /// Every object of the bucket (`admin-cli files-verify`). The order is not defined, and a listing that fails
+    /// part of the way is an error, never a shorter list.
+    pub async fn list(&self) -> Result<Vec<Listed>, StoreError> {
+        self.check_outage()?;
+        let mut listing = self.inner.list(None);
+        let mut all = Vec::new();
+        while let Some(entry) = listing.next().await {
+            let entry = entry.map_err(StoreError::from_store)?;
+            all.push(Listed {
+                key: entry.location.to_string(),
+                bytes: entry.size,
+                modified: entry.last_modified,
+            });
+        }
+        Ok(all)
+    }
+
     /// A missing object counts as deleted.
     pub async fn delete(&self, key: &str) -> Result<(), String> {
         if self.delete_failures.load(Ordering::SeqCst) > 0 {
@@ -415,6 +483,14 @@ impl ObjectStore {
             Err(error) => Err(format!("object delete failed: {error}")),
         }
     }
+}
+
+/// One object of a listing.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub key: String,
+    pub bytes: u64,
+    pub modified: chrono::DateTime<chrono::Utc>,
 }
 
 /// The key the readiness probe asks about. Nothing is stored under it.
@@ -587,5 +663,29 @@ mod tests {
                 crate::CoreError::Internal(_)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod full_tests {
+    use super::is_full;
+
+    #[test]
+    fn a_full_volume_is_told_from_an_outage_and_from_a_defect() {
+        // What the pinned MinIO answered on a full tmpfs volume.
+        assert!(is_full(
+            "Server returned non-2xx status code: 500 Internal Server Error: <Error><Code>InternalError</Code>\
+             <Message>We encountered an internal error, please try again.: cause(no space left on device)</Message></Error>"
+        ));
+        assert!(is_full("<Code>XMinioStorageFull</Code>"));
+        assert!(is_full(
+            "Server returned non-2xx status code: 507 Insufficient Storage"
+        ));
+        assert!(!is_full(
+            "Server returned non-2xx status code: 503 Service Unavailable: <Code>SlowDown</Code>"
+        ));
+        assert!(!is_full(
+            "Server returned non-2xx status code: 403 Forbidden"
+        ));
     }
 }

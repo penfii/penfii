@@ -230,6 +230,7 @@ impl Fixture {
         async move {
             let idem = format!("race:{}", Uuid::new_v4());
             let ctx = StepContext {
+                sources: &[],
                 pool: &pool,
                 workspace_id,
                 approver,
@@ -1092,6 +1093,7 @@ async fn remaining_kind(pool: PgPool, name: &str, kind: &'static str, table: &st
         async move {
             let idem = format!("race:{}", Uuid::new_v4());
             let ctx = StepContext {
+                sources: &[],
                 pool: &pool,
                 workspace_id,
                 approver,
@@ -1173,7 +1175,7 @@ async fn every_table_the_permission_reads_use_is_gated_or_reviewed(pool: PgPool)
         sql.push_str(text);
     }
     // The approver check inside the gate, in `step_gate`: from its start to the end of the function.
-    let platform = include_str!("../../../crates/core/src/platform/mod.rs");
+    let platform = include_str!("../../../crates/core/src/platform/automation_step.rs");
     sql.push_str(function_text(platform, "pub async fn step_gate"));
     // `ticket_readable_sql` only: the rest of visibility.rs reads Docs, files and messages, which no step reads.
     let visibility = include_str!("../../../crates/core/src/visibility.rs");
@@ -1579,7 +1581,7 @@ async fn bulk_permission_changes_through_the_services_finish_with_running_steps(
     let db = probe.clone();
     let removing_people = tokio::spawn(async move {
         for person in &seats {
-            penfii_core::admin::remove_team_member(&db, owner, ws, team, *person)
+            penfii_core::teams::remove_team_member(&db, owner, ws, team, *person)
                 .await
                 .unwrap_or_else(|e| panic!("remove_team_member {person}: {e:?}"));
         }
@@ -1588,7 +1590,7 @@ async fn bulk_permission_changes_through_the_services_finish_with_running_steps(
                 .await
                 .unwrap_or_else(|e| panic!("remove_member {person}: {e:?}"));
         }
-        penfii_core::organization::set_team_archived(&db, owner, ws, team, true)
+        penfii_core::teams::set_team_archived(&db, owner, ws, team, true)
             .await
             .unwrap_or_else(|e| panic!("set_team_archived: {e:?}"));
     });
@@ -1782,7 +1784,7 @@ async fn trashing_a_ticket_through_the_service_does_not_deadlock_with_a_running_
         "tickets",
         "UPDATE",
         async move {
-            penfii_core::ticket_lifecycle::trash_ticket(&db, owner, ticket)
+            penfii_core::work::ticket_lifecycle::trash_ticket(&db, owner, ticket)
                 .await
                 .map(|_| ())
                 .map_err(|e| format!("{e:?}"))
@@ -1865,7 +1867,7 @@ async fn a_step_of_a_disabled_approver_is_refused(pool: PgPool) {
         )
         .await;
     assert!(before.is_ok(), "{before:?}");
-    penfii_core::admin::set_account_disabled(
+    penfii_core::accounts::set_account_disabled(
         &f.world.pool,
         f.world.owner_id,
         f.world.workspace_id,

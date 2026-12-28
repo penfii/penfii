@@ -68,7 +68,7 @@ test.describe('a wide thread scrolls the conversation sideways', () => {
     const root = (await sent.json()) as { id: string }
     await page.setViewportSize({ width: 1920, height: 1000 })
     await logIn(page, accountA.email)
-    await page.evaluate(() => { localStorage.setItem('penfii.threadWidth', '420'); localStorage.removeItem('penfii.contextNavWidth') })
+    await page.evaluate(() => { localStorage.setItem('penfii.threadWidth', '500'); localStorage.removeItem('penfii.contextNavWidth') })
     await page.goto(`/w/${workspaceId}/c/${channel.conversationId}/t/${root.id}`)
     await expect(page.locator('.thread-column')).toBeVisible()
     const main = page.locator('.conversation > .column:not(.thread-column) .composer textarea.md-textarea')
@@ -87,7 +87,7 @@ test.describe('a wide thread scrolls the conversation sideways', () => {
         hscroll: document.documentElement.scrollWidth > innerWidth,
       }
     })
-    expect(await state()).toMatchObject({ thread: 420, overflow: 0, navCollapsed: false })
+    expect(await state()).toMatchObject({ thread: 500, overflow: 0, navCollapsed: false })
 
     // While resizing: drag the thread to 1300px. The nav steps aside (its "Show sidebar" tab keeps a 24px strip), then the main column
     // stops at 640 and the rest scrolls.
@@ -96,14 +96,14 @@ test.describe('a wide thread scrolls the conversation sideways', () => {
     const y = box.y + 300
     await page.mouse.move(x, y)
     await page.mouse.down()
-    await page.mouse.move(x - 500, y, { steps: 8 })
+    await page.mouse.move(x - 420, y, { steps: 8 })
     const middle = await state()
     expect(middle.navCollapsed).toBe(true)
-    expect(Math.abs(middle.handle - (x - 500))).toBeLessThan(2)
-    await page.mouse.move(x - 880, y, { steps: 8 })
+    expect(Math.abs(middle.handle - (x - 420))).toBeLessThan(2)
+    await page.mouse.move(x - 800, y, { steps: 8 })
     const during = await state()
     expect(during).toMatchObject({ thread: 1300, main: 640, overflow: 120, scrollLeft: 120, navCollapsed: true, hscroll: false })
-    expect(Math.abs(during.handle - (x - 880))).toBeLessThan(2)
+    expect(Math.abs(during.handle - (x - 800))).toBeLessThan(2)
     await page.mouse.up()
 
     // Otherwise the sideways scroll is the reader's: back to the start; reading up and down does not move it.
@@ -140,7 +140,7 @@ test.describe('a wide thread scrolls the conversation sideways', () => {
 })
 
 test.describe('a thread opens without a sideways scroll on a narrow desktop', () => {
-  test('until a width is set the thread opens at 420 or what leaves the main column 640, never under 280, and a set width is kept', async ({ page, request }) => {
+  test('until a width is set the thread opens at half of the area, the main column keeping 640 and the thread 280, and a set width is kept', async ({ page, request }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const channel = await api.createChannel(workspaceId, `qa-fit-${randomUUID().slice(0, 5)}`)
@@ -173,12 +173,12 @@ test.describe('a thread opens without a sideways scroll on a narrow desktop', ()
       await expect(page.locator('.thread-column .composer')).toBeVisible()
       return state()
     }
-    // Rail 76, the nav's tab strip 24, main 640: 1024 leaves 284, 1100 leaves 360, from 1180 the thread gets its 420.
-    for (const [width, thread] of [[1024, 284], [1100, 360], [1180, 420], [1280, 420], [1920, 420]]) {
+    // Rail 76, the nav's tab strip 24, main 640: 1024 leaves 284, 1100 leaves 360; from 1380 the two are halves (PFI-280).
+    for (const [width, thread] of [[1024, 284], [1100, 360], [1180, 440], [1280, 540], [1920, 798]]) {
       expect(await open(width), `at ${width}`).toMatchObject({ thread, overflow: 0, tabClear: true, handleShown: true, stored: null })
     }
-    // 961 has room for only 245: the thread keeps 280 and the main column scrolls the rest, as for a wider thread.
-    expect(await open(961)).toMatchObject({ thread: 280, main: 640, overflow: 59, tabClear: true, handleShown: true, stored: null })
+    // 961 has room for only 245: the thread keeps 280 and the main column narrows to what is left, without a scroll.
+    expect(await open(961)).toMatchObject({ thread: 280, main: 581, overflow: 0, tabClear: true, handleShown: true, stored: null })
     // A width the person set is theirs: kept as it is, with the sideways scroll.
     await page.evaluate(() => localStorage.setItem('penfii.threadWidth', '440'))
     expect(await open(1024)).toMatchObject({ thread: 440, main: 640, overflow: 156, tabClear: true, handleShown: true, stored: '440' })

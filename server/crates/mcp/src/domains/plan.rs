@@ -16,7 +16,7 @@ use penfii_core::{project_schedule, reports, scope, work};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Handled, cap_arrays};
+use super::cap_arrays;
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, object_schema,
@@ -70,6 +70,42 @@ fn schema_project() -> Value {
 fn schema_sprint() -> Value {
     object_schema(json!({"sprintId": sprint_id_prop()}), &["sprintId"])
 }
+
+async fn sprint_archive_schedule(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let sprint_id = uuid_arg(args, "sprintId")?;
+    let schedule = planning::archive_schedule(pool, user, sprint_id).await?;
+    Ok(Done::about(
+        json!({"schedule": schedule}),
+        "sprint",
+        sprint_id,
+    ))
+}
+
+async fn sprint_or_milestone_delete_preview(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let (kind, arg) = if op.id == "sprint.delete_preview" {
+        ("sprint", "sprintId")
+    } else {
+        ("milestone", "milestoneId")
+    };
+    let id = uuid_arg(args, arg)?;
+    let impact = if kind == "sprint" {
+        planning::sprint_delete_preview(pool, user, id).await?
+    } else {
+        planning::milestone_delete_preview(pool, user, id).await?
+    };
+    Ok(Done::about(to_value(&impact)?, kind, id))
+}
 fn schema_milestone() -> Value {
     object_schema(
         json!({"milestoneId": uuid_property("Milestone id from plan_get.")}),
@@ -90,6 +126,31 @@ fn schema_planning_delete(id: &str, property: Value) -> Value {
 fn schema_sprint_delete() -> Value {
     schema_planning_delete("sprintId", sprint_id_prop())
 }
+
+async fn sprint_or_milestone_delete(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let (kind, arg) = if op.id == "sprint.delete" {
+        ("sprint", "sprintId")
+    } else {
+        ("milestone", "milestoneId")
+    };
+    let id = uuid_arg(args, arg)?;
+    let version = version_arg(args)?;
+    let target = crate::tools::optional_uuid(args, "reassignTo")?;
+    let count = args.get("expectedLinkedCount").and_then(Value::as_i64);
+    let changes = if kind == "sprint" {
+        planning::delete_sprint(pool, user, id, version, target, count).await?
+    } else {
+        planning::delete_milestone(pool, user, id, version, target, count).await?
+    };
+    announce(ctx, changes);
+    Ok(Done::about(json!({"deleted": true}), kind, id))
+}
 fn schema_milestone_delete() -> Value {
     schema_planning_delete("milestoneId", uuid_property("Milestone id from plan_get."))
 }
@@ -107,12 +168,50 @@ fn schema_project_paged() -> Value {
         &["projectId"],
     )
 }
+
+async fn plan_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let mut value = to_value(&planning::project_planning(pool, user, project_id).await?)?;
+    // The web app lists Sprints oldest first. Here the newest come first, so the first page has them.
+    if let Some(sprints) = value["sprints"].as_array_mut() {
+        sprints.reverse();
+    }
+    page_lists(&mut value, &["sprints", "milestones"], args)?;
+    Ok(Done::about(value, "project", project_id))
+}
 fn schema_sprint_paged() -> Value {
     let (limit, cursor) = paging_properties();
     object_schema(
         json!({"sprintId": sprint_id_prop(), "limit": limit, "cursor": cursor}),
         &["sprintId"],
     )
+}
+
+async fn sprint_report(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let sprint_id = uuid_arg(args, "sprintId")?;
+    let mut value = to_value(&reports::sprint_report(pool, user, sprint_id).await?)?;
+    // Chronological lists newest first, so the first page has what happened last.
+    for key in ["burndown", "changes"] {
+        if let Some(list) = value[key].as_array_mut() {
+            list.reverse();
+        }
+    }
+    page_lists(&mut value, &["burndown", "changes", "tickets"], args)?;
+    Ok(Done::about(value, "sprint", sprint_id))
+}
+
+async fn sprint_close_preview(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let sprint_id = uuid_arg(args, "sprintId")?;
+    let mut value = to_value(&planning::sprint_close_preview(pool, user, sprint_id).await?)?;
+    page_lists(
+        &mut value,
+        &["done", "canceled", "unfinished", "targets"],
+        args,
+    )?;
+    Ok(Done::about(value, "sprint", sprint_id))
 }
 fn schema_sprint_results() -> Value {
     object_schema(
@@ -121,6 +220,34 @@ fn schema_sprint_results() -> Value {
                "cursor": {"type": "string", "description": "nextCursor of the previous page."}}),
         &["sprintId"],
     )
+}
+
+async fn sprint_results(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let sprint_id = uuid_arg(args, "sprintId")?;
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 100,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| Failure::invalid("limit must be between 1 and 100"))?
+            as usize,
+    };
+    let offset = clamp_cursor_offset(args)?;
+    let mut value = to_value(&planning::sprint_results(pool, user, sprint_id).await?)?;
+    // The rows are the route's, in the route's order; they are paged here instead of cut,
+    // so every Task can be reached with `cursor`.
+    let total = value["results"].as_array().map_or(0, Vec::len);
+    if let Some(rows) = value["results"].as_array_mut() {
+        let page: Vec<Value> = rows.drain(..).skip(offset).take(limit).collect();
+        *rows = page;
+    }
+    let shown = value["results"].as_array().map_or(0, Vec::len);
+    let next = (offset + shown < total).then(|| (offset + shown).to_string());
+    value["total"] = json!(total);
+    value["nextCursor"] = json!(next);
+    cap_arrays(&mut value, 100);
+    Ok(Done::about(value, "sprint", sprint_id))
 }
 fn schema_board() -> Value {
     object_schema(
@@ -131,6 +258,47 @@ fn schema_board() -> Value {
         &["projectId"],
     )
 }
+
+async fn board_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let per_column = match args.get("perColumnLimit") {
+        None | Some(Value::Null) => 20,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=50).contains(n))
+            .ok_or_else(|| Failure::invalid("perColumnLimit must be between 1 and 50"))?
+            as usize,
+    };
+    let state_filter = args.get("stateId").and_then(parse_uuid);
+    let board = work::full_board(pool, project_id, user).await?;
+    let mut value = to_value(&board)?;
+    if let Some(columns) = value["columns"].as_array_mut() {
+        if let Some(state) = state_filter {
+            let needle = json!(state);
+            columns.retain(|c| {
+                c["stateId"] == needle
+                    || c["stateIds"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&needle))
+            });
+        }
+        for column in columns.iter_mut() {
+            let Some(tickets) = column["tickets"].as_array_mut() else {
+                continue;
+            };
+            let cut = tickets.len() > per_column;
+            tickets.truncate(per_column);
+            let returned = tickets.len();
+            crate::tools::markdown_items(&mut column["tickets"], "descriptionMd", "description");
+            column["ticketsReturned"] = json!(returned);
+            if cut {
+                column["ticketsTruncated"] = json!(true);
+            }
+        }
+    }
+    Ok(Done::about(value, "project", project_id))
+}
 fn schema_schedule() -> Value {
     object_schema(
         json!({"projectId": project_id_prop(),
@@ -140,6 +308,21 @@ fn schema_schedule() -> Value {
         &["projectId"],
     )
 }
+
+async fn plan_schedule(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let schedule = project_schedule::schedule(
+        pool,
+        user,
+        project_id,
+        args.get("channelId").and_then(parse_uuid),
+        string_arg(args, "cursor"),
+        Some(limit_arg(args, 20)?),
+    )
+    .await?;
+    Ok(Done::about(to_value(&schedule)?, "project", project_id))
+}
 fn schema_velocity() -> Value {
     object_schema(
         json!({"projectId": project_id_prop(),
@@ -147,12 +330,38 @@ fn schema_velocity() -> Value {
         &["projectId"],
     )
 }
+
+async fn report_velocity(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(limit_arg(args, 10)?),
+    };
+    let mut value = to_value(&reports::velocity(pool, user, project_id, limit).await?)?;
+    cap_arrays(&mut value, 50);
+    Ok(Done::about(value, "project", project_id))
+}
 fn schema_activity() -> Value {
     object_schema(
         json!({"projectId": project_id_prop(),
                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Newest first; default 20 (the server keeps the latest 100)."}}),
         &["projectId"],
     )
+}
+
+async fn report_activity(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let limit = limit_arg(args, 20)? as usize;
+    let mut items = work::activity(pool, user, project_id).await?;
+    let total = items.len();
+    items.truncate(limit);
+    Ok(Done::about(
+        json!({"items": to_value(&items)?, "returned": items.len(), "total": total}),
+        "project",
+        project_id,
+    ))
 }
 fn schema_work() -> Value {
     object_schema(
@@ -185,6 +394,37 @@ fn schema_sprint_create() -> Value {
         &["projectId", "name", "startsOn", "endsOn"],
     )
 }
+
+async fn sprint_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let mut feedback = Feedback::default();
+    let goal = feedback.read_short(args, "goal")?.flatten();
+    let sprint = planning::create_sprint(
+        pool,
+        user,
+        project_id,
+        SprintInput {
+            name: text_arg(args, "name")?,
+            goal,
+            starts_on: date_arg(args, "startsOn")?,
+            ends_on: date_arg(args, "endsOn")?,
+            time_zone: string_arg(args, "timeZone").map(str::to_string),
+            estimate_unit: string_arg(args, "estimateUnit").map(str::to_string),
+        },
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(
+        ctx,
+        [ChangeNotice::Project {
+            project_id: sprint.project_id,
+            change_seq: None,
+            write_id: None,
+        }],
+    );
+    Ok(feedback.apply(Done::about_own(to_value(&sprint)?, "sprint")))
+}
 fn schema_sprint_update() -> Value {
     object_schema(
         json!({"sprintId": sprint_id_prop(), "expectedVersion": version_prop(),
@@ -196,12 +436,100 @@ fn schema_sprint_update() -> Value {
         &["sprintId", "expectedVersion"],
     )
 }
+
+async fn sprint_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let sprint_id = uuid_arg(args, "sprintId")?;
+    let mut feedback = Feedback::default();
+    let goal = feedback.read_short(args, "goal")?;
+    let sprint = planning::update_sprint(
+        pool,
+        user,
+        sprint_id,
+        version_arg(args)?,
+        SprintUpdate {
+            name: string_arg(args, "name").map(str::to_string),
+            goal,
+            starts_on: args
+                .get("startsOn")
+                .map(|_| date_arg(args, "startsOn"))
+                .transpose()?,
+            ends_on: args
+                .get("endsOn")
+                .map(|_| date_arg(args, "endsOn"))
+                .transpose()?,
+            time_zone: string_arg(args, "timeZone").map(str::to_string),
+            estimate_unit: string_arg(args, "estimateUnit").map(str::to_string),
+        },
+    )
+    .await?;
+    announce(
+        ctx,
+        [ChangeNotice::Project {
+            project_id: sprint.project_id,
+            change_seq: None,
+            write_id: None,
+        }],
+    );
+    Ok(feedback.apply(Done::about_own(to_value(&sprint)?, "sprint")))
+}
 fn schema_sprint_command() -> Value {
     object_schema(
         json!({"sprintId": sprint_id_prop(), "expectedVersion": version_prop(),
                "idempotencyKey": idempotency_key_property()}),
         &["sprintId", "expectedVersion"],
     )
+}
+
+async fn sprint_start_or_complete_or_cancel(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let sprint_id = uuid_arg(args, "sprintId")?;
+    let command = match op.id {
+        "sprint.start" => SprintCommand::Start,
+        "sprint.complete" => SprintCommand::Complete,
+        _ => SprintCommand::Cancel,
+    };
+    let archive = match (string_arg(args, "archive"), args.get("archiveAt")) {
+        (None | Some("NONE"), None | Some(Value::Null)) => None,
+        (Some("IMMEDIATE"), None | Some(Value::Null)) => Some(planning::SprintArchive::Immediate),
+        (Some("AT"), Some(_)) => Some(planning::SprintArchive::At(datetime_arg(
+            args,
+            "archiveAt",
+        )?)),
+        _ => {
+            return Err(Failure::invalid(
+                "archive must be NONE, IMMEDIATE, or AT with archiveAt",
+            ));
+        }
+    };
+    let (sprint, changes) = planning::sprint_command(
+        pool,
+        user,
+        sprint_id,
+        version_arg(args)?,
+        command,
+        planning::CloseChoice {
+            carry_to: crate::tools::optional_uuid(args, "carryToSprintId")?,
+            archive,
+        },
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(ctx, changes);
+    announce(
+        ctx,
+        [ChangeNotice::Project {
+            project_id: sprint.project_id,
+            change_seq: None,
+            write_id: None,
+        }],
+    );
+    Ok(Done::about_own(to_value(&sprint)?, "sprint"))
 }
 fn schema_sprint_complete() -> Value {
     object_schema(
@@ -220,6 +548,39 @@ fn schema_archive_reschedule() -> Value {
         &["sprintId", "expectedVersion", "archiveAt"],
     )
 }
+
+async fn sprint_archive_reschedule_or_cancel(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let sprint_id = uuid_arg(args, "sprintId")?;
+    let schedule = if op.id == "sprint.archive_reschedule" {
+        planning::reschedule_archive(
+            pool,
+            user,
+            sprint_id,
+            version_arg(args)?,
+            datetime_arg(args, "archiveAt")?,
+        )
+        .await?
+    } else {
+        planning::cancel_archive(pool, user, sprint_id, version_arg(args)?).await?
+    };
+    if let Ok(project_id) = planning::sprint_project_id(pool, sprint_id).await {
+        announce(
+            ctx,
+            [ChangeNotice::Project {
+                project_id,
+                change_seq: None,
+                write_id: None,
+            }],
+        );
+    }
+    Ok(Done::about(to_value(&schedule)?, "sprint", sprint_id))
+}
 fn schema_archive_cancel() -> Value {
     object_schema(
         json!({"sprintId": sprint_id_prop(), "expectedVersion": version_prop()}),
@@ -234,6 +595,37 @@ fn schema_milestone_create() -> Value {
         &["projectId", "name"],
     )
 }
+
+async fn milestone_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let mut feedback = Feedback::default();
+    let description = feedback.read_short(args, "description")?.flatten();
+    let milestone = planning::create_milestone(
+        pool,
+        user,
+        project_id,
+        MilestoneInput {
+            name: text_arg(args, "name")?,
+            description,
+            target_on: args
+                .get("targetOn")
+                .map(|_| date_arg(args, "targetOn"))
+                .transpose()?,
+        },
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(
+        ctx,
+        [ChangeNotice::Project {
+            project_id: milestone.project_id,
+            change_seq: None,
+            write_id: None,
+        }],
+    );
+    Ok(feedback.apply(Done::about_own(to_value(&milestone)?, "milestone")))
+}
 fn schema_milestone_update() -> Value {
     object_schema(
         json!({"milestoneId": uuid_property("Milestone id from plan_get."), "expectedVersion": version_prop(),
@@ -244,6 +636,37 @@ fn schema_milestone_update() -> Value {
         &["milestoneId", "expectedVersion"],
     )
 }
+
+async fn milestone_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let milestone_id = uuid_arg(args, "milestoneId")?;
+    let mut feedback = Feedback::default();
+    let description = feedback.read_short(args, "description")?;
+    let milestone = planning::update_milestone(
+        pool,
+        user,
+        milestone_id,
+        version_arg(args)?,
+        MilestoneUpdate {
+            name: string_arg(args, "name").map(str::to_string),
+            description,
+            target_on: nullable(args, "targetOn", |v| {
+                v.as_str().and_then(|s| s.parse().ok())
+            })?,
+            state: string_arg(args, "state").map(str::to_string),
+        },
+    )
+    .await?;
+    announce(
+        ctx,
+        [ChangeNotice::Project {
+            project_id: milestone.project_id,
+            change_seq: None,
+            write_id: None,
+        }],
+    );
+    Ok(feedback.apply(Done::about_own(to_value(&milestone)?, "milestone")))
+}
 fn schema_assign_sprint() -> Value {
     object_schema(
         json!({"ticketId": uuid_property("Ticket id."),
@@ -252,6 +675,20 @@ fn schema_assign_sprint() -> Value {
         &["ticketId", "sprintId"],
     )
 }
+
+async fn ticket_assign_sprint(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let sprint_id = match args.get("sprintId") {
+        Some(Value::Null) => None,
+        Some(_) => Some(uuid_arg(args, "sprintId")?),
+        None => return Err(Failure::invalid("sprintId is required (null removes)")),
+    };
+    let (ticket, change) =
+        planning::assign_sprint(pool, user, ticket_id, sprint_id, &idempotency(args)?).await?;
+    announce(ctx, change);
+    Ok(Done::about(to_value(&ticket)?, "ticket", ticket_id))
+}
 fn schema_set_milestones() -> Value {
     object_schema(
         json!({"ticketId": uuid_property("Ticket id."),
@@ -259,6 +696,26 @@ fn schema_set_milestones() -> Value {
                "idempotencyKey": idempotency_key_property()}),
         &["ticketId", "milestoneIds"],
     )
+}
+
+async fn ticket_set_milestones(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let ids: Vec<Uuid> = args
+        .get("milestoneIds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Failure::invalid("milestoneIds must be a list"))?
+        .iter()
+        .map(|v| parse_uuid(v).ok_or_else(|| Failure::invalid("milestoneIds must be UUIDs")))
+        .collect::<Result<_, _>>()?;
+    let (ticket, change) =
+        planning::set_milestones(pool, user, ticket_id, ids, &idempotency(args)?).await?;
+    announce(ctx, change);
+    Ok(Done::about(to_value(&ticket)?, "ticket", ticket_id))
 }
 fn schema_dependency_add() -> Value {
     object_schema(
@@ -269,11 +726,39 @@ fn schema_dependency_add() -> Value {
         &["ticketId", "predecessorId"],
     )
 }
+
+async fn dependency_add(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let (value, change) = planning::add_dependency(
+        pool,
+        user,
+        ticket_id,
+        uuid_arg(args, "predecessorId")?,
+        string_arg(args, "kind").unwrap_or("BLOCKS"),
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(ctx, change);
+    Ok(Done::about(to_value(&value)?, "ticket", ticket_id))
+}
 fn schema_dependency() -> Value {
     object_schema(
         json!({"dependencyId": uuid_property("Dependency id from dependency_list.")}),
         &["dependencyId"],
     )
+}
+
+async fn dependency_remove(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let dependency_id = uuid_arg(args, "dependencyId")?;
+    let change = planning::remove_dependency(pool, user, dependency_id).await?;
+    announce(ctx, change);
+    Ok(Done::about(
+        json!({"removed": true}),
+        "dependency",
+        dependency_id,
+    ))
 }
 fn schema_dependency_waiver() -> Value {
     object_schema(
@@ -283,8 +768,40 @@ fn schema_dependency_waiver() -> Value {
         &["dependencyId", "reason"],
     )
 }
+
+async fn dependency_waive_or_restore(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let dependency_id = uuid_arg(args, "dependencyId")?;
+    let (value, change) = planning::set_waiver(
+        pool,
+        user,
+        dependency_id,
+        op.id == "dependency.waive",
+        &text_arg(args, "reason")?,
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(ctx, change);
+    Ok(Done::about(to_value(&value)?, "dependency", dependency_id))
+}
 fn schema_view_list() -> Value {
     object_schema(json!({"projectId": project_id_prop()}), &["projectId"])
+}
+
+async fn view_list(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let views = planning::list_views(pool, user, planning::ViewTarget::Project(project_id)).await?;
+    Ok(Done::about(
+        json!({"views": to_value(&views)?}),
+        "project",
+        project_id,
+    ))
 }
 fn schema_view_list_wide() -> Value {
     object_schema(
@@ -293,6 +810,14 @@ fn schema_view_list_wide() -> Value {
                "teamId": uuid_property("Required with TEAM.")}),
         &["workspaceId", "targetKind"],
     )
+}
+
+async fn view_list_wide(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let target = target_of(args, workspace_id, "targetKind")?;
+    let views = planning::list_views(pool, user, target).await?;
+    Ok(done(json!({"views": to_value(&views)?})))
 }
 fn schema_view_create() -> Value {
     object_schema(
@@ -303,6 +828,23 @@ fn schema_view_create() -> Value {
                "idempotencyKey": idempotency_key_property()}),
         &["projectId", "name"],
     )
+}
+
+async fn view_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let view = planning::create_view(
+        pool,
+        user,
+        planning::ViewTarget::Project(project_id),
+        &text_arg(args, "name")?,
+        string_arg(args, "scope").unwrap_or("PERSONAL"),
+        string_arg(args, "layout").unwrap_or("BOARD"),
+        definition_arg(args, json!({}))?,
+        &idempotency(args)?,
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&view)?, "view"))
 }
 fn schema_view_create_wide() -> Value {
     object_schema(
@@ -316,6 +858,24 @@ fn schema_view_create_wide() -> Value {
         &["workspaceId", "targetKind", "name"],
     )
 }
+
+async fn view_create_wide(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let target = target_of(args, workspace_id, "targetKind")?;
+    let view = planning::create_view(
+        pool,
+        user,
+        target,
+        &text_arg(args, "name")?,
+        "PERSONAL",
+        string_arg(args, "layout").unwrap_or("LIST"),
+        definition_arg(args, json!({"group": "CATEGORY"}))?,
+        &idempotency(args)?,
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&view)?, "view"))
+}
 fn schema_view_update() -> Value {
     object_schema(
         json!({"viewId": uuid_property("View id from view_list."), "expectedVersion": version_prop(),
@@ -323,6 +883,24 @@ fn schema_view_update() -> Value {
                "definition": {"type": "object"}}),
         &["viewId", "expectedVersion"],
     )
+}
+
+async fn view_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let view = planning::update_view(
+        pool,
+        user,
+        uuid_arg(args, "viewId")?,
+        version_arg(args)?,
+        string_arg(args, "name").map(str::to_string),
+        string_arg(args, "layout").map(str::to_string),
+        match args.get("definition") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(definition_arg(args, json!({}))?),
+        },
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&view)?, "view"))
 }
 fn schema_view_delete() -> Value {
     object_schema(
@@ -822,8 +1400,8 @@ pub(super) async fn run(
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
-    Some(run_plan(ctx, principal, op, args).await)
+) -> Result<Done, Failure> {
+    run_plan(ctx, principal, op, args).await
 }
 
 async fn run_plan(
@@ -835,527 +1413,60 @@ async fn run_plan(
     let user = principal.user_id;
     let pool = &ctx.pool;
     match op.id {
-        "plan.get" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let mut value = to_value(&planning::project_planning(pool, user, project_id).await?)?;
-            // The web app lists Sprints oldest first. Here the newest come first, so the first page has them.
-            if let Some(sprints) = value["sprints"].as_array_mut() {
-                sprints.reverse();
-            }
-            page_lists(&mut value, &["sprints", "milestones"], args)?;
-            Ok(Done::about(value, "project", project_id))
-        }
-        "board.get" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let per_column =
-                match args.get("perColumnLimit") {
-                    None | Some(Value::Null) => 20,
-                    Some(v) => v.as_u64().filter(|n| (1..=50).contains(n)).ok_or_else(|| {
-                        Failure::invalid("perColumnLimit must be between 1 and 50")
-                    })? as usize,
-                };
-            let state_filter = args.get("stateId").and_then(parse_uuid);
-            let board = work::full_board(pool, project_id, user).await?;
-            let mut value = to_value(&board)?;
-            if let Some(columns) = value["columns"].as_array_mut() {
-                if let Some(state) = state_filter {
-                    let needle = json!(state);
-                    columns.retain(|c| {
-                        c["stateId"] == needle
-                            || c["stateIds"]
-                                .as_array()
-                                .is_some_and(|ids| ids.contains(&needle))
-                    });
-                }
-                for column in columns.iter_mut() {
-                    let Some(tickets) = column["tickets"].as_array_mut() else {
-                        continue;
-                    };
-                    let cut = tickets.len() > per_column;
-                    tickets.truncate(per_column);
-                    let returned = tickets.len();
-                    crate::tools::markdown_items(
-                        &mut column["tickets"],
-                        "descriptionMd",
-                        "description",
-                    );
-                    column["ticketsReturned"] = json!(returned);
-                    if cut {
-                        column["ticketsTruncated"] = json!(true);
-                    }
-                }
-            }
-            Ok(Done::about(value, "project", project_id))
-        }
-        "plan.schedule" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let schedule = project_schedule::schedule(
-                pool,
-                user,
-                project_id,
-                args.get("channelId").and_then(parse_uuid),
-                string_arg(args, "cursor"),
-                Some(limit_arg(args, 20)?),
-            )
-            .await?;
-            Ok(Done::about(to_value(&schedule)?, "project", project_id))
-        }
+        "plan.get" => plan_get(ctx, user, args).await,
+        "board.get" => board_get(ctx, user, args).await,
+        "plan.schedule" => plan_schedule(ctx, user, args).await,
         "report.status_summary" => {
             let project_id = uuid_arg(args, "projectId")?;
             let summary = reports::status_summary(pool, user, project_id).await?;
             Ok(Done::about(to_value(&summary)?, "project", project_id))
         }
-        "report.velocity" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let limit = match args.get("limit") {
-                None | Some(Value::Null) => None,
-                Some(_) => Some(limit_arg(args, 10)?),
-            };
-            let mut value = to_value(&reports::velocity(pool, user, project_id, limit).await?)?;
-            cap_arrays(&mut value, 50);
-            Ok(Done::about(value, "project", project_id))
-        }
-        "report.activity" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let limit = limit_arg(args, 20)? as usize;
-            let mut items = work::activity(pool, user, project_id).await?;
-            let total = items.len();
-            items.truncate(limit);
-            Ok(Done::about(
-                json!({"items": to_value(&items)?, "returned": items.len(), "total": total}),
-                "project",
-                project_id,
-            ))
-        }
-        "sprint.report" => {
-            let sprint_id = uuid_arg(args, "sprintId")?;
-            let mut value = to_value(&reports::sprint_report(pool, user, sprint_id).await?)?;
-            // Chronological lists newest first, so the first page has what happened last.
-            for key in ["burndown", "changes"] {
-                if let Some(list) = value[key].as_array_mut() {
-                    list.reverse();
-                }
-            }
-            page_lists(&mut value, &["burndown", "changes", "tickets"], args)?;
-            Ok(Done::about(value, "sprint", sprint_id))
-        }
-        "sprint.results" => {
-            let sprint_id = uuid_arg(args, "sprintId")?;
-            let limit = match args.get("limit") {
-                None | Some(Value::Null) => 100,
-                Some(v) => v
-                    .as_u64()
-                    .filter(|n| (1..=100).contains(n))
-                    .ok_or_else(|| Failure::invalid("limit must be between 1 and 100"))?
-                    as usize,
-            };
-            let offset = clamp_cursor_offset(args)?;
-            let mut value = to_value(&planning::sprint_results(pool, user, sprint_id).await?)?;
-            // The rows are the route's, in the route's order; they are paged here instead of cut,
-            // so every Task can be reached with `cursor`.
-            let total = value["results"].as_array().map_or(0, Vec::len);
-            if let Some(rows) = value["results"].as_array_mut() {
-                let page: Vec<Value> = rows.drain(..).skip(offset).take(limit).collect();
-                *rows = page;
-            }
-            let shown = value["results"].as_array().map_or(0, Vec::len);
-            let next = (offset + shown < total).then(|| (offset + shown).to_string());
-            value["total"] = json!(total);
-            value["nextCursor"] = json!(next);
-            cap_arrays(&mut value, 100);
-            Ok(Done::about(value, "sprint", sprint_id))
-        }
-        "sprint.close_preview" => {
-            let sprint_id = uuid_arg(args, "sprintId")?;
-            let mut value =
-                to_value(&planning::sprint_close_preview(pool, user, sprint_id).await?)?;
-            page_lists(
-                &mut value,
-                &["done", "canceled", "unfinished", "targets"],
-                args,
-            )?;
-            Ok(Done::about(value, "sprint", sprint_id))
-        }
+        "report.velocity" => report_velocity(ctx, user, args).await,
+        "report.activity" => report_activity(ctx, user, args).await,
+        "sprint.report" => sprint_report(ctx, user, args).await,
+        "sprint.results" => sprint_results(ctx, user, args).await,
+        "sprint.close_preview" => sprint_close_preview(ctx, user, args).await,
         "sprint.delete_preview" | "milestone.delete_preview" => {
-            let (kind, arg) = if op.id == "sprint.delete_preview" {
-                ("sprint", "sprintId")
-            } else {
-                ("milestone", "milestoneId")
-            };
-            let id = uuid_arg(args, arg)?;
-            let impact = if kind == "sprint" {
-                planning::sprint_delete_preview(pool, user, id).await?
-            } else {
-                planning::milestone_delete_preview(pool, user, id).await?
-            };
-            Ok(Done::about(to_value(&impact)?, kind, id))
+            sprint_or_milestone_delete_preview(ctx, user, op, args).await
         }
         "sprint.delete" | "milestone.delete" => {
-            let (kind, arg) = if op.id == "sprint.delete" {
-                ("sprint", "sprintId")
-            } else {
-                ("milestone", "milestoneId")
-            };
-            let id = uuid_arg(args, arg)?;
-            let version = version_arg(args)?;
-            let target = crate::tools::optional_uuid(args, "reassignTo")?;
-            let count = args.get("expectedLinkedCount").and_then(Value::as_i64);
-            let changes = if kind == "sprint" {
-                planning::delete_sprint(pool, user, id, version, target, count).await?
-            } else {
-                planning::delete_milestone(pool, user, id, version, target, count).await?
-            };
-            announce(ctx, changes);
-            Ok(Done::about(json!({"deleted": true}), kind, id))
+            sprint_or_milestone_delete(ctx, user, op, args).await
         }
-        "sprint.archive_schedule" => {
-            let sprint_id = uuid_arg(args, "sprintId")?;
-            let schedule = planning::archive_schedule(pool, user, sprint_id).await?;
-            Ok(Done::about(
-                json!({"schedule": schedule}),
-                "sprint",
-                sprint_id,
-            ))
-        }
+        "sprint.archive_schedule" => sprint_archive_schedule(ctx, user, args).await,
         "dependency.list" => {
             let ticket_id = uuid_arg(args, "ticketId")?;
             let value = to_value(&planning::ticket_dependencies(pool, user, ticket_id).await?)?;
             Ok(Done::about(value, "ticket", ticket_id))
         }
-        "view.list" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let views =
-                planning::list_views(pool, user, planning::ViewTarget::Project(project_id)).await?;
-            Ok(Done::about(
-                json!({"views": to_value(&views)?}),
-                "project",
-                project_id,
-            ))
-        }
-        "view.list_wide" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let target = target_of(args, workspace_id, "targetKind")?;
-            let views = planning::list_views(pool, user, target).await?;
-            Ok(done(json!({"views": to_value(&views)?})))
-        }
+        "view.list" => view_list(ctx, user, args).await,
+        "view.list_wide" => view_list_wide(ctx, user, args).await,
         "work.list" => work_list(ctx, principal, args).await,
-        "sprint.create" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let mut feedback = Feedback::default();
-            let goal = feedback.read_short(args, "goal")?.flatten();
-            let sprint = planning::create_sprint(
-                pool,
-                user,
-                project_id,
-                SprintInput {
-                    name: text_arg(args, "name")?,
-                    goal,
-                    starts_on: date_arg(args, "startsOn")?,
-                    ends_on: date_arg(args, "endsOn")?,
-                    time_zone: string_arg(args, "timeZone").map(str::to_string),
-                    estimate_unit: string_arg(args, "estimateUnit").map(str::to_string),
-                },
-                &idempotency(args)?,
-            )
-            .await?;
-            announce(
-                ctx,
-                [ChangeNotice::Project {
-                    project_id: sprint.project_id,
-                    change_seq: None,
-                    write_id: None,
-                }],
-            );
-            Ok(feedback.apply(Done::about_own(to_value(&sprint)?, "sprint")))
-        }
-        "sprint.update" => {
-            let sprint_id = uuid_arg(args, "sprintId")?;
-            let mut feedback = Feedback::default();
-            let goal = feedback.read_short(args, "goal")?;
-            let sprint = planning::update_sprint(
-                pool,
-                user,
-                sprint_id,
-                version_arg(args)?,
-                SprintUpdate {
-                    name: string_arg(args, "name").map(str::to_string),
-                    goal,
-                    starts_on: args
-                        .get("startsOn")
-                        .map(|_| date_arg(args, "startsOn"))
-                        .transpose()?,
-                    ends_on: args
-                        .get("endsOn")
-                        .map(|_| date_arg(args, "endsOn"))
-                        .transpose()?,
-                    time_zone: string_arg(args, "timeZone").map(str::to_string),
-                    estimate_unit: string_arg(args, "estimateUnit").map(str::to_string),
-                },
-            )
-            .await?;
-            announce(
-                ctx,
-                [ChangeNotice::Project {
-                    project_id: sprint.project_id,
-                    change_seq: None,
-                    write_id: None,
-                }],
-            );
-            Ok(feedback.apply(Done::about_own(to_value(&sprint)?, "sprint")))
-        }
+        "sprint.create" => sprint_create(ctx, user, args).await,
+        "sprint.update" => sprint_update(ctx, user, args).await,
         "sprint.start" | "sprint.complete" | "sprint.cancel" => {
-            let sprint_id = uuid_arg(args, "sprintId")?;
-            let command = match op.id {
-                "sprint.start" => SprintCommand::Start,
-                "sprint.complete" => SprintCommand::Complete,
-                _ => SprintCommand::Cancel,
-            };
-            let archive = match (string_arg(args, "archive"), args.get("archiveAt")) {
-                (None | Some("NONE"), None | Some(Value::Null)) => None,
-                (Some("IMMEDIATE"), None | Some(Value::Null)) => {
-                    Some(planning::SprintArchive::Immediate)
-                }
-                (Some("AT"), Some(_)) => Some(planning::SprintArchive::At(datetime_arg(
-                    args,
-                    "archiveAt",
-                )?)),
-                _ => {
-                    return Err(Failure::invalid(
-                        "archive must be NONE, IMMEDIATE, or AT with archiveAt",
-                    ));
-                }
-            };
-            let (sprint, changes) = planning::sprint_command(
-                pool,
-                user,
-                sprint_id,
-                version_arg(args)?,
-                command,
-                planning::CloseChoice {
-                    carry_to: crate::tools::optional_uuid(args, "carryToSprintId")?,
-                    archive,
-                },
-                &idempotency(args)?,
-            )
-            .await?;
-            announce(ctx, changes);
-            announce(
-                ctx,
-                [ChangeNotice::Project {
-                    project_id: sprint.project_id,
-                    change_seq: None,
-                    write_id: None,
-                }],
-            );
-            Ok(Done::about_own(to_value(&sprint)?, "sprint"))
+            sprint_start_or_complete_or_cancel(ctx, user, op, args).await
         }
         "sprint.archive_reschedule" | "sprint.archive_cancel" => {
-            let sprint_id = uuid_arg(args, "sprintId")?;
-            let schedule = if op.id == "sprint.archive_reschedule" {
-                planning::reschedule_archive(
-                    pool,
-                    user,
-                    sprint_id,
-                    version_arg(args)?,
-                    datetime_arg(args, "archiveAt")?,
-                )
-                .await?
-            } else {
-                planning::cancel_archive(pool, user, sprint_id, version_arg(args)?).await?
-            };
-            if let Ok(project_id) = planning::sprint_project_id(pool, sprint_id).await {
-                announce(
-                    ctx,
-                    [ChangeNotice::Project {
-                        project_id,
-                        change_seq: None,
-                        write_id: None,
-                    }],
-                );
-            }
-            Ok(Done::about(to_value(&schedule)?, "sprint", sprint_id))
+            sprint_archive_reschedule_or_cancel(ctx, user, op, args).await
         }
-        "milestone.create" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let mut feedback = Feedback::default();
-            let description = feedback.read_short(args, "description")?.flatten();
-            let milestone = planning::create_milestone(
-                pool,
-                user,
-                project_id,
-                MilestoneInput {
-                    name: text_arg(args, "name")?,
-                    description,
-                    target_on: args
-                        .get("targetOn")
-                        .map(|_| date_arg(args, "targetOn"))
-                        .transpose()?,
-                },
-                &idempotency(args)?,
-            )
-            .await?;
-            announce(
-                ctx,
-                [ChangeNotice::Project {
-                    project_id: milestone.project_id,
-                    change_seq: None,
-                    write_id: None,
-                }],
-            );
-            Ok(feedback.apply(Done::about_own(to_value(&milestone)?, "milestone")))
-        }
-        "milestone.update" => {
-            let milestone_id = uuid_arg(args, "milestoneId")?;
-            let mut feedback = Feedback::default();
-            let description = feedback.read_short(args, "description")?;
-            let milestone = planning::update_milestone(
-                pool,
-                user,
-                milestone_id,
-                version_arg(args)?,
-                MilestoneUpdate {
-                    name: string_arg(args, "name").map(str::to_string),
-                    description,
-                    target_on: nullable(args, "targetOn", |v| {
-                        v.as_str().and_then(|s| s.parse().ok())
-                    })?,
-                    state: string_arg(args, "state").map(str::to_string),
-                },
-            )
-            .await?;
-            announce(
-                ctx,
-                [ChangeNotice::Project {
-                    project_id: milestone.project_id,
-                    change_seq: None,
-                    write_id: None,
-                }],
-            );
-            Ok(feedback.apply(Done::about_own(to_value(&milestone)?, "milestone")))
-        }
-        "ticket.assign_sprint" => {
-            let ticket_id = uuid_arg(args, "ticketId")?;
-            let sprint_id = match args.get("sprintId") {
-                Some(Value::Null) => None,
-                Some(_) => Some(uuid_arg(args, "sprintId")?),
-                None => return Err(Failure::invalid("sprintId is required (null removes)")),
-            };
-            let (ticket, change) =
-                planning::assign_sprint(pool, user, ticket_id, sprint_id, &idempotency(args)?)
-                    .await?;
-            announce(ctx, change);
-            Ok(Done::about(to_value(&ticket)?, "ticket", ticket_id))
-        }
-        "ticket.set_milestones" => {
-            let ticket_id = uuid_arg(args, "ticketId")?;
-            let ids: Vec<Uuid> = args
-                .get("milestoneIds")
-                .and_then(Value::as_array)
-                .ok_or_else(|| Failure::invalid("milestoneIds must be a list"))?
-                .iter()
-                .map(|v| {
-                    parse_uuid(v).ok_or_else(|| Failure::invalid("milestoneIds must be UUIDs"))
-                })
-                .collect::<Result<_, _>>()?;
-            let (ticket, change) =
-                planning::set_milestones(pool, user, ticket_id, ids, &idempotency(args)?).await?;
-            announce(ctx, change);
-            Ok(Done::about(to_value(&ticket)?, "ticket", ticket_id))
-        }
-        "dependency.add" => {
-            let ticket_id = uuid_arg(args, "ticketId")?;
-            let (value, change) = planning::add_dependency(
-                pool,
-                user,
-                ticket_id,
-                uuid_arg(args, "predecessorId")?,
-                string_arg(args, "kind").unwrap_or("BLOCKS"),
-                &idempotency(args)?,
-            )
-            .await?;
-            announce(ctx, change);
-            Ok(Done::about(to_value(&value)?, "ticket", ticket_id))
-        }
-        "dependency.remove" => {
-            let dependency_id = uuid_arg(args, "dependencyId")?;
-            let change = planning::remove_dependency(pool, user, dependency_id).await?;
-            announce(ctx, change);
-            Ok(Done::about(
-                json!({"removed": true}),
-                "dependency",
-                dependency_id,
-            ))
-        }
+        "milestone.create" => milestone_create(ctx, user, args).await,
+        "milestone.update" => milestone_update(ctx, user, args).await,
+        "ticket.assign_sprint" => ticket_assign_sprint(ctx, user, args).await,
+        "ticket.set_milestones" => ticket_set_milestones(ctx, user, args).await,
+        "dependency.add" => dependency_add(ctx, user, args).await,
+        "dependency.remove" => dependency_remove(ctx, user, args).await,
         "dependency.waive" | "dependency.restore" => {
-            let dependency_id = uuid_arg(args, "dependencyId")?;
-            let (value, change) = planning::set_waiver(
-                pool,
-                user,
-                dependency_id,
-                op.id == "dependency.waive",
-                &text_arg(args, "reason")?,
-                &idempotency(args)?,
-            )
-            .await?;
-            announce(ctx, change);
-            Ok(Done::about(to_value(&value)?, "dependency", dependency_id))
+            dependency_waive_or_restore(ctx, user, op, args).await
         }
-        "view.create" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let view = planning::create_view(
-                pool,
-                user,
-                planning::ViewTarget::Project(project_id),
-                &text_arg(args, "name")?,
-                string_arg(args, "scope").unwrap_or("PERSONAL"),
-                string_arg(args, "layout").unwrap_or("BOARD"),
-                definition_arg(args, json!({}))?,
-                &idempotency(args)?,
-            )
-            .await?;
-            Ok(Done::about_own(to_value(&view)?, "view"))
-        }
-        "view.create_wide" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let target = target_of(args, workspace_id, "targetKind")?;
-            let view = planning::create_view(
-                pool,
-                user,
-                target,
-                &text_arg(args, "name")?,
-                "PERSONAL",
-                string_arg(args, "layout").unwrap_or("LIST"),
-                definition_arg(args, json!({"group": "CATEGORY"}))?,
-                &idempotency(args)?,
-            )
-            .await?;
-            Ok(Done::about_own(to_value(&view)?, "view"))
-        }
-        "view.update" => {
-            let view = planning::update_view(
-                pool,
-                user,
-                uuid_arg(args, "viewId")?,
-                version_arg(args)?,
-                string_arg(args, "name").map(str::to_string),
-                string_arg(args, "layout").map(str::to_string),
-                match args.get("definition") {
-                    None | Some(Value::Null) => None,
-                    Some(_) => Some(definition_arg(args, json!({}))?),
-                },
-            )
-            .await?;
-            Ok(Done::about_own(to_value(&view)?, "view"))
-        }
+        "view.create" => view_create(ctx, user, args).await,
+        "view.create_wide" => view_create_wide(ctx, user, args).await,
+        "view.update" => view_update(ctx, user, args).await,
         "view.delete" => {
             let view_id = uuid_arg(args, "viewId")?;
             planning::delete_view(pool, user, view_id, version_arg(args)?).await?;
             Ok(Done::about(json!({"deleted": true}), "view", view_id))
         }
-        other => Err(Failure::new(
-            "internal_error",
-            format!("operation {other} has no handler"),
-        )),
+        other => Err(super::no_handler(other)),
     }
 }
 

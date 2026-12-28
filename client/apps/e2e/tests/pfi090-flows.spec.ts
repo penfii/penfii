@@ -208,7 +208,7 @@ for (const [s, size] of SIZES.entries()) {
 /**
  * The before/after numbers of docs/design/responsive-report-pfi090.md: how Home lays out its sections and how wide a line of
  * chat runs, at each size and on a QHD screen. Home's sections take as many columns as the room holds, none narrower than a
- * card's 22rem unless there is one column and none so wide that another would fit; a message never runs wider than the
+ * card's 22rem unless there is one column and none so wide that another would fit; a line of a message's text never runs wider than the
  * reading measure (--measure-chat, 56rem). Both fail on the rules before 592265e (two fixed columns, lines the column's width).
  */
 test('Home sections and the chat line width at each size (owner)', async ({ page }, info) => {
@@ -233,6 +233,7 @@ test('Home sections and the chat line width at each size (owner)', async ({ page
       return {
         column: Math.round(column?.getBoundingClientRect().width ?? 0),
         message: Math.round(article?.getBoundingClientRect().width ?? 0),
+        line: Math.round(Math.max(0, ...[...document.querySelectorAll('.scroller article .message-text p')].map((p) => p.getBoundingClientRect().width))),
         composer: Math.round(composer?.getBoundingClientRect().width ?? 0),
         measure: Math.round(parseFloat(getComputedStyle(document.documentElement).fontSize) * 56),
       }
@@ -244,6 +245,6 @@ test('Home sections and the chat line width at each size (owner)', async ({ page
     if (row.home.columns > 1) expect(row.home.narrowest, `${row.size}: a Home card narrower than 22rem beside another`).toBeGreaterThanOrEqual(352)
     // While sections wrap onto another row, no card is wide enough to make room for one more column (2 × 22rem + the gap).
     if (row.home.columns < row.home.sections) expect(row.home.widest, `${row.size}: Home leaves room for another column unused`).toBeLessThan(720)
-    expect(row.chat.message, `${row.size}: a message wider than the reading measure`).toBeLessThanOrEqual(row.chat.measure + 1)
+    expect(row.chat.line, `${row.size}: a line of text wider than the reading measure`).toBeLessThanOrEqual(row.chat.measure + 1)
   }
 })

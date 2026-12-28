@@ -13,12 +13,18 @@ const loaders: Record<Locale, () => Promise<Partial<Catalog>>> = {
 /**
  * Texts of screens that are not the first screen are catalog parts: their own chunks, loaded when the screen is first
  * opened (`CatalogPart`) and merged into the catalog of the language. Both languages' parts are fetched one at a time,
- * only the one in use. The first screen's texts stay in the main catalog, so a part holds nothing the first screen or a
- * shared component draws.
+ * only the one in use. The main catalog is part of the first load, so it holds only what the first load can draw: the
+ * frame, sign-in, connection and load failures, shared errors, leaving unsaved work, the Workspace list and home. Every
+ * other text goes into `pages` (the pages and panels loaded later, `lazyWithTexts`) or into the part of its own screen.
+ * `firstLoadTexts.test.ts` fails when a file of the first load uses a text that is not in the main catalog.
  */
-export type PartName = 'automation' | 'webhookGuide' | 'lifecycle' | 'workflowEditor' | 'templates' | 'timeline' | 'report' | 'consent' | 'pdf' | 'audit'
+export type PartName = 'pages' | 'automation' | 'webhookGuide' | 'lifecycle' | 'workflowEditor' | 'templates' | 'timeline' | 'report' | 'consent' | 'pdf' | 'audit'
 type Part = Partial<Catalog>
 const partLoaders: Record<PartName, Record<Locale, () => Promise<Part>>> = {
+  pages: {
+    'ko-KR': () => import('./pages.ko').then((module) => module.pagesKo),
+    'en-US': () => import('./pages.en').then((module) => module.pagesEn),
+  },
   automation: {
     'ko-KR': () => import('../modules/automation/screenMessages').then((module) => module.automationScreenKo),
     'en-US': () => import('../modules/automation/screenMessages.en').then((module) => module.automationScreenEn),

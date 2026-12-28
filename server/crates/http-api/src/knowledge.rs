@@ -809,7 +809,7 @@ async fn delete_doc_comment(
     Path((id, comment_id)): Path<(Uuid, Uuid)>,
     Actor(user): Actor,
 ) -> Result<Response, ApiError> {
-    docs::delete_comment(&state.pool, state.objects.as_ref(), user, id, comment_id).await?;
+    docs::delete_comment(&state.pool, user, id, comment_id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

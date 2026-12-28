@@ -136,7 +136,8 @@ async fn allowed(
     audience: &Audience,
     sources: &[Uuid],
 ) -> Result<bool, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     allowed_in(&mut conn, &scope.disclosure_channel_ids, audience, sources).await
 }
 

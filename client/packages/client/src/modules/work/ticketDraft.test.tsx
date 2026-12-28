@@ -573,3 +573,39 @@ describe('the description keeps its formatting', () => {
   })
 })
 
+
+describe('a create that is on its way', () => {
+  /** Fills the title, puts the keyboard on Create and presses it; the answer comes when the test says. */
+  async function press(another = false) {
+    let answer: (value: unknown) => void = () => undefined
+    let refuse: (reason: unknown) => void = () => undefined
+    api.createTicket.mockReturnValue(new Promise((resolve, reject) => { answer = resolve; refuse = reject }))
+    mount()
+    const title = await screen.findByLabelText<HTMLInputElement>('Title *')
+    fireEvent.change(title, { target: { value: 'first' } })
+    if (another) fireEvent.click(screen.getByRole('checkbox', { name: /Create another/ }))
+    const button = screen.getByRole('button', { name: 'Create' })
+    button.focus()
+    fireEvent.click(button)
+    return { title, answer: (value: unknown) => act(async () => { answer(value) }), refuse: (reason: unknown) => act(async () => { refuse(reason) }) }
+  }
+
+  it('takes no typing in the title; refused, the text is there and the keyboard is back in it', async () => {
+    const sent = await press()
+    expect(sent.title.disabled).toBe(true)
+    await sent.refuse(new Error('down'))
+    expect(sent.title.disabled).toBe(false)
+    expect(sent.title.value).toBe('first')
+    expect(document.activeElement).toBe(sent.title)
+  })
+
+  it('takes no typing in the title; made, with Create another, the keyboard is in the empty title', async () => {
+    const sent = await press(true)
+    expect(sent.title.disabled).toBe(true)
+    await sent.answer(ticket({ id: 'new', key: 'PFI-009', title: 'first' }))
+    const title = screen.getByLabelText<HTMLInputElement>('Title *')
+    expect(title.disabled).toBe(false)
+    expect(title.value).toBe('')
+    expect(document.activeElement).toBe(title)
+  })
+})

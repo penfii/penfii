@@ -1,22 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { request as newRequest, type APIRequestContext, type Page } from '@playwright/test'
+import { request as newRequest, type Page } from '@playwright/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { projectSocketReady, userSocketReady } from '../support/multiUser'
 import { expect, test } from '../support/test'
-import { withheldNotices } from '../support/withheldNotices'
+import { heldSockets, withheldNotices } from '../support/sockets'
 
 // PFI-240: changes of access that send no notice reach an open tab with the user socket's heartbeat (every 15 s, the
 // catch-up up to 5 s later), and a socket that stops delivering is replaced. Nothing is reloaded or focused.
 
 const HEARTBEAT_AND_SPREAD = 40_000
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 const openReady = async (page: Page, url: string) => {
   const ready = userSocketReady(page)
@@ -65,26 +58,17 @@ test('an open Ticket put into the trash by someone else closes to the access-end
 test('a user socket that stops delivering without closing is replaced', async ({ page, request }) => {
   const owner = await apiAs(request, accountA.email)
   const workspaceId = await owner.workspaceId()
-  let connections = 0
-  const deaf = new Set<number>()
-  await page.routeWebSocket(/\/v1\/ws\/user/, (socket) => {
-    connections += 1
-    const connection = connections
-    const server = socket.connectToServer()
-    server.onMessage((message) => {
-      if (!deaf.has(connection)) socket.send(message)
-    })
-  })
+  const sockets = await heldSockets(page, /\/v1\/ws\/user/)
   await page.clock.install()
   await logIn(page, accountA.email)
   await openReady(page, `/w/${workspaceId}/saved`)
   // The page before the sign-in had a socket of its own: the ones there are now stop delivering.
-  const open = connections
-  for (let connection = 1; connection <= open; connection += 1) deaf.add(connection)
+  const open = sockets.connections()
+  sockets.deafen()
   // Twice the heartbeat and 5 s, then the first wait before trying again.
   await page.clock.fastForward('00:40')
   await page.clock.runFor(2_000)
-  await expect.poll(() => connections).toBe(open + 1)
+  await expect.poll(() => sockets.connections()).toBe(open + 1)
 })
 
 test('an open Board closes for a person whose right is taken with its notice withheld (as `admin-cli` sends none)', async ({ browser, request, watchPage, allowProblem }) => {

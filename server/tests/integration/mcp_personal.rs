@@ -585,6 +585,9 @@ async fn subscriptions_mutes_settings_and_profile(pool: PgPool) {
     // `accessVersion` is what a web client compares with its user socket's `user.ready`; an MCP client has no socket.
     assert!(web.body["accessVersion"].is_string());
     web.body.as_object_mut().unwrap().remove("accessVersion");
+    // Nor has it a web session: only an answer to the cookie names one.
+    assert!(web.body["sessionId"].is_string());
+    web.body.as_object_mut().unwrap().remove("sessionId");
     assert_eq!(ok(&me), &web.body);
     let first = call(
         &env,

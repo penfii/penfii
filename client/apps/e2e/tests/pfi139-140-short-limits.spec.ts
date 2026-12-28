@@ -119,7 +119,7 @@ test('Automation description: 2,000 characters are accepted by the API and the p
   await paste(page, 'x')
   await expect(description).toHaveValue(`${'d'.repeat(2000)}x`)
   await expect(description).toHaveAttribute('aria-invalid', 'true')
-  await expect(page.locator('.short-count').filter({ hasText: '2001 of 2000' })).toContainText('1 over the limit')
+  await expect(page.locator('.short-count').filter({ hasText: '2,001 of 2,000' })).toContainText('1 over the limit')
   await page.getByRole('button', { name: 'Save draft' }).click()
   await expect(description).toBeFocused()
   expect(saves, 'a description over the limit is not sent').toEqual([])

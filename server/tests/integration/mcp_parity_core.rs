@@ -300,7 +300,12 @@ async fn label_and_state_names_are_counted_in_characters_by_route_and_tool(pool:
         .find(|s| s["name"] == "In Progress")
         .unwrap()["id"]
         .clone();
-    for (kind, unit, pad) in kinds {
+    // Other characters than above: a state cannot take the name of another.
+    for (kind, unit, pad) in [
+        ("Hangul", "라", ""),
+        ("emoji", "🎉", ""),
+        ("spaced Hangul", "마", " \n"),
+    ] {
         for (chars, fine) in [(80usize, true), (81, false)] {
             let name = format!("{pad}{}{pad}", unit.repeat(chars));
             let version = workflow(&env, &owner, &project).await["version"].clone();

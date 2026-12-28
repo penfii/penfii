@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, signedInContext } from '../support/api'
+import { apiAs, signedInContext, call } from '../support/api'
 import { expect, test as watchedTest } from '../support/test'
 
 type State = { id: string; name: string; category: string }
@@ -9,13 +9,6 @@ type Definition = { version: number; mode: string; states: State[]; transitions:
 type Ticket = { id: string; key: string; revisionNo: number }
 
 const headers = { 'x-penfii-client': '1' }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown, expected = 300): Promise<{ status: number; body: T }> {
-  const response = await request.fetch(path, { method, headers: { ...headers, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(expected)
-  return { status: response.status(), body: (text ? JSON.parse(text) : undefined) as T }
-}
 
 const test = watchedTest.extend<{
   wf: {
@@ -35,14 +28,14 @@ const test = watchedTest.extend<{
     const workspace = await api.workspaceId()
     const tag = `e2e-wf-${randomUUID().slice(0, 8)}`
     const project = await api.createProject(workspace, `${tag} project`)
-    const read = async () => (await call<Definition>(request, 'GET', `/v1/projects/${project.id}/workflow`)).body
+    const read = async () => await call<Definition>(request, 'GET', `/v1/projects/${project.id}/workflow`)
     const first = await read()
     const byCategory = (category: string) => first.states.find((state) => state.category === category)!.id
     const apply = async (transitions: unknown[], mode = 'FLEXIBLE') => {
       const current = await read()
-      return (await call<Definition>(request, 'POST', `/v1/projects/${project.id}/workflow/apply`, {
+      return await call<Definition>(request, 'POST', `/v1/projects/${project.id}/workflow/apply`, {
         mode, expectedWorkflowVersion: current.version, acknowledgedWarnings: ['restriction_added', 'mode_tightened', 'transitions_removed', 'states_without_exit', 'mode_loosened', 'restriction_removed'], transitions,
-      })).body
+      })
     }
     try {
       await provide({
@@ -128,10 +121,10 @@ test('a transition asks for input and a reason on a board drop and writes both w
   await expect(dialog).toBeHidden()
   await page.reload()
   await expect(page.getByRole('region', { name: 'In Progress' }).getByText(`${wf.tag} drop`)).toBeVisible()
-  const saved = (await call<{ priority: string }>(wf.request, 'GET', `/v1/tickets/${ticket.id}`)).body
+  const saved = await call<{ priority: string }>(wf.request, 'GET', `/v1/tickets/${ticket.id}`)
   expect(saved.priority).toBe('HIGH')
   // The reason is part of the status change's activity entry.
-  const activity = (await call<unknown>(wf.request, 'GET', `/v1/tickets/${ticket.id}/activity`)).body
+  const activity = await call<unknown>(wf.request, 'GET', `/v1/tickets/${ticket.id}/activity`)
   expect(JSON.stringify(activity)).toContain('e2e reason')
 })
 
@@ -140,8 +133,8 @@ test('a transition for named people refuses another person with its code and wri
   // watcher does not count that normal close as a problem.
   const bravo = await signedInContext(browser, accountB.email, watchPage)
   try {
-    const bravoId = (await call<{ id: string }>(bravo.context.request, 'GET', '/v1/me')).body.id
-    const alphaId = (await call<{ id: string }>(wf.request, 'GET', '/v1/me')).body.id
+    const bravoId = (await call<{ id: string }>(bravo.context.request, 'GET', '/v1/me')).id
+    const alphaId = (await call<{ id: string }>(wf.request, 'GET', '/v1/me')).id
     await call(wf.request, 'PUT', `/v1/projects/${wf.projectId}/grants/${bravoId}`, { role: 'EDITOR' })
     await wf.apply([{ name: 'Accept', fromStatusId: wf.states.todo, toStatusId: wf.states.done, rules: [{ kind: 'USERS', userIds: [alphaId] }] }])
     const ticket = await wf.ticket('restricted')
@@ -151,7 +144,7 @@ test('a transition for named people refuses another person with its code and wri
     expect(refused.status()).toBe(403)
     expect((await refused.json()).code).toBe('transition_forbidden')
     // Not even the status is written, and the person who is named may do it.
-    expect((await call<{ revisionNo: number }>(wf.request, 'GET', `/v1/tickets/${ticket.id}`)).body.revisionNo).toBe(ticket.revisionNo)
+    expect((await call<{ revisionNo: number }>(wf.request, 'GET', `/v1/tickets/${ticket.id}`)).revisionNo).toBe(ticket.revisionNo)
     await call(wf.request, 'POST', `/v1/tickets/${ticket.id}/commands/change-status`, { expectedRevision: ticket.revisionNo, statusId: wf.states.done })
   } finally {
     await bravo.context.close()
@@ -160,15 +153,15 @@ test('a transition for named people refuses another person with its code and wri
 
 test('a bulk status change refuses the ticket whose transition needs input and changes the other', async ({ wf }) => {
   await wf.apply([{ name: 'Close', fromStatusId: wf.states.todo, toStatusId: wf.states.done, rules: [{ kind: 'INPUT', fields: ['assignee'] }] }])
-  const me = (await call<{ id: string }>(wf.request, 'GET', '/v1/me')).body.id
+  const me = (await call<{ id: string }>(wf.request, 'GET', '/v1/me')).id
   const missing = await wf.ticket('bulk-a')
   // This one has an assignee already: an existing value satisfies the input, so nothing is asked.
-  const assigned = (await call<Ticket>(wf.request, 'POST', `/v1/projects/${wf.projectId}/tickets`, { title: `${wf.tag} bulk-b`, assigneeId: me })).body
+  const assigned = await call<Ticket>(wf.request, 'POST', `/v1/projects/${wf.projectId}/tickets`, { title: `${wf.tag} bulk-b`, assigneeId: me })
   const result = await call<{ failed: number; items: Array<{ id?: string; ticketId?: string; code?: string }> }>(wf.request, 'POST', `/v1/workspaces/${wf.workspace}/tickets/bulk`, {
     ticketIds: [missing.id, assigned.id], change: { type: 'STATUS', statusId: wf.states.done },
   })
-  expect(result.body.failed).toBe(1)
-  expect(result.body.items.filter((item) => item.code === 'transition_input_required')).toHaveLength(1)
-  expect((await call<{ statusId: string }>(wf.request, 'GET', `/v1/tickets/${missing.id}`)).body.statusId).toBe(wf.states.todo)
-  expect((await call<{ statusId: string }>(wf.request, 'GET', `/v1/tickets/${assigned.id}`)).body.statusId).toBe(wf.states.done)
+  expect(result.failed).toBe(1)
+  expect(result.items.filter((item) => item.code === 'transition_input_required')).toHaveLength(1)
+  expect((await call<{ statusId: string }>(wf.request, 'GET', `/v1/tickets/${missing.id}`)).statusId).toBe(wf.states.todo)
+  expect((await call<{ statusId: string }>(wf.request, 'GET', `/v1/tickets/${assigned.id}`)).statusId).toBe(wf.states.done)
 })

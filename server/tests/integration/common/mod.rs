@@ -348,6 +348,27 @@ pub struct Person {
     pub cookie: String,
 }
 
+/// The audit entries whose action is `LIKE` the pattern, oldest first, with every column but the row's own id and time:
+/// a test compares whole rows, so a writer that fills another column or leaves one out is noticed.
+pub async fn audit_rows(pool: &PgPool, action: &str) -> Vec<Value> {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(a) - 'id' - 'occurred_at' FROM penfii.audit_entries a
+         WHERE action_code LIKE $1 ORDER BY occurred_at, id",
+    )
+    .bind(action)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// One row as [`audit_rows`] reads it, for an entry about an account: no Workspace, no command, outcome `OK`.
+pub fn account_audit(action: &str, actor: Option<Uuid>, user: Uuid, data: Value) -> Value {
+    serde_json::json!({
+        "workspace_id": null, "actor_user_id": actor, "action_code": action, "outcome_code": "OK",
+        "target_kind": "user", "target_id": user, "command_id": null, "data": data,
+    })
+}
+
 /// Registers a device of `user` for Web Push, as the row the API writes.
 pub async fn add_push_subscription(pool: &PgPool, user: Uuid) {
     let id = Uuid::new_v4();

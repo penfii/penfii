@@ -17,7 +17,7 @@ vi.mock('./ownMoves', async (original) => {
 import { DocPageView } from './DocPageView'
 import { DocTree } from './DocTree'
 import { forgetOwnMove, noteOwnMove } from './ownMoves'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { renderWithProviders } from '../../test/renderWithProviders'
 
 const page = (over: Partial<DocPage> = {}): DocPage => ({
@@ -125,5 +125,15 @@ describe('A document moved while it is open (PFI-085 #7)', () => {
     await arrives(client, { projectId: 'b' })
     const link = await screen.findByRole('link', { name: 'Open in its new location' })
     await waitFor(() => expect(link.getAttribute('href')).toBe('/w/w/projects/b/docs?doc=p1'))
+  })
+})
+
+describe('Someone else saves while the editor holds no change of its own (UI-1-R-2)', () => {
+  it('does not call the newer save its own “Saved”: it says newer content was saved', async () => {
+    const { client } = renderWithProviders(<DocPageView workspaceId="w" docId="p1" />, { route: '/w/w/docs', path: '/w/:workspaceId/docs' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    await waitFor(() => expect(document.getElementById('doc-edit-status')!.textContent).toMatch(/^Saved · /))
+    await arrives(client, { revisionNo: 4, contentMd: 'Text by another', updatedAt: '2026-12-24T10:00:00Z' })
+    await waitFor(() => expect(document.getElementById('doc-edit-status')!.textContent).toMatch(/^Newer content was saved · /))
   })
 })

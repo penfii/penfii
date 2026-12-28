@@ -8,9 +8,9 @@ const api = vi.hoisted(() => ({ getDoc: vi.fn(), getDocParticipants: vi.fn(), se
 vi.mock('../../api', () => ({ api }))
 
 import { DocAccessDialog } from './DocAccessDialog'
-import { createQueryClient } from '../../app/queryClient'
+import { createQueryClient } from '../../data/queryClient'
 import { I18nProvider } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { renderWithProviders } from '../../test/renderWithProviders'
 
 const doc = (over: Partial<DocPage> = {}) => ({
@@ -55,6 +55,12 @@ describe('The sharing dialog of a page (PFI-256)', () => {
       { ...share, visibility: 'RESTRICTED', participants: [{ userId: 'u1', role: 'MANAGER' }, { userId: 'u2', role: 'EDITOR' }] },
       { ...share, participants: [{ userId: 'u1', role: 'MANAGER' }, { userId: 'u2', role: 'VIEWER' }] },
     ]])
+  })
+
+  it('draws the button that removes a person as the app’s icon button, not the browser’s own (UI-2-A-8)', async () => {
+    mount()
+    await screen.findByLabelText('Alice: 역할')
+    expect(screen.getByRole('button', { name: /Alice$/ }).classList.contains('icon-button')).toBe(true)
   })
 
   it('asks for nothing when nothing was changed', async () => {

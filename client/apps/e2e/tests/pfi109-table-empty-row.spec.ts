@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { APIRequestContext, Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 /**
  * PFI-109: the row the add-row tool wrote at the end of a table, left completely empty, is offered for deleting under the writing
@@ -11,11 +11,6 @@ import { apiAs, logIn } from '../support/api'
  */
 const TABLE = '| Area | State |\n| --- | --- |\n| Docs | Checked |'
 const ROW = '|  |  |'
-
-async function call(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<void> {
-  const response = await request.fetch(path, { method, headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() }, data })
-  expect(response.status(), `${method} ${path}: ${await response.text()}`).toBeLessThan(300)
-}
 
 async function doc(request: APIRequestContext, content: string) {
   const api = await apiAs(request, accountA.email)

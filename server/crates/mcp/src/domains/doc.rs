@@ -1,6 +1,6 @@
 //! MCP operations: Docs (FEA-157 and FEA-162). Every operation is a port of the route in
-//! `http-api/src/knowledge.rs`: the same `core` function with the principal's user id, the same
-//! co-editing hub notifications, the same sanitising and revision rules. `core` decides who may
+//! `http-api/src/knowledge.rs`: the same `core` function with the principal's user id and the same
+//! sanitising and revision rules. `core` decides who may
 //! read or change a page; nothing here checks that.
 //!
 //! Page edits use the Markdown visible to the caller and the same save path as the web editor.
@@ -12,7 +12,6 @@ use penfii_core::visibility::Share;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, limit_property,
@@ -344,7 +343,7 @@ pub static OPS: &[Operation] = &[
         "doc.version_list",
         "doc_version_list",
         "List Doc versions",
-        "List the frozen Versions of a Doc, newest first (versionNo, title, author, time, whether it equals the saved page). Page with nextBefore.",
+        "List the frozen Versions of a Doc, newest first (versionNo, title, author, time, whether it equals the saved page, via: the AI app that made it or null). Page with nextBefore.",
         &["doc:read"],
         RiskClass::Read,
         resolve::DOC,
@@ -670,7 +669,7 @@ pub static OPS: &[Operation] = &[
         "doc.activity",
         "doc_activity_list",
         "Doc activity of a Workspace",
-        "What happened to the pages you can read, newest first: a page made (CREATED), its content changed (EDITED), a comment written (COMMENTED) or a version made on request (VERSION). One person's edits to one page within thirty minutes are one row with a count. Views, deletions, moves and changes of title, sharing or Project are not in it. Pages are judged by what is true now: deleted pages and pages you cannot read are absent, and a comment row carries a link, never the comment's text. Page with cursor = nextCursor.",
+        "What happened to the pages you can read, newest first: a page made (CREATED), its content changed (EDITED), a comment written (COMMENTED) or a version made on request (VERSION). One person's edits to one page within thirty minutes are one row with a count; via names the AI app a row was done through, or null. Views, deletions, moves and changes of title, sharing or Project are not in it. Pages are judged by what is true now: deleted pages and pages you cannot read are absent, and a comment row carries a link, never the comment's text. Page with cursor = nextCursor.",
         &["doc:read"],
         RiskClass::Read,
         WorkspaceResolver::Argument,
@@ -997,11 +996,627 @@ pub(super) async fn run(
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
-    if !OPS.iter().any(|own| own.id == op.id) {
-        return None;
+) -> Result<Done, Failure> {
+    execute(ctx, principal, op, args).await
+}
+
+async fn doc_tree(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let project = nullable(args, "projectId", parse_uuid)?.flatten();
+    let tree = docs::tree(pool, user, workspace_id, project).await?;
+    Ok(done(tree))
+}
+
+async fn doc_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let mut page = docs::get(pool, user, id).await?;
+    match args.get("representation") {
+        None | Some(Value::Null) => {}
+        Some(value) if value == "markdown" => {}
+        Some(value) if value == "metadata" => {
+            if let Some(fields) = page.as_object_mut() {
+                fields.remove("contentMd");
+                fields.insert("representation".into(), json!("metadata"));
+            }
+        }
+        Some(value) if value == "richtext" || value == "block" => {
+            return Err(Failure::new(
+                "representation_removed",
+                "this Doc representation was retired",
+            )
+            .with_hint("use representation markdown or omit representation"));
+        }
+        Some(_) => {
+            return Err(Failure::invalid(
+                "representation must be markdown or metadata",
+            ));
+        }
     }
-    Some(execute(ctx, principal, op, args).await)
+    Ok(doc_done("doc", id, page))
+}
+
+async fn doc_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let title = string_arg(args, "title")
+        .ok_or_else(|| Failure::invalid("title is required"))?
+        .to_string();
+    let input = content_arg(args)?;
+    let content = input.as_ref().map(|input| input.markdown.clone());
+    let summary = wants_summary(args)?;
+    let key = match args.get("idempotencyKey") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(idempotency(args)?),
+    };
+    let page = docs::create_once(
+        pool,
+        &ctx.services.knowledge,
+        user,
+        workspace_id,
+        NewPage {
+            title,
+            parent_id: nullable(args, "parentId", parse_uuid)?.flatten(),
+            project_id: nullable(args, "projectId", parse_uuid)?.flatten(),
+            visibility: string_arg(args, "visibility")
+                .unwrap_or("WORKSPACE")
+                .to_string(),
+            scope_project_id: nullable(args, "scopeProjectId", parse_uuid)?.flatten(),
+            scope_team_id: nullable(args, "scopeTeamId", parse_uuid)?.flatten(),
+            participants: participants_arg(args)?,
+            template_id: nullable(args, "templateId", parse_uuid)?.flatten(),
+            content,
+        },
+        key.as_deref(),
+        &[],
+    )
+    .await?;
+    let id = page["id"]
+        .as_str()
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+        .unwrap_or_default();
+    let mut result = if summary {
+        summary_of(&page, true)
+    } else {
+        page
+    };
+    if let Some(input) = input.as_ref() {
+        conversion_feedback(&mut result, input);
+    }
+    Ok(doc_done("doc", id, result))
+}
+
+async fn doc_save(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let expected = revision_arg(args)?;
+    let summary = wants_summary(args)?;
+    let input = content_arg(args)?.ok_or_else(|| Failure::invalid("content is required"))?;
+    let current = docs::get(pool, user, id).await?;
+    let (title, _) = edit_base(&current, expected)?;
+    let page = save_content(
+        ctx,
+        user,
+        id,
+        expected,
+        string_arg(args, "title").unwrap_or(title),
+        &input.markdown,
+    )
+    .await?;
+    let changed = page["revisionNo"].as_i64() != Some(expected);
+    let mut result = if summary {
+        summary_of(&page, changed)
+    } else {
+        page
+    };
+    conversion_feedback(&mut result, &input);
+    Ok(doc_done("doc", id, result))
+}
+
+async fn doc_text_edit(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let expected = revision_arg(args)?;
+    let page = docs::get(pool, user, id).await?;
+    let (title, current) = edit_base(&page, expected)?;
+    let edits = Edit::parse_all(&args["edits"]).map_err(edit_failure)?;
+    let applied = text_edit::apply(current, &edits, None).map_err(edit_failure)?;
+    let saved = save_content(ctx, user, id, expected, title, &applied.text).await?;
+    let changed: Vec<Value> = applied
+        .changed
+        .iter()
+        .map(|range| json!({"start": range.start, "end": range.end}))
+        .collect();
+    let saved_text = saved["contentMd"]
+        .as_str()
+        .ok_or_else(|| Failure::new("internal_error", "saved page has no Markdown"))?;
+    Ok(doc_done(
+        "doc",
+        id,
+        json!({
+            "id": id,
+            "revisionNo": saved["revisionNo"],
+            "contentHash": penfii_core::markdown_migration::sha256_hex(saved_text),
+            "changed": changed,
+        }),
+    ))
+}
+
+async fn doc_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let page = docs::patch(
+        pool,
+        user,
+        id,
+        string_arg(args, "title").map(str::to_string),
+        nullable(args, "projectId", parse_uuid)?,
+        args.get("fullWidth")
+            .map(|v| {
+                v.as_bool()
+                    .ok_or_else(|| Failure::invalid("fullWidth must be true or false"))
+            })
+            .transpose()?,
+    )
+    .await?;
+    Ok(doc_done("doc", id, page))
+}
+
+async fn doc_move(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let plan = docs::move_to(
+        pool,
+        user,
+        id,
+        docs::Placement {
+            parent_id: nullable(args, "parentId", parse_uuid)?.flatten(),
+            before_id: nullable(args, "beforeId", parse_uuid)?.flatten(),
+            project: nullable(args, "projectId", parse_uuid)?,
+        },
+    )
+    .await?;
+    Ok(doc_done("doc", id, json!({"ok": true, "plan": plan})))
+}
+
+async fn doc_move_preview(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let placement = docs::Placement {
+        parent_id: nullable(args, "parentId", parse_uuid)?.flatten(),
+        before_id: nullable(args, "beforeId", parse_uuid)?.flatten(),
+        project: nullable(args, "projectId", parse_uuid)?,
+    };
+    match docs::preview_move(pool, user, id, placement).await {
+        Ok(plan) => Ok(done(json!({"ok": true, "plan": plan}))),
+        Err(penfii_core::CoreError::Rule { code, message, .. }) => {
+            Ok(done(json!({"ok": false, "code": code, "message": message})))
+        }
+        Err(other) => Err(other.into()),
+    }
+}
+
+async fn doc_set_visibility(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let before = docs::get(pool, user, id).await.ok();
+    let expected = match args.get("expected") {
+        None | Some(Value::Null) => None,
+        Some(read) => Some(share_of(read)?),
+    };
+    let result = docs::set_visibility(pool, user, id, share_of(args)?, expected).await;
+    let mut page = result?;
+    if let Some(before) = before {
+        let widened = share_of(&before)?.widens_to(&share_of(&page)?);
+        page["change"] = json!({
+            "from": {"visibility": before["visibility"], "scopeProjectId": before["scopeProjectId"],
+                     "scopeTeamId": before["scopeTeamId"]},
+            "to": {"visibility": page["visibility"], "scopeProjectId": page["scopeProjectId"],
+                   "scopeTeamId": page["scopeTeamId"]},
+            "widened": widened,
+            "note": if widened {
+                "More people can now read this page, including its older versions and comments; seeing it cannot be taken back."
+            } else {
+                "The audience was kept or narrowed."
+            },
+        });
+    }
+    Ok(doc_done("doc", id, page))
+}
+
+async fn doc_set_participants(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let before = docs::participants(pool, user, id).await.ok();
+    let expected = match args.get("expectedParticipants") {
+        None | Some(Value::Null) => None,
+        Some(read) => Some(participant_list(read)?),
+    };
+    let result =
+        docs::set_participants(pool, user, id, participants_required(args)?, expected).await;
+    let after = result?;
+    let roles = |list: &Value| -> std::collections::BTreeMap<String, String> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                Some((
+                    p["userId"].as_str()?.to_string(),
+                    p["role"].as_str()?.to_string(),
+                ))
+            })
+            .collect()
+    };
+    let (old, new) = (
+        before.as_ref().map(roles).unwrap_or_default(),
+        roles(&after),
+    );
+    let added: Vec<&String> = new.keys().filter(|u| !old.contains_key(*u)).collect();
+    let removed: Vec<&String> = old.keys().filter(|u| !new.contains_key(*u)).collect();
+    let role_changed: Vec<&String> = new
+        .iter()
+        .filter(|(u, r)| old.get(*u).is_some_and(|o| o != *r))
+        .map(|(u, _)| u)
+        .collect();
+    Ok(doc_done(
+        "doc",
+        id,
+        json!({"participants": after,
+               "change": {"added": added, "removed": removed, "roleChanged": role_changed,
+                          "note": "Added people can read this page (and see earlier versions); MANAGER can also change who has access."}}),
+    ))
+}
+
+async fn doc_version_list(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let before = args
+        .get("before")
+        .and_then(Value::as_i64)
+        .and_then(|n| i32::try_from(n).ok());
+    let list = docs::history::list_versions(pool, user, id, before, limit_or_none(args)?).await?;
+    Ok(done(list))
+}
+
+async fn doc_version_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let number = version_no(args)?;
+    Ok(doc_done(
+        "doc_version",
+        id,
+        docs::history::get_version(pool, user, id, number).await?,
+    ))
+}
+
+async fn doc_version_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let version = docs::history::create_version_keyed(
+        pool,
+        user,
+        id,
+        revision_arg(args)?,
+        crate::tools::optional_idempotency(args)?.as_deref(),
+    )
+    .await?;
+    Ok(doc_done("doc_version", id, version))
+}
+
+async fn doc_version_restore(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let expected = revision_arg(args)?;
+    let page = docs::history::restore_version(
+        pool,
+        &ctx.services.knowledge,
+        user,
+        id,
+        expected,
+        version_no(args)?,
+    )
+    .await?;
+    Ok(doc_done("doc", id, page))
+}
+
+async fn doc_comment_list(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let mut list = docs::list_comments(
+        pool,
+        user,
+        id,
+        string_arg(args, "cursor").map(str::to_string),
+        limit_or_none(args)?,
+    )
+    .await?;
+    if let Some(items) = list["items"].as_array_mut() {
+        for comment in items {
+            markdown_output(comment, "bodyMd", "body");
+        }
+    }
+    Ok(done(list))
+}
+
+async fn doc_comment_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let body = comment_arg(args)?;
+    let key = match args.get("idempotencyKey") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(idempotency(args)?),
+    };
+    let mut comment = docs::create_comment(
+        pool,
+        user,
+        id,
+        body.markdown.clone(),
+        &crate::tools::uuid_list(args, "fileIds")?.unwrap_or_default(),
+        key.as_deref(),
+    )
+    .await?;
+    let comment_id = comment["id"]
+        .as_str()
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+        .unwrap_or_default();
+    markdown_output(&mut comment, "bodyMd", "body");
+    conversion_feedback(&mut comment, &body);
+    Ok(doc_done("doc_comment", comment_id, comment))
+}
+
+async fn doc_comment_edit(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let comment_id = uuid_arg(args, "commentId")?;
+    let body = comment_arg(args)?;
+    let expected = nullable(args, "expectedVersion", |value| {
+        value.as_i64().filter(|version| *version > 0)
+    })?
+    .flatten();
+    let mut comment = docs::edit_comment_versioned(
+        pool,
+        user,
+        id,
+        comment_id,
+        body.markdown.clone(),
+        expected,
+        &crate::tools::uuid_list(args, "fileIds")?.unwrap_or_default(),
+    )
+    .await?;
+    markdown_output(&mut comment, "bodyMd", "body");
+    conversion_feedback(&mut comment, &body);
+    Ok(doc_done("doc_comment", comment_id, comment))
+}
+
+async fn doc_comment_delete(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let comment_id = uuid_arg(args, "commentId")?;
+    let files = docs::delete_comment(pool, user, id, comment_id).await?;
+    Ok(doc_done(
+        "doc_comment",
+        comment_id,
+        json!({"ok": true, "attachmentsRemoved": files,
+               "note": "The comment is gone for everyone and its files were removed; this cannot be undone."}),
+    ))
+}
+
+async fn doc_template_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let template_id = uuid_arg(args, "templateId")?;
+    let mut template =
+        serde_json::to_value(docs::get_template(pool, user, workspace_id, template_id).await?)
+            .map_err(|_| Failure::invalid("the template cannot be shown"))?;
+    markdown_output(&mut template, "contentMd", "content");
+    Ok(done(template))
+}
+
+async fn doc_project_conflict_repair(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let action = match string_arg(args, "action") {
+        Some("ADOPT_PARENT_PROJECT") => docs::project_conflicts::Repair::AdoptParentProject,
+        Some("DETACH") => docs::project_conflicts::Repair::Detach,
+        _ => {
+            return Err(Failure::invalid(
+                "action must be ADOPT_PARENT_PROJECT or DETACH",
+            ));
+        }
+    };
+    docs::project_conflicts::repair(pool, user, id, uuid_arg(args, "parentId")?, action).await?;
+    Ok(doc_done("doc", id, json!({"ok": true})))
+}
+
+async fn doc_activity_or_recent(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let project_id = nullable(args, "projectId", parse_uuid)?.flatten();
+    let kind = string_arg(args, "kind");
+    let cursor = string_arg(args, "cursor").filter(|c| !c.is_empty());
+    let limit = limit_or_none(args)?;
+    let answer = if op.id == "doc.activity" {
+        docs::home::activity(pool, user, workspace_id, project_id, kind, cursor, limit).await?
+    } else {
+        docs::home::recent(pool, user, workspace_id, project_id, kind, cursor, limit).await?
+    };
+    Ok(done(answer))
+}
+
+async fn doc_home(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let project_id = nullable(args, "projectId", parse_uuid)?.flatten();
+    Ok(done(
+        docs::home::home(pool, user, workspace_id, project_id).await?,
+    ))
+}
+
+async fn doc_views_forget(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    match nullable(args, "docId", parse_uuid)?.flatten() {
+        Some(id) => {
+            docs::home::delete_view(pool, user, id, Some(workspace_id)).await?;
+            Ok(done(json!({"ok": true})))
+        }
+        None => {
+            let removed = docs::home::clear_views(pool, user, workspace_id).await?;
+            Ok(done(json!({"ok": true, "removed": removed})))
+        }
+    }
+}
+
+async fn doc_template_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let template = docs::create_template(
+        pool,
+        &ctx.services.knowledge,
+        user,
+        workspace_id,
+        string_arg(args, "name").unwrap_or(""),
+        uuid_arg(args, "fromDocId")?,
+    )
+    .await?;
+    let template_id = template["id"]
+        .as_str()
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+        .unwrap_or_default();
+    Ok(doc_done("doc_template", template_id, template))
+}
+
+async fn doc_template_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let template_id = uuid_arg(args, "templateId")?;
+    let input = content_arg(args)?;
+    let mut template = docs::update_template(
+        pool,
+        &ctx.services.knowledge,
+        user,
+        workspace_id,
+        template_id,
+        string_arg(args, "name"),
+        input.as_ref().map(|input| input.markdown.as_str()),
+        int_arg(args, "expectedVersion")?,
+    )
+    .await?;
+    markdown_output(&mut template, "contentMd", "content");
+    if let Some(input) = input.as_ref() {
+        conversion_feedback(&mut template, input);
+    }
+    Ok(doc_done("doc_template", template_id, template))
+}
+
+async fn doc_template_delete(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let template_id = uuid_arg(args, "templateId")?;
+    docs::delete_template(pool, user, workspace_id, template_id).await?;
+    Ok(doc_done("doc_template", template_id, json!({"ok": true})))
+}
+
+async fn doc_references(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let list = penfii_core::references::for_doc(
+        pool,
+        user,
+        id,
+        string_arg(args, "kind").map(str::to_string),
+        string_arg(args, "cursor").map(str::to_string),
+        limit_or_none(args)?,
+    )
+    .await?;
+    Ok(done(list))
+}
+
+async fn doc_resolve_references(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let items = args
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Failure::invalid("items must be an array"))?
+        .iter()
+        .map(|item| {
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Failure::invalid("item kind is required"))?;
+            let id = item
+                .get("id")
+                .and_then(parse_uuid)
+                .ok_or_else(|| Failure::invalid("item id must be a UUID"))?;
+            Ok((kind.to_string(), id))
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    Ok(done(
+        docs::resolve_references(pool, user, workspace_id, items).await?,
+    ))
+}
+
+async fn doc_trash_list(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let list = docs::trash::list(
+        pool,
+        user,
+        workspace_id,
+        optional_uuid(args, "projectId")?,
+        string_arg(args, "cursor").map(str::to_string),
+        limit_or_none(args)?,
+    )
+    .await?;
+    Ok(done(list))
+}
+
+async fn doc_restore_places(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    Ok(done(
+        docs::trash::restore_places(pool, user, id, string_arg(args, "query")).await?,
+    ))
+}
+
+async fn doc_restore(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let place = match nullable(args, "parentId", parse_uuid)? {
+        None => docs::trash::Place::Original,
+        Some(parent) => docs::trash::Place::Parent(parent),
+    };
+    let restored = docs::trash::restore(pool, user, id, place).await?;
+    let mut page = docs::get(pool, user, id).await?;
+    page["restore"] = restored;
+    Ok(doc_done("doc", id, page))
+}
+
+async fn doc_delete(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "docId")?;
+    let deleted = docs::delete(pool, user, id).await?;
+    let count = deleted.len();
+    Ok(doc_done(
+        "doc",
+        id,
+        json!({"ok": true, "deletedPages": count}),
+    ))
 }
 
 async fn execute(
@@ -1013,585 +1628,59 @@ async fn execute(
     let user = principal.user_id;
     let pool = &ctx.pool;
     match op.id {
-        "doc.tree" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let project = nullable(args, "projectId", parse_uuid)?.flatten();
-            let tree = docs::tree(pool, user, workspace_id, project).await?;
-            Ok(done(tree))
-        }
-        "doc.get" => {
-            let id = uuid_arg(args, "docId")?;
-            let mut page = docs::get(pool, user, id).await?;
-            match args.get("representation") {
-                None | Some(Value::Null) => {}
-                Some(value) if value == "markdown" => {}
-                Some(value) if value == "metadata" => {
-                    if let Some(fields) = page.as_object_mut() {
-                        fields.remove("contentMd");
-                        fields.insert("representation".into(), json!("metadata"));
-                    }
-                }
-                Some(value) if value == "richtext" || value == "block" => {
-                    return Err(Failure::new(
-                        "representation_removed",
-                        "this Doc representation was retired",
-                    )
-                    .with_hint("use representation markdown or omit representation"));
-                }
-                Some(_) => {
-                    return Err(Failure::invalid(
-                        "representation must be markdown or metadata",
-                    ));
-                }
-            }
-            Ok(doc_done("doc", id, page))
-        }
-        "doc.create" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let title = string_arg(args, "title")
-                .ok_or_else(|| Failure::invalid("title is required"))?
-                .to_string();
-            let input = content_arg(args)?;
-            let content = input.as_ref().map(|input| input.markdown.clone());
-            let summary = wants_summary(args)?;
-            let key = match args.get("idempotencyKey") {
-                None | Some(Value::Null) => None,
-                Some(_) => Some(idempotency(args)?),
-            };
-            let page = docs::create_once(
-                pool,
-                &ctx.services.knowledge,
-                user,
-                workspace_id,
-                NewPage {
-                    title,
-                    parent_id: nullable(args, "parentId", parse_uuid)?.flatten(),
-                    project_id: nullable(args, "projectId", parse_uuid)?.flatten(),
-                    visibility: string_arg(args, "visibility")
-                        .unwrap_or("WORKSPACE")
-                        .to_string(),
-                    scope_project_id: nullable(args, "scopeProjectId", parse_uuid)?.flatten(),
-                    scope_team_id: nullable(args, "scopeTeamId", parse_uuid)?.flatten(),
-                    participants: participants_arg(args)?,
-                    template_id: nullable(args, "templateId", parse_uuid)?.flatten(),
-                    content,
-                },
-                key.as_deref(),
-                &[],
-            )
-            .await?;
-            let id = page["id"]
-                .as_str()
-                .and_then(|raw| Uuid::parse_str(raw).ok())
-                .unwrap_or_default();
-            let mut result = if summary {
-                summary_of(&page, true)
-            } else {
-                page
-            };
-            if let Some(input) = input.as_ref() {
-                conversion_feedback(&mut result, input);
-            }
-            Ok(doc_done("doc", id, result))
-        }
-        "doc.save" => {
-            let id = uuid_arg(args, "docId")?;
-            let expected = revision_arg(args)?;
-            let summary = wants_summary(args)?;
-            let input =
-                content_arg(args)?.ok_or_else(|| Failure::invalid("content is required"))?;
-            let current = docs::get(pool, user, id).await?;
-            let (title, _) = edit_base(&current, expected)?;
-            let page = save_content(
-                ctx,
-                user,
-                id,
-                expected,
-                string_arg(args, "title").unwrap_or(title),
-                &input.markdown,
-            )
-            .await?;
-            let changed = page["revisionNo"].as_i64() != Some(expected);
-            let mut result = if summary {
-                summary_of(&page, changed)
-            } else {
-                page
-            };
-            conversion_feedback(&mut result, &input);
-            Ok(doc_done("doc", id, result))
-        }
+        "doc.tree" => doc_tree(ctx, user, args).await,
+        "doc.get" => doc_get(ctx, user, args).await,
+        "doc.create" => doc_create(ctx, user, args).await,
+        "doc.save" => doc_save(ctx, user, args).await,
         "doc.blocks_edit" => Err(Failure::new("tool_replaced", "doc_blocks_edit was retired")
             .with_hint("read the current Markdown with doc_get and use doc_text_edit")),
-        "doc.text_edit" => {
-            let id = uuid_arg(args, "docId")?;
-            let expected = revision_arg(args)?;
-            let page = docs::get(pool, user, id).await?;
-            let (title, current) = edit_base(&page, expected)?;
-            let edits = Edit::parse_all(&args["edits"]).map_err(edit_failure)?;
-            let applied = text_edit::apply(current, &edits, None).map_err(edit_failure)?;
-            let saved = save_content(ctx, user, id, expected, title, &applied.text).await?;
-            let changed: Vec<Value> = applied
-                .changed
-                .iter()
-                .map(|range| json!({"start": range.start, "end": range.end}))
-                .collect();
-            let saved_text = saved["contentMd"]
-                .as_str()
-                .ok_or_else(|| Failure::new("internal_error", "saved page has no Markdown"))?;
-            Ok(doc_done(
-                "doc",
-                id,
-                json!({
-                    "id": id,
-                    "revisionNo": saved["revisionNo"],
-                    "contentHash": penfii_core::markdown_migration::sha256_hex(saved_text),
-                    "changed": changed,
-                }),
-            ))
-        }
-        "doc.update" => {
-            let id = uuid_arg(args, "docId")?;
-            let page = docs::patch(
-                pool,
-                user,
-                id,
-                string_arg(args, "title").map(str::to_string),
-                nullable(args, "projectId", parse_uuid)?,
-                args.get("fullWidth")
-                    .map(|v| {
-                        v.as_bool()
-                            .ok_or_else(|| Failure::invalid("fullWidth must be true or false"))
-                    })
-                    .transpose()?,
-            )
-            .await?;
-            Ok(doc_done("doc", id, page))
-        }
-        "doc.move" => {
-            let id = uuid_arg(args, "docId")?;
-            let plan = docs::move_to(
-                pool,
-                user,
-                id,
-                docs::Placement {
-                    parent_id: nullable(args, "parentId", parse_uuid)?.flatten(),
-                    before_id: nullable(args, "beforeId", parse_uuid)?.flatten(),
-                    project: nullable(args, "projectId", parse_uuid)?,
-                },
-            )
-            .await?;
-            Ok(doc_done("doc", id, json!({"ok": true, "plan": plan})))
-        }
-        "doc.move_preview" => {
-            let id = uuid_arg(args, "docId")?;
-            let placement = docs::Placement {
-                parent_id: nullable(args, "parentId", parse_uuid)?.flatten(),
-                before_id: nullable(args, "beforeId", parse_uuid)?.flatten(),
-                project: nullable(args, "projectId", parse_uuid)?,
-            };
-            match docs::preview_move(pool, user, id, placement).await {
-                Ok(plan) => Ok(done(json!({"ok": true, "plan": plan}))),
-                Err(penfii_core::CoreError::Rule { code, message, .. }) => {
-                    Ok(done(json!({"ok": false, "code": code, "message": message})))
-                }
-                Err(other) => Err(other.into()),
-            }
-        }
-        "doc.set_visibility" => {
-            let id = uuid_arg(args, "docId")?;
-            let before = docs::get(pool, user, id).await.ok();
-            let expected = match args.get("expected") {
-                None | Some(Value::Null) => None,
-                Some(read) => Some(share_of(read)?),
-            };
-            let result = docs::set_visibility(pool, user, id, share_of(args)?, expected).await;
-            let mut page = result?;
-            if let Some(before) = before {
-                let widened = share_of(&before)?.widens_to(&share_of(&page)?);
-                page["change"] = json!({
-                    "from": {"visibility": before["visibility"], "scopeProjectId": before["scopeProjectId"],
-                             "scopeTeamId": before["scopeTeamId"]},
-                    "to": {"visibility": page["visibility"], "scopeProjectId": page["scopeProjectId"],
-                           "scopeTeamId": page["scopeTeamId"]},
-                    "widened": widened,
-                    "note": if widened {
-                        "More people can now read this page, including its older versions and comments; seeing it cannot be taken back."
-                    } else {
-                        "The audience was kept or narrowed."
-                    },
-                });
-            }
-            Ok(doc_done("doc", id, page))
-        }
+        "doc.text_edit" => doc_text_edit(ctx, user, args).await,
+        "doc.update" => doc_update(ctx, user, args).await,
+        "doc.move" => doc_move(ctx, user, args).await,
+        "doc.move_preview" => doc_move_preview(ctx, user, args).await,
+        "doc.set_visibility" => doc_set_visibility(ctx, user, args).await,
         "doc.participants" => {
             let id = uuid_arg(args, "docId")?;
             Ok(done(docs::participants(pool, user, id).await?))
         }
-        "doc.set_participants" => {
-            let id = uuid_arg(args, "docId")?;
-            let before = docs::participants(pool, user, id).await.ok();
-            let expected = match args.get("expectedParticipants") {
-                None | Some(Value::Null) => None,
-                Some(read) => Some(participant_list(read)?),
-            };
-            let result =
-                docs::set_participants(pool, user, id, participants_required(args)?, expected)
-                    .await;
-            let after = result?;
-            let roles = |list: &Value| -> std::collections::BTreeMap<String, String> {
-                list.as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| {
-                        Some((
-                            p["userId"].as_str()?.to_string(),
-                            p["role"].as_str()?.to_string(),
-                        ))
-                    })
-                    .collect()
-            };
-            let (old, new) = (
-                before.as_ref().map(roles).unwrap_or_default(),
-                roles(&after),
-            );
-            let added: Vec<&String> = new.keys().filter(|u| !old.contains_key(*u)).collect();
-            let removed: Vec<&String> = old.keys().filter(|u| !new.contains_key(*u)).collect();
-            let role_changed: Vec<&String> = new
-                .iter()
-                .filter(|(u, r)| old.get(*u).is_some_and(|o| o != *r))
-                .map(|(u, _)| u)
-                .collect();
-            Ok(doc_done(
-                "doc",
-                id,
-                json!({"participants": after,
-                       "change": {"added": added, "removed": removed, "roleChanged": role_changed,
-                                  "note": "Added people can read this page (and see earlier versions); MANAGER can also change who has access."}}),
-            ))
-        }
-        "doc.version_list" => {
-            let id = uuid_arg(args, "docId")?;
-            let before = args
-                .get("before")
-                .and_then(Value::as_i64)
-                .and_then(|n| i32::try_from(n).ok());
-            let list =
-                docs::history::list_versions(pool, user, id, before, limit_or_none(args)?).await?;
-            Ok(done(list))
-        }
-        "doc.version_get" => {
-            let id = uuid_arg(args, "docId")?;
-            let number = version_no(args)?;
-            Ok(doc_done(
-                "doc_version",
-                id,
-                docs::history::get_version(pool, user, id, number).await?,
-            ))
-        }
-        "doc.version_create" => {
-            let id = uuid_arg(args, "docId")?;
-            let version = docs::history::create_version_keyed(
-                pool,
-                user,
-                id,
-                revision_arg(args)?,
-                crate::tools::optional_idempotency(args)?.as_deref(),
-            )
-            .await?;
-            Ok(doc_done("doc_version", id, version))
-        }
-        "doc.version_restore" => {
-            let id = uuid_arg(args, "docId")?;
-            let expected = revision_arg(args)?;
-            let page = docs::history::restore_version(
-                pool,
-                &ctx.services.knowledge,
-                user,
-                id,
-                expected,
-                version_no(args)?,
-            )
-            .await?;
-            Ok(doc_done("doc", id, page))
-        }
-        "doc.comment_list" => {
-            let id = uuid_arg(args, "docId")?;
-            let mut list = docs::list_comments(
-                pool,
-                user,
-                id,
-                string_arg(args, "cursor").map(str::to_string),
-                limit_or_none(args)?,
-            )
-            .await?;
-            if let Some(items) = list["items"].as_array_mut() {
-                for comment in items {
-                    markdown_output(comment, "bodyMd", "body");
-                }
-            }
-            Ok(done(list))
-        }
-        "doc.comment_create" => {
-            let id = uuid_arg(args, "docId")?;
-            let body = comment_arg(args)?;
-            let key = match args.get("idempotencyKey") {
-                None | Some(Value::Null) => None,
-                Some(_) => Some(idempotency(args)?),
-            };
-            let mut comment = docs::create_comment(
-                pool,
-                user,
-                id,
-                body.markdown.clone(),
-                &crate::tools::uuid_list(args, "fileIds")?.unwrap_or_default(),
-                key.as_deref(),
-            )
-            .await?;
-            let comment_id = comment["id"]
-                .as_str()
-                .and_then(|raw| Uuid::parse_str(raw).ok())
-                .unwrap_or_default();
-            markdown_output(&mut comment, "bodyMd", "body");
-            conversion_feedback(&mut comment, &body);
-            Ok(doc_done("doc_comment", comment_id, comment))
-        }
-        "doc.comment_edit" => {
-            let id = uuid_arg(args, "docId")?;
-            let comment_id = uuid_arg(args, "commentId")?;
-            let body = comment_arg(args)?;
-            let expected = nullable(args, "expectedVersion", |value| {
-                value.as_i64().filter(|version| *version > 0)
-            })?
-            .flatten();
-            let mut comment = docs::edit_comment_versioned(
-                pool,
-                user,
-                id,
-                comment_id,
-                body.markdown.clone(),
-                expected,
-                &crate::tools::uuid_list(args, "fileIds")?.unwrap_or_default(),
-            )
-            .await?;
-            markdown_output(&mut comment, "bodyMd", "body");
-            conversion_feedback(&mut comment, &body);
-            Ok(doc_done("doc_comment", comment_id, comment))
-        }
-        "doc.comment_delete" => {
-            let id = uuid_arg(args, "docId")?;
-            let comment_id = uuid_arg(args, "commentId")?;
-            let files: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM penfii.doc_comment_files WHERE comment_id = $1",
-            )
-            .bind(comment_id)
-            .fetch_one(pool)
-            .await?;
-            docs::delete_comment(pool, ctx.services.objects.as_ref(), user, id, comment_id).await?;
-            Ok(doc_done(
-                "doc_comment",
-                comment_id,
-                json!({"ok": true, "attachmentsRemoved": files,
-                       "note": "The comment is gone for everyone and its files were removed; this cannot be undone."}),
-            ))
-        }
-        "doc.template_get" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let template_id = uuid_arg(args, "templateId")?;
-            let mut template = serde_json::to_value(
-                docs::get_template(pool, user, workspace_id, template_id).await?,
-            )
-            .map_err(|_| Failure::invalid("the template cannot be shown"))?;
-            markdown_output(&mut template, "contentMd", "content");
-            Ok(done(template))
-        }
+        "doc.set_participants" => doc_set_participants(ctx, user, args).await,
+        "doc.version_list" => doc_version_list(ctx, user, args).await,
+        "doc.version_get" => doc_version_get(ctx, user, args).await,
+        "doc.version_create" => doc_version_create(ctx, user, args).await,
+        "doc.version_restore" => doc_version_restore(ctx, user, args).await,
+        "doc.comment_list" => doc_comment_list(ctx, user, args).await,
+        "doc.comment_create" => doc_comment_create(ctx, user, args).await,
+        "doc.comment_edit" => doc_comment_edit(ctx, user, args).await,
+        "doc.comment_delete" => doc_comment_delete(ctx, user, args).await,
+        "doc.template_get" => doc_template_get(ctx, user, args).await,
         "doc.project_conflicts" => {
             let workspace_id = uuid_arg(args, "workspaceId")?;
             let items = docs::project_conflicts::list(pool, user, workspace_id).await?;
             Ok(done(json!({ "items": items })))
         }
-        "doc.project_conflict_repair" => {
-            let id = uuid_arg(args, "docId")?;
-            let action = match string_arg(args, "action") {
-                Some("ADOPT_PARENT_PROJECT") => docs::project_conflicts::Repair::AdoptParentProject,
-                Some("DETACH") => docs::project_conflicts::Repair::Detach,
-                _ => {
-                    return Err(Failure::invalid(
-                        "action must be ADOPT_PARENT_PROJECT or DETACH",
-                    ));
-                }
-            };
-            docs::project_conflicts::repair(pool, user, id, uuid_arg(args, "parentId")?, action)
-                .await?;
-            Ok(doc_done("doc", id, json!({"ok": true})))
-        }
-        "doc.activity" | "doc.recent" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let project_id = nullable(args, "projectId", parse_uuid)?.flatten();
-            let kind = string_arg(args, "kind");
-            let cursor = string_arg(args, "cursor").filter(|c| !c.is_empty());
-            let limit = limit_or_none(args)?;
-            let answer = if op.id == "doc.activity" {
-                docs::home::activity(pool, user, workspace_id, project_id, kind, cursor, limit)
-                    .await?
-            } else {
-                docs::home::recent(pool, user, workspace_id, project_id, kind, cursor, limit)
-                    .await?
-            };
-            Ok(done(answer))
-        }
-        "doc.home" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let project_id = nullable(args, "projectId", parse_uuid)?.flatten();
-            Ok(done(
-                docs::home::home(pool, user, workspace_id, project_id).await?,
-            ))
-        }
-        "doc.views_forget" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            match nullable(args, "docId", parse_uuid)?.flatten() {
-                Some(id) => {
-                    docs::home::delete_view(pool, user, id, Some(workspace_id)).await?;
-                    Ok(done(json!({"ok": true})))
-                }
-                None => {
-                    let removed = docs::home::clear_views(pool, user, workspace_id).await?;
-                    Ok(done(json!({"ok": true, "removed": removed})))
-                }
-            }
-        }
+        "doc.project_conflict_repair" => doc_project_conflict_repair(ctx, user, args).await,
+        "doc.activity" | "doc.recent" => doc_activity_or_recent(ctx, user, op, args).await,
+        "doc.home" => doc_home(ctx, user, args).await,
+        "doc.views_forget" => doc_views_forget(ctx, user, args).await,
         "doc.template_list" => {
             let workspace_id = uuid_arg(args, "workspaceId")?;
             Ok(done(docs::list_templates(pool, user, workspace_id).await?))
         }
-        "doc.template_create" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let template = docs::create_template(
-                pool,
-                &ctx.services.knowledge,
-                user,
-                workspace_id,
-                string_arg(args, "name").unwrap_or(""),
-                uuid_arg(args, "fromDocId")?,
-            )
-            .await?;
-            let template_id = template["id"]
-                .as_str()
-                .and_then(|raw| Uuid::parse_str(raw).ok())
-                .unwrap_or_default();
-            Ok(doc_done("doc_template", template_id, template))
-        }
-        "doc.template_update" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let template_id = uuid_arg(args, "templateId")?;
-            let input = content_arg(args)?;
-            let mut template = docs::update_template(
-                pool,
-                &ctx.services.knowledge,
-                user,
-                workspace_id,
-                template_id,
-                string_arg(args, "name"),
-                input.as_ref().map(|input| input.markdown.as_str()),
-                int_arg(args, "expectedVersion")?,
-            )
-            .await?;
-            markdown_output(&mut template, "contentMd", "content");
-            if let Some(input) = input.as_ref() {
-                conversion_feedback(&mut template, input);
-            }
-            Ok(doc_done("doc_template", template_id, template))
-        }
-        "doc.template_delete" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let template_id = uuid_arg(args, "templateId")?;
-            docs::delete_template(pool, user, workspace_id, template_id).await?;
-            Ok(doc_done("doc_template", template_id, json!({"ok": true})))
-        }
+        "doc.template_create" => doc_template_create(ctx, user, args).await,
+        "doc.template_update" => doc_template_update(ctx, user, args).await,
+        "doc.template_delete" => doc_template_delete(ctx, user, args).await,
         "doc.file_attach" => {
             let id = uuid_arg(args, "docId")?;
             docs::attach_file(pool, user, id, uuid_arg(args, "fileId")?).await?;
             Ok(doc_done("doc", id, json!({"ok": true})))
         }
-        "doc.references" => {
-            let id = uuid_arg(args, "docId")?;
-            let list = penfii_core::references::for_doc(
-                pool,
-                user,
-                id,
-                string_arg(args, "kind").map(str::to_string),
-                string_arg(args, "cursor").map(str::to_string),
-                limit_or_none(args)?,
-            )
-            .await?;
-            Ok(done(list))
-        }
-        "doc.resolve_references" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let items = args
-                .get("items")
-                .and_then(Value::as_array)
-                .ok_or_else(|| Failure::invalid("items must be an array"))?
-                .iter()
-                .map(|item| {
-                    let kind = item
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| Failure::invalid("item kind is required"))?;
-                    let id = item
-                        .get("id")
-                        .and_then(parse_uuid)
-                        .ok_or_else(|| Failure::invalid("item id must be a UUID"))?;
-                    Ok((kind.to_string(), id))
-                })
-                .collect::<Result<Vec<_>, Failure>>()?;
-            Ok(done(
-                docs::resolve_references(pool, user, workspace_id, items).await?,
-            ))
-        }
-        "doc.trash_list" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let list = docs::trash::list(
-                pool,
-                user,
-                workspace_id,
-                optional_uuid(args, "projectId")?,
-                string_arg(args, "cursor").map(str::to_string),
-                limit_or_none(args)?,
-            )
-            .await?;
-            Ok(done(list))
-        }
-        "doc.restore_places" => {
-            let id = uuid_arg(args, "docId")?;
-            Ok(done(
-                docs::trash::restore_places(pool, user, id, string_arg(args, "query")).await?,
-            ))
-        }
-        "doc.restore" => {
-            let id = uuid_arg(args, "docId")?;
-            let place = match nullable(args, "parentId", parse_uuid)? {
-                None => docs::trash::Place::Original,
-                Some(parent) => docs::trash::Place::Parent(parent),
-            };
-            let restored = docs::trash::restore(pool, user, id, place).await?;
-            let mut page = docs::get(pool, user, id).await?;
-            page["restore"] = restored;
-            Ok(doc_done("doc", id, page))
-        }
-        "doc.delete" => {
-            let id = uuid_arg(args, "docId")?;
-            let deleted = docs::delete(pool, user, id).await?;
-            let count = deleted.len();
-            Ok(doc_done(
-                "doc",
-                id,
-                json!({"ok": true, "deletedPages": count}),
-            ))
-        }
-        _ => Err(Failure::new(
-            "internal_error",
-            format!("operation {} has no handler", op.id),
-        )),
+        "doc.references" => doc_references(ctx, user, args).await,
+        "doc.resolve_references" => doc_resolve_references(ctx, user, args).await,
+        "doc.trash_list" => doc_trash_list(ctx, user, args).await,
+        "doc.restore_places" => doc_restore_places(ctx, user, args).await,
+        "doc.restore" => doc_restore(ctx, user, args).await,
+        "doc.delete" => doc_delete(ctx, user, args).await,
+        _ => Err(super::no_handler(op.id)),
     }
 }
 

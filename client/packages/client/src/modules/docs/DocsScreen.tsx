@@ -6,8 +6,8 @@ import { useQuery } from '@tanstack/react-query'
 import type { DocActivityKind } from '@penfii/contracts'
 import { Button, Dialog, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { hasFreshQueryResult } from '../../queryRead'
+import { queries } from '../../data/queries'
+import { hasFreshQueryResult } from '../../data/queryRead'
 import { DocFeedView, DocHome } from './DocHome'
 import { DocPageView } from './DocPageView'
 import { discardNewDocDraft, findNewDocDraft, readNewDocDraft, takeNewDocDraft, type FoundNewDocDraft } from './newDocDraft'
@@ -270,7 +270,7 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
               ))}
               <button type="button" className="link-button" onClick={() => setManagingTemplates(true)}>{t('docs.template.manageOpen')}</button>
             </p>
-          ) : templates.isSuccess ? (
+          ) : templates.data ? (
             <p className="doc-templates">
               <button type="button" className="link-button" onClick={() => setManagingTemplates(true)}>{t('docs.template.manageOpen')}</button>
             </p>
@@ -284,7 +284,7 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
       <Dialog open={askDraft !== null} title={t('docs.draft.ask.title')} onClose={leaveQuestion}>
         <p>{t('docs.draft.ask.body')}</p>
         {askDraft?.found.draft.oldFormat ? <p className="hint">{t('docs.draft.oldFormat')}</p> : null}
-        {askDraft && askDraft.found.others > 0 ? <p className="hint">{t('docs.draft.others', { count: String(askDraft.found.others) })}</p> : null}
+        {askDraft && askDraft.found.others > 0 ? <p className="hint">{t('docs.draft.others', { count: askDraft.found.others })}</p> : null}
         <div className="dialog-actions">
           <Button variant="ghost" onClick={leaveQuestion}>{t('docs.cancel')}</Button>
           <Button

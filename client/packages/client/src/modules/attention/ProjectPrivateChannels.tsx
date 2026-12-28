@@ -3,8 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ManagedChannel } from '@penfii/contracts'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { ChannelWebhooksButton } from '../conversations/ChannelWebhooks'
 import { ChannelMembersDialog } from '../spaces/ChannelMembersDialog'
 import { ChannelLifecycleSection } from '../spaces/ChannelLifecycleSection'
@@ -45,7 +45,7 @@ function ChannelRow({ workspaceId, projectId, channel }: { workspaceId: string; 
     <li className="admin-no-admin-row">
       <strong>{`# ${channel.name}`}</strong>{' '}
       <small className="hint">
-        {t('projectChannels.counts', { members: String(channel.memberCount), managers: String(channel.managerCount) })}
+        {t('projectChannels.counts', { members: channel.memberCount, managers: channel.managerCount })}
         {channel.isMember ? ` · ${t('projectChannels.inIt')}` : ` · ${t('projectChannels.notInIt')}`}
         {channel.archived ? ` · ${t('projectChannels.archived')}` : ''}
       </small>

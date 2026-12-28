@@ -1,21 +1,23 @@
 import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from 'react'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
 import type { DocTemplate, DocTemplateDetail } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Dialog, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { useSession } from '../identity/useSession'
 import { useWorkspaceRole } from '../spaces/useWorkspaceRole'
 import { focusFirstOver } from '../../ui/countedInput'
+import { focusIsLost } from '../../design/focusMain'
 import { TEMPLATE_NAME_MAX } from '../../ui/fieldLimits'
 import { mergeUnits, useVersionedDraft, type Merge, type Versioned } from '../../app/useVersionedDraft'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
 import { useTextMerge } from '../markdown-editor/textDraft'
+import { QueryError } from '../../ui/QueryError'
 
 // The editor and its Markdown parser load when a template is edited, not with the Doc home (bundle budget, M8).
 const DocEditor = lazy(() => import('./DocEditor'))
@@ -74,6 +76,9 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
   const leaveBox = useRef<HTMLDivElement>(null)
   const nameInput = useRef<HTMLInputElement>(null)
   useEffect(() => { if (leaving) leaveBox.current?.querySelector<HTMLButtonElement>('button')?.focus() }, [leaving])
+  // The editor takes the place of the list and of the button that opened it: the keyboard starts at the name.
+  const shown = Boolean(form.value)
+  useEffect(() => { if (shown && focusIsLost()) nameInput.current?.focus() }, [shown])
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.docTemplates(workspaceId) }),
     queryClient.invalidateQueries({ queryKey: queryKeys.docTemplate(workspaceId, templateId) }),
@@ -162,7 +167,7 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
         />
       </Suspense>
       <p className="hint">{t('docs.template.editHint')}</p>
-      {textMerge.dropped.current > 0 ? <p className="board-error" role="alert">{t('draft.dropped', { count: String(textMerge.dropped.current) })}</p> : null}
+      {textMerge.dropped.current > 0 ? <p className="board-error" role="alert">{t('draft.dropped', { count: textMerge.dropped.current })}</p> : null}
       <DraftNotice draft={form} reread={reread} readFailed={detail.isError} describe={(_key, latest) => ({ name: t('docs.template.name'), latest: latest.name })} />
       {failure ? <p className="board-error" role="alert">{t(`docs.template.failed.${failure}` as 'docs.template.failed.other')}</p> : null}
       {leaving ? (
@@ -200,6 +205,8 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
   const leaveEditor = useRef<(() => void) | null>(null)
   // Where the keyboard goes once a deleted template has left the list: the next one, else the one before.
   const [after, setAfter] = useState<{ gone: string; next: string | null } | null>(null)
+  // Back from the editor, the keyboard is where it was: the edit button of that template.
+  const edited = useRef<string | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const closeRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -209,7 +216,17 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
     ;(row ?? closeRef.current?.querySelector<HTMLElement>('button'))?.focus()
   }, [after, templates.data])
   useEffect(() => {
+    if (editing) {
+      edited.current = editing
+      return
+    }
+    const row = edited.current ? listRef.current?.querySelector<HTMLElement>(`[data-template="${edited.current}"] [data-edit]`) : null
+    edited.current = null
+    if (row && focusIsLost()) row.focus()
+  }, [editing])
+  useEffect(() => {
     if (!open) {
+      edited.current = null
       setEditing(null)
       setDeleting(null)
       setNote(null)
@@ -252,7 +269,7 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
         <>
           {note ? <p className={note.error ? 'board-error' : 'hint'} role={note.error ? 'alert' : 'status'}>{note.text}</p> : null}
           {templates.isPending ? <p className="hint" role="status">{t('docs.move.checking')}</p> : null}
-          {templates.isError ? <p className="board-error" role="alert">{t('docs.template.loadFailed')}</p> : null}
+          {templates.isError ? <QueryError query={templates} message={t('docs.template.loadFailed')} compact /> : null}
           {templates.data && templates.data.length === 0 ? <p className="hint">{t('docs.template.none')}</p> : null}
           <ul ref={listRef} className="doc-home-list doc-template-list">
             {templates.data?.map((template) => {
@@ -262,7 +279,7 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
                   <strong>{template.name}</strong>
                   <span className="doc-template-actions">
                     <Button variant="secondary" onClick={() => onUse(template)}>{t('docs.template.useShort')}</Button>
-                    {mine ? <Button variant="ghost" aria-label={t('docs.template.editNamed', { name: template.name })} onClick={() => { setNote(null); setEditing(template.id) }}>{t('docs.template.edit')}</Button> : null}
+                    {mine ? <Button variant="ghost" data-edit aria-label={t('docs.template.editNamed', { name: template.name })} onClick={() => { setNote(null); setEditing(template.id) }}>{t('docs.template.edit')}</Button> : null}
                     {mine ? <Button variant="ghost" aria-label={t('docs.template.deleteNamed', { name: template.name })} onClick={() => { setNote(null); setDeleting(template) }}>{t('docs.template.delete')}</Button> : null}
                   </span>
                 </li>

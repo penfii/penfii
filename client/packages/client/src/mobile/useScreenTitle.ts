@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useI18n } from '../i18n/I18nProvider'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import type { TitleSpec } from './routes'
 
 /** The name shown on a pushed screen's bar: what `resolveScreen` said it is, looked up by name. */

@@ -53,10 +53,32 @@ pub enum CoreError {
     /// may read was being fetched (HTTP 503 `storage_unavailable`). The text is the cause for the
     /// log; no client sees it.
     StorageUnavailable(String),
+    /// The object store or the database has no space left (HTTP 507 `storage_full`). Trying again does not help until
+    /// somebody makes room. The text is the cause for the log; no client sees it.
+    StorageFull(String),
+    /// The database has no space left: answered as `StorageFull` is, and remembered for `doctor`.
+    DatabaseFull(String),
     Internal(String),
 }
 
 impl CoreError {
+    /// PFI-239: `read` is what the caller had seen of a value, `stored` what it is now and `wanted` what the write
+    /// would make it. Refused only when somebody else changed it to something other than what is asked for, so a
+    /// request that is sent again after its answer was lost succeeds. `None` compares nothing.
+    pub(crate) fn unless_read<T: PartialEq>(
+        read: Option<T>,
+        stored: &T,
+        wanted: &T,
+    ) -> Result<(), Self> {
+        match read {
+            Some(read) if read != *stored && wanted != stored => Err(Self::conflict(
+                "version_conflict",
+                "someone else changed this first; read it again",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     pub fn validation(message: impl Into<String>) -> Self {
         Self::Validation(message.into())
     }
@@ -97,6 +119,19 @@ impl CoreError {
         Self::conflict_extra(code, message, Map::new())
     }
 
+    /// The caller's change was made from an older state: a conflict that names the number to read again, under `key`
+    /// (`currentVersion` or `currentRevision`).
+    pub fn stale(
+        code: &'static str,
+        message: impl Into<String>,
+        key: &str,
+        current: impl Into<i64>,
+    ) -> Self {
+        let mut extra = Map::new();
+        extra.insert(key.into(), Value::from(current.into()));
+        Self::conflict_extra(code, message, extra)
+    }
+
     pub fn conflict_extra(
         code: &'static str,
         message: impl Into<String>,
@@ -119,7 +154,8 @@ impl CoreError {
 ///   `57P01` admin_shutdown, `57P03` cannot_connect_now, class `08` connection exceptions, and from
 ///   the pool: no connection within the acquire timeout, a closed pool, a lost connection.
 /// - `UnstorableText`: `22021` character_not_in_repertoire, which is what a NUL character in a text value
-///   raises (`invalid byte sequence for encoding "UTF8": 0x00`). It is what the person typed, so it is a
+///   raises (`invalid byte sequence for encoding "UTF8": 0x00`), and `22P05` untranslatable_character, the same
+///   character inside a `jsonb` value (`unsupported Unicode escape sequence`). It is what the person typed, so it is a
 ///   validation failure on HTTP and MCP alike, whichever column the value was bound to.
 /// - `Other`: everything else, among it `57014` query_canceled (the statement was cancelled: a
 ///   `statement_timeout` or a person; whether the query was merely slow or contended cannot be told
@@ -134,11 +170,13 @@ pub(crate) enum DbErrorClass {
     /// `PA409` / `PA410`: the write guard of an archived or trashed Project (migration 0009,
     /// `penfii.require_project_writable`). The one place that says a Project takes no writes; every writer meets it.
     ProjectNotWritable(&'static str),
+    /// `53100` disk_full.
+    Full,
     Other,
 }
 
 pub(crate) fn classify(error: &sqlx::Error) -> DbErrorClass {
-    use DbErrorClass::{Other, ProjectNotWritable, Unavailable, UnstorableText};
+    use DbErrorClass::{Full, Other, ProjectNotWritable, Unavailable, UnstorableText};
     match error {
         sqlx::Error::PoolTimedOut => Unavailable("pool_timeout"),
         sqlx::Error::PoolClosed => Unavailable("pool_closed"),
@@ -146,12 +184,13 @@ pub(crate) fn classify(error: &sqlx::Error) -> DbErrorClass {
         sqlx::Error::Database(db) => match db.code().as_deref() {
             Some("55P03") => Unavailable("lock_not_available"),
             Some("40P01") => Unavailable("deadlock_detected"),
+            Some("53100") => Full,
             Some("40001") => Unavailable("serialization_failure"),
             Some("25P03" | "25P04") => Unavailable("session_timeout"),
             Some("53300") => Unavailable("too_many_connections"),
             Some("57P01") => Unavailable("admin_shutdown"),
             Some("57P03") => Unavailable("cannot_connect_now"),
-            Some("22021") => UnstorableText,
+            Some("22021" | "22P05") => UnstorableText,
             Some("PA409") => ProjectNotWritable("project_archived"),
             Some("PA410") => ProjectNotWritable("project_trashed"),
             Some(code) if code.starts_with("08") => Unavailable("connection_exception"),
@@ -184,6 +223,7 @@ impl From<sqlx::Error> for CoreError {
                 Self::Validation("text contains a character that cannot be stored".into())
             }
             DbErrorClass::ProjectNotWritable(code) => Self::project_not_writable(code),
+            DbErrorClass::Full => Self::DatabaseFull(error.to_string()),
             DbErrorClass::Other => Self::Internal(error.to_string()),
         }
     }

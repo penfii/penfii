@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useParams, useSearchParams } from 'react-router'
 import { useI18n } from '../i18n/I18nProvider'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { canCreateChannel, isWorkspaceManager } from '../modules/spaces/capabilities'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { TeamsNav } from '../pages/TeamsNav'
@@ -168,7 +168,7 @@ export function ContextSidebar({
       {section === 'inbox' ? <InboxNav workspaceId={workspaceId} /> : null}
       {section === 'chat' ? (
         <div className="nav-collapse-body" id="nav-collapse-body">
-          <ChatNav workspaceId={workspaceId} space={space.data} />
+          <ChatNav workspaceId={workspaceId} space={space.data} loading={space.isPending} />
         </div>
       ) : null}
       {section === 'projects' && projectId ? (
@@ -176,6 +176,7 @@ export function ContextSidebar({
           workspaceId={workspaceId}
           projectId={projectId}
           channels={space.data?.channels ?? []}
+          channelsUnread={space.data ? undefined : space.isPending ? 'loading' : 'failed'}
           projectRecord={projectRecord}
           canCreate={canCreateChannel(undefined, projectRecord) && !projectRecord?.archivedAt}
           projectCanManage={projectRecord?.canManage === true}
@@ -185,7 +186,7 @@ export function ContextSidebar({
           listed={projectRecord !== undefined}
         />
       ) : null}
-      {section === 'projects' && !projectId ? <ProjectList workspaceId={workspaceId} apiProjects={space.data?.projects ?? []} /> : null}
+      {section === 'projects' && !projectId ? <ProjectList workspaceId={workspaceId} apiProjects={space.data?.projects} loading={space.isPending} /> : null}
       {browseMode ? (
         <div ref={body} className="nav-collapse-body" id="nav-collapse-body">
           {section === 'docs' ? <DocsNav workspaceId={workspaceId} /> : <TeamsNav workspaceId={workspaceId} />}

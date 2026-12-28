@@ -7,7 +7,7 @@ import { useIsMobile } from '../design/useIsMobile'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
 import { Popover } from '../modules/work/Popover'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { readRecentProjects, recordRecentProject, switchTarget, switcherSections, takesPart } from './projectsModel'
 
 /**

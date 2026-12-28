@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { isAccessRefusal } from './accessRefusal'
+import { isAccessRefusal } from '../ui/accessRefusal'
 
 /**
  * The one rule for a form that edits stored values: what the person typed stays on screen until they save it, throw it away or lose access, and
@@ -19,6 +19,9 @@ export type Clash<V> = { key: string; take: (mine: V) => V }
 
 /** The person's changes (`base` to `mine`) laid over `latest`. The same function for a save, "apply my changes" and nothing else. */
 export type Merge<V> = (base: V, mine: V, latest: V) => { merged: V; both: Clash<V>[] }
+
+/** An edit kept from before: what was typed, and the value and version it started from. */
+export type Restored<V> = { base: V; version: number; mine: V }
 
 export type DraftPhase = 'idle' | 'conflict' | 'applied' | 'applyFailed'
 
@@ -78,7 +81,7 @@ function fresh<V>(id: string, epoch: number): State<V> {
 }
 
 /** The state after what the query says now. Returns `state` itself when nothing is new, so it can run on every render. */
-function reconcile<V>(state: State<V>, id: string, latest: Versioned<V> | undefined, refused: boolean, merge: Merge<V>): State<V> {
+function reconcile<V>(state: State<V>, id: string, latest: Versioned<V> | undefined, refused: boolean, merge: Merge<V>, restore?: Restored<V>): State<V> {
   let next = state.id === id ? state : fresh<V>(id, state.epoch + 1)
   if (refused) {
     if (next.closed) return next
@@ -89,7 +92,10 @@ function reconcile<V>(state: State<V>, id: string, latest: Versioned<V> | undefi
   if (!latest) return next
   if (next.closed) next = fresh<V>(id, next.epoch)
   const snapshot = { value: latest.value, version: latest.version ?? 0 }
-  if (next.base === null || next.value === null) return { ...next, base: snapshot, value: latest.value, top: snapshot, seen: latest }
+  if (next.base === null || next.value === null) {
+    const base = restore ? { value: restore.base, version: restore.version } : snapshot
+    return { ...next, base, value: restore ? restore.mine : latest.value, top: snapshot, seen: latest }
+  }
   const seen = next.seen
   if (seen && seen.readAt === latest.readAt && seen.version === latest.version && sameValue(seen.value, latest.value)) return next
   // With no version nothing would catch a save that wrote an old value back over someone else's, so only what was typed stays.
@@ -140,9 +146,9 @@ export type VersionedDraft<V> = {
  * The draft of the settings of `id`. `latest` is what the query holds and `error` its error. The component holding this
  * stays on screen while the query loads or fails, or what was typed goes with it.
  */
-export function useVersionedDraft<V>({ id, latest, error, merge }: { id: string; latest: Versioned<V> | undefined; error?: unknown; merge: Merge<V> }): VersionedDraft<V> {
+export function useVersionedDraft<V>({ id, latest, error, merge, restore }: { id: string; latest: Versioned<V> | undefined; error?: unknown; merge: Merge<V>; restore?: Restored<V> }): VersionedDraft<V> {
   const [stored, setState] = useState<State<V>>(() => fresh<V>(id, 0))
-  const state = reconcile(stored, id, latest, isAccessRefusal(error), merge)
+  const state = reconcile(stored, id, latest, isAccessRefusal(error), merge, restore)
   // Adjusted while rendering, so no frame shows the older values.
   if (state !== stored) setState(state)
   const [applying, setApplying] = useState(false)

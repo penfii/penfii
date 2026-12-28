@@ -2,12 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
-import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
 import { carryTyped, holdsDerived, recallDocSource, withDerived, withoutDerived } from './fromDoc'
 import type { DocSource } from './panelParam'
+import { workQueries } from './queries'
 
 type Text = { title: string; descriptionMd: string }
 
@@ -38,15 +37,7 @@ export function useDocDerived<T extends Text>({
   const { docId, commentId, selKey } = source
   // The source's own keys decide; `source` itself is a new object on every render.
   const record = useMemo(() => (enabled ? recallDocSource({ docId, commentId, selKey }) : null), [enabled, docId, commentId, selKey])
-  const check = useQuery({
-    queryKey: queryKeys.docTicketSource(source.docId, projectId, source.commentId),
-    queryFn: () => api.docTicketSource(source.docId, projectId, source.commentId),
-    retry: false,
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-    enabled: record !== null,
-  })
+  const check = useQuery({ ...workQueries.docSource(source.docId, projectId, source.commentId), enabled: record !== null })
   const [refused, setRefused] = useState<'wider' | 'gone' | null>(null)
   let state: SourceState = 'checking'
   if (refused) state = refused

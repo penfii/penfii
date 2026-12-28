@@ -46,9 +46,18 @@ const setFlag = (page: Page, key: string, on: boolean) => page.evaluate(([name, 
 }, [key, on] as const)
 
 const LIST = '**/v1/me/push-subscriptions'
-const listed = (route: Route) => (route.request().method() === 'GET'
-  ? route.fulfill({ json: { items: [{ id: randomUUID(), endpoint: ENDPOINT, label: 'e2e', userAgent: null, createdAt: new Date().toISOString(), lastSuccessAt: null, lastFailureAt: null }] } })
-  : route.fallback())
+/**
+ * The server's part for that subscription: its list of devices, and the registration that PFI-254 makes again after a
+ * sign-in by the person it belongs to, so that the row names the new session. The made-up keys would be refused by the
+ * real server, so both are answered here; `saved` collects what the app registered.
+ */
+const deviceList = (saved: string[]) => (route: Route) => {
+  const row = { id: randomUUID(), endpoint: ENDPOINT, label: 'e2e', userAgent: null, createdAt: new Date().toISOString(), lastSuccessAt: null, lastFailureAt: null }
+  if (route.request().method() === 'GET') return route.fulfill({ json: { items: [row] } })
+  if (route.request().method() !== 'POST') return route.fallback()
+  saved.push((route.request().postDataJSON() as { endpoint: string }).endpoint)
+  return route.fulfill({ json: row })
+}
 
 /** The sign-in form of the page that is open: no load, so it is the same document that signed out. */
 async function signInHere(page: Page, email: string): Promise<void> {
@@ -86,6 +95,8 @@ test('account switch with drafts in two tabs while unsubscribing and the server 
   await replacePushManager(page)
   const { push, registered } = await pushDelivery(context, page, baseURL)
   // On the context, not the page: every tab checks the subscription against this list.
+  const saved: string[] = []
+  const listed = deviceList(saved)
   await context.route(LIST, listed)
   let deletes = 0
   await context.route(`${LIST}/*`, (route) => { deletes += 1; return route.abort() })
@@ -95,6 +106,8 @@ test('account switch with drafts in two tabs while unsubscribing and the server 
   await signInHere(page, accountA.email)
   await expect.poll(() => pushOwner(page)).toBe(first.id)
   await expect.poll(registered).toBe(true)
+  // A's own subscription is registered again for this session.
+  await expect.poll(() => saved).toContain(ENDPOINT)
 
   await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
   await page.getByRole('complementary', { name: 'Ticket detail' }).getByRole('textbox', { name: 'Write a comment' }).fill(comment)
@@ -146,7 +159,9 @@ test('account switch with drafts in two tabs while unsubscribing and the server 
   await expect.poll(() => shownPushes(page)).toContain(`again-for-a-${tag}`)
 })
 
-test('an expired session keeps its pushes until someone else signs in, who ends the subscription (pushManager and device list replaced)', async ({ page, context, request, baseURL, playwright, allowProblem }) => {
+// Since PFI-254 the server sends nothing to an ended session (server tests); what still reaches the browser, such as a
+// message already on its way, is its owner's until someone else signs in.
+test('a browser whose session ended still shows its owner’s pushes until someone else signs in, who ends the subscription (pushManager and device list replaced)', async ({ page, context, request, baseURL, playwright, allowProblem }) => {
   const owner = await apiAs(request, accountA.email)
   const workspaceId = await owner.workspaceId()
   const person = await owner.newPerson(workspaceId, 'expired')
@@ -160,12 +175,15 @@ test('an expired session keeps its pushes until someone else signs in, who ends 
   allowProblem(/\b401\b/)
   await replacePushManager(page)
   const { push, registered } = await pushDelivery(context, page, baseURL)
+  const saved: string[] = []
+  const listed = deviceList(saved)
   await context.route(LIST, listed)
   await page.goto('/login')
   await setFlag(page, 'e2e.push.subscribed', true)
   await signInHere(page, person.email)
   await expect.poll(() => pushOwner(page)).toBe(first.id)
   await expect.poll(registered).toBe(true)
+  await expect.poll(() => saved).toContain(ENDPOINT)
 
   // A document of this origin that runs none of the app, so that nothing of the app hears of the end of the session.
   await page.goto('/sw.js')
@@ -183,6 +201,9 @@ test('an expired session keeps its pushes until someone else signs in, who ends 
   await expect(page).toHaveURL(/\/login/)
 
   await context.unroute(LIST, listed)
+  // The next person's sign-in must not register the earlier person's subscription as theirs.
+  const registeredBySecond: string[] = []
+  context.on('request', (sent) => { if (sent.method() === 'POST' && sent.url().endsWith('/v1/me/push-subscriptions')) registeredBySecond.push(sent.url()) })
   await logIn(page, accountB.email)
   await expect.poll(() => pushOwner(page)).toBe(second.id)
   await expect.poll(() => subscribed(page)).toBe(false)
@@ -192,5 +213,6 @@ test('an expired session keeps its pushes until someone else signs in, who ends 
   await push(second.id, `for-the-second-${tag}`, '/e2e-elsewhere')
   await expect.poll(() => shownPushes(page)).toContain(`for-the-second-${tag}`)
   expect(await shownPushes(page)).toEqual([`for-the-second-${tag}`])
+  expect(registeredBySecond).toEqual([])
   await own.dispose()
 })

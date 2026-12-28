@@ -7,7 +7,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use penfii_core::ticket_files;
+use penfii_core::work::ticket_files;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -62,14 +62,7 @@ async fn detach_ticket_file(
     Path((ticket_id, attachment_id)): Path<(Uuid, Uuid)>,
     Actor(user): Actor,
 ) -> Result<Response, ApiError> {
-    let change = ticket_files::detach_body(
-        &state.pool,
-        state.objects.as_ref(),
-        user,
-        ticket_id,
-        attachment_id,
-    )
-    .await?;
+    let change = ticket_files::detach_body(&state.pool, user, ticket_id, attachment_id).await?;
     state.publish([change]);
     Ok(StatusCode::NO_CONTENT.into_response())
 }

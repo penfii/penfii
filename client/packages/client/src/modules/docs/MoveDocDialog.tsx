@@ -4,7 +4,7 @@ import type { DocMovePreview, DocNode } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Dialog, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { buildTree, canMoveUnder, expandAll, flatten } from './treeModel'
 import { projectLabel } from '../../format'
 
@@ -83,7 +83,7 @@ function MoveDocForm({ workspaceId, node, nodes, onClose, onMove }: {
         {preview !== 'loading' && preview !== 'failed' && !preview.ok ? t('docs.move.blocked', { message: preview.message }) : null}
         {preview !== 'loading' && preview !== 'failed' && preview.ok ? (
           <>
-            {preview.plan.pages > 1 ? t('docs.move.pages', { count: String(preview.plan.pages - 1) }) : t('docs.move.pagesOne')}
+            {preview.plan.pages > 1 ? t('docs.move.pages', { count: preview.plan.pages - 1 }) : t('docs.move.pagesOne')}
             {preview.plan.changesProject ? <> {t('docs.move.changesProject', { from: nameOf(preview.plan.fromProjectId), to: nameOf(preview.plan.toProjectId) })}</> : null}
           </>
         ) : null}

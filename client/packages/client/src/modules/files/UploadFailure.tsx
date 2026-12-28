@@ -10,6 +10,12 @@ export function failureText(failure: Failure | null, limit: number | null, t: (k
   if (failure === 'tooLarge') return limit !== null ? t('composer.uploadTooLarge', { limit: formatSize(limit) }) : t('composer.uploadRejected')
   if (failure === 'rejected') return t('composer.uploadRejected')
   if (failure === 'empty') return t('composer.uploadEmpty')
+  if (failure === 'left') return t('composer.uploadLeft')
+  if (failure === 'lost') return t('composer.uploadLost')
+  if (failure === 'swept') return t('composer.uploadSwept')
+  if (failure === 'full') return t('error.storageFull')
+  if (failure === 'unavailable') return t('error.storageUnavailable')
+  if (failure === 'server') return t('composer.uploadNotDone')
   return t('composer.uploadFailed')
 }
 

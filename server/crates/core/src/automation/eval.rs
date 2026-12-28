@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Map, Value};
 
 use super::definition::{
@@ -49,6 +49,131 @@ pub struct Env<'a> {
     pub variables: &'a HashMap<String, Value>,
     /// Today in the rule's time zone, for date operators.
     pub today: NaiveDate,
+    /// The day, in that zone, of each timestamp the condition compares (`days_of`).
+    pub days: &'a Days,
+}
+
+/// An instant and the day it falls on in the rule's time zone.
+pub type Days = HashMap<DateTime<Utc>, NaiveDate>;
+
+/// The fields that hold an instant; `dueOn` is already a day.
+const TIMESTAMP_FIELDS: [&str; 3] = ["createdAt", "updatedAt", "plannedStart"];
+
+/// The fields and variables whose values `condition` compares as days.
+fn compared_as_days<'a>(
+    condition: &'a Condition,
+    fields: &mut Vec<&'a str>,
+    names: &mut Vec<&'a str>,
+) {
+    match condition {
+        Condition::Group(group) => group
+            .children
+            .iter()
+            .for_each(|child| compared_as_days(child, fields, names)),
+        Condition::Not(n) => compared_as_days(&n.not, fields, names),
+        Condition::Leaf(leaf) => {
+            if !matches!(
+                leaf.operator.as_str(),
+                "before" | "after" | "on" | "withinDays" | "lastDays" | "overdue"
+            ) {
+                return;
+            }
+            fields.extend(
+                std::iter::once(leaf.field.as_str())
+                    .chain(leaf.other_field.as_deref())
+                    .filter(|field| TIMESTAMP_FIELDS.contains(field)),
+            );
+            names.extend(leaf.variable.as_deref());
+        }
+    }
+}
+
+/// Whether `condition` asks about a field of the ticket that an event's `before`/`after` do not record.
+pub fn reads_beyond_event(condition: &Condition) -> bool {
+    match condition {
+        Condition::Group(group) => group.children.iter().any(reads_beyond_event),
+        Condition::Not(n) => reads_beyond_event(&n.not),
+        Condition::Leaf(leaf) => std::iter::once(leaf.field.as_str())
+            .chain(leaf.other_field.as_deref())
+            .any(|field| !super::views::in_event_facts(field)),
+    }
+}
+
+/// Whether `condition` compares a timestamp field of a ticket as a day.
+pub fn compares_timestamps(condition: &Condition) -> bool {
+    let (mut fields, mut names) = (Vec::new(), Vec::new());
+    compared_as_days(condition, &mut fields, &mut names);
+    !fields.is_empty()
+}
+
+fn instant(value: &Value) -> Option<DateTime<Utc>> {
+    let at = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+    Some(at.with_timezone(&Utc))
+}
+
+/// The days of every timestamp that `conditions` compare in `views` and `variables`, on the wall clock of `zone`,
+/// asked of PostgreSQL in one query; no query when they compare none. Every path that judges a condition (event,
+/// run, schedule scan, search, preview) gets its days here, so they cannot differ.
+pub async fn days_of<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    zone: &str,
+    conditions: &[&Condition],
+    views: &[&View],
+    variables: &HashMap<String, Value>,
+) -> Result<Days, sqlx::Error> {
+    let mut days = Days::new();
+    add_days(executor, zone, conditions, views, variables, &mut days).await?;
+    Ok(days)
+}
+
+/// `days_of`, asking only for the instants `days` does not have yet.
+pub async fn add_days<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    zone: &str,
+    conditions: &[&Condition],
+    views: &[&View],
+    variables: &HashMap<String, Value>,
+    days: &mut Days,
+) -> Result<(), sqlx::Error> {
+    let (mut fields, mut names) = (Vec::new(), Vec::new());
+    for condition in conditions {
+        compared_as_days(condition, &mut fields, &mut names);
+    }
+    let mut instants: Vec<DateTime<Utc>> = views
+        .iter()
+        .flat_map(|view| fields.iter().filter_map(|field| view.get(*field)))
+        .chain(names.iter().filter_map(|name| variables.get(*name)))
+        .filter_map(instant)
+        .filter(|at| !days.contains_key(at))
+        .collect();
+    instants.sort_unstable();
+    instants.dedup();
+    if instants.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(DateTime<Utc>, NaiveDate)> = sqlx::query_as(
+        "SELECT u.at, (u.at AT TIME ZONE $2)::date FROM unnest($1::timestamptz[]) AS u(at)",
+    )
+    .bind(&instants)
+    .bind(zone)
+    .fetch_all(executor)
+    .await?;
+    days.extend(rows);
+    Ok(())
+}
+
+/// Whether judging this condition asks what day it is: the date operators of `matches_one` that use `today`.
+pub fn reads_today(condition: &Condition) -> bool {
+    match condition {
+        Condition::Group(group) => group.children.iter().any(reads_today),
+        Condition::Not(n) => reads_today(&n.not),
+        Condition::Leaf(leaf) => {
+            matches!(
+                leaf.operator.as_str(),
+                "overdue" | "withinDays" | "lastDays"
+            )
+        }
+    }
 }
 
 pub fn evaluate(condition: &Condition, env: &Env) -> Result<bool, EvalError> {
@@ -108,7 +233,7 @@ fn eval_leaf(leaf: &Leaf, env: &Env) -> Result<bool, EvalError> {
                 leaf,
                 t,
                 rhs.as_ref(),
-                env.today,
+                env,
             ))
         }
         Context::Parent => {
@@ -125,7 +250,7 @@ fn eval_leaf(leaf: &Leaf, env: &Env) -> Result<bool, EvalError> {
                 leaf,
                 t,
                 rhs.as_ref(),
-                env.today,
+                env,
             ))
         }
         context => {
@@ -135,7 +260,10 @@ fn eval_leaf(leaf: &Leaf, env: &Env) -> Result<bool, EvalError> {
             let matched = set
                 .items
                 .iter()
-                .filter(|item| matches_one(item, None, None, leaf, t, rhs.as_ref(), env.today))
+                .filter(|item| {
+                    let rhs = rhs.as_ref();
+                    matches_one(item, None, None, leaf, t, rhs, env)
+                })
                 .count();
             let complete = set.hidden == 0 && !set.truncated;
             Ok(match leaf.quantifier {
@@ -175,7 +303,10 @@ fn list_of(v: &Value) -> Vec<Value> {
     }
 }
 
-fn parse_date(v: &Value) -> Option<NaiveDate> {
+fn parse_date(v: &Value, days: &Days) -> Option<NaiveDate> {
+    if let Some(day) = instant(v).and_then(|at| days.get(&at)) {
+        return Some(*day);
+    }
     let s = v.as_str()?;
     NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()
 }
@@ -196,15 +327,25 @@ fn matches_one(
     leaf: &Leaf,
     t: FieldType,
     rhs: Option<&Value>,
-    today: NaiveDate,
+    env: &Env,
 ) -> bool {
+    let (today, days) = (env.today, env.days);
     let value = get(view, &leaf.field);
     let operator = leaf.operator.as_str();
     // A field-to-field comparison reads the other field of the same ticket.
     let other;
     let rhs = match (&leaf.other_field, rhs) {
         (Some(f), _) => {
-            other = get(view, f).clone();
+            // The ticket's own other field may be one an event does not record: it is read from the ticket.
+            let from = match env.current {
+                Some(now)
+                    if leaf.context == Context::Current && !super::views::in_event_facts(f) =>
+                {
+                    now
+                }
+                _ => view,
+            };
+            other = get(from, f).clone();
             Some(&other)
         }
         (None, r) => r,
@@ -214,6 +355,10 @@ fn matches_one(
             let (Some(b), Some(a)) = (before, after) else {
                 return false;
             };
+            // What a side did not record is not known to have changed.
+            if !b.contains_key(&leaf.field) || !a.contains_key(&leaf.field) {
+                return false;
+            }
             let (bv, av) = (get(b, &leaf.field), get(a, &leaf.field));
             let differs = bv != av;
             match operator {
@@ -224,7 +369,7 @@ fn matches_one(
         }
         "isEmpty" => is_empty(value),
         "isNotEmpty" => !is_empty(value),
-        "overdue" => parse_date(value).is_some_and(|d| d < today),
+        "overdue" => parse_date(value, days).is_some_and(|d| d < today),
         _ => {
             let Some(rhs) = rhs else { return false };
             match (t, operator) {
@@ -255,14 +400,14 @@ fn matches_one(
                     let have = as_set(value);
                     !list_of(rhs).iter().any(|r| have.contains(&r))
                 }
-                (FieldType::Date, "before") => cmp_date(value, rhs, |a, b| a < b),
-                (FieldType::Date, "after") => cmp_date(value, rhs, |a, b| a > b),
-                (FieldType::Date, "on") => cmp_date(value, rhs, |a, b| a == b),
-                (FieldType::Date, "withinDays") => match (parse_date(value), rhs.as_u64()) {
+                (FieldType::Date, "before") => cmp_date(value, rhs, days, |a, b| a < b),
+                (FieldType::Date, "after") => cmp_date(value, rhs, days, |a, b| a > b),
+                (FieldType::Date, "on") => cmp_date(value, rhs, days, |a, b| a == b),
+                (FieldType::Date, "withinDays") => match (parse_date(value, days), rhs.as_u64()) {
                     (Some(d), Some(n)) => d >= today && d <= today + chrono::Days::new(n),
                     _ => false,
                 },
-                (FieldType::Date, "lastDays") => match (parse_date(value), rhs.as_u64()) {
+                (FieldType::Date, "lastDays") => match (parse_date(value, days), rhs.as_u64()) {
                     (Some(d), Some(n)) => d <= today && d >= today - chrono::Days::new(n),
                     _ => false,
                 },
@@ -294,8 +439,13 @@ fn text_has(value: &Value, rhs: &Value) -> bool {
     }
 }
 
-fn cmp_date(value: &Value, rhs: &Value, f: impl Fn(NaiveDate, NaiveDate) -> bool) -> bool {
-    matches!((parse_date(value), parse_date(rhs)), (Some(a), Some(b)) if f(a, b))
+fn cmp_date(
+    value: &Value,
+    rhs: &Value,
+    days: &Days,
+    f: impl Fn(NaiveDate, NaiveDate) -> bool,
+) -> bool {
+    matches!((parse_date(value, days), parse_date(rhs, days)), (Some(a), Some(b)) if f(a, b))
 }
 
 fn cmp_num(value: &Value, rhs: &Value, f: impl Fn(f64, f64) -> bool) -> bool {
@@ -331,6 +481,7 @@ mod tests {
             sets,
             variables: &vars,
             today: NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
+            days: &Days::new(),
         };
         evaluate(&cond(c), &env)
     }
@@ -541,6 +692,22 @@ mod tests {
             run(c, &t, None, None, &HashMap::new()),
             Err(EvalError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn only_a_date_operator_relative_to_today_reads_the_day() {
+        let reads = |c: Value| reads_today(&serde_json::from_value(c).unwrap());
+        for operator in ["overdue", "withinDays", "lastDays"] {
+            assert!(reads(
+                json!({"field": "dueOn", "operator": operator, "value": 3})
+            ));
+        }
+        assert!(reads(json!({"op": "any", "children": [
+            {"field": "priority", "operator": "is", "value": "HIGH"},
+            {"not": {"field": "dueOn", "operator": "overdue"}}]})));
+        assert!(!reads(json!({"op": "all", "children": [
+            {"field": "priority", "operator": "changedTo", "value": "HIGH"},
+            {"field": "dueOn", "operator": "before", "value": "2026-12-12"}]})));
     }
 
     #[test]

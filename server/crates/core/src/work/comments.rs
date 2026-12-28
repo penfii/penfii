@@ -18,7 +18,9 @@ pub async fn comments(
     actor_id: Uuid,
     ticket_id: Uuid,
 ) -> Result<Vec<TicketComment>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = read_access(&mut tx, actor_id, ticket_id).await?;
     let moderator =
         can_moderate_comments(&mut tx, &access.role, access.channel_id, actor_id).await?;
@@ -28,14 +30,22 @@ pub async fn comments(
         .map(|r| r.try_get("id"))
         .collect::<Result<_, sqlx::Error>>()?;
     let mut attachments =
-        crate::ticket_files::for_comments(&mut tx, ticket_id, &comment_ids).await?;
+        crate::work::ticket_files::for_comments(&mut tx, ticket_id, &comment_ids).await?;
     let mut values = Vec::with_capacity(rows.len());
     for row in rows {
         let attachments = attachments
             .remove(&row.try_get::<Uuid, _>("id")?)
             .unwrap_or_default();
         values.push(
-            comment_value(&mut tx, &row, attachments, actor_id, access.live, moderator).await?,
+            comment_value(
+                &mut tx,
+                &row,
+                attachments,
+                actor_id,
+                access.live && access.project_open,
+                moderator,
+            )
+            .await?,
         );
     }
     tx.commit().await?;
@@ -96,7 +106,7 @@ pub async fn create_comment(
     let mut tx = pool.begin().await?;
     crate::platform::step_gate(&mut tx).await?;
     crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
-    let ticket=sqlx::query("SELECT workspace_id,project_id,channel_id FROM penfii.tickets WHERE id=$1 AND archived_at IS NULL AND trashed_at IS NULL AND purged_at IS NULL").bind(ticket_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
+    let ticket=sqlx::query("SELECT t.workspace_id,t.project_id,t.channel_id,(p.archived_at IS NULL AND p.trashed_at IS NULL) AS project_open FROM penfii.tickets t JOIN penfii.projects p ON p.id=t.project_id WHERE t.id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL").bind(ticket_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
     let workspace: Uuid = ticket.try_get("workspace_id")?;
     let project: Uuid = ticket.try_get("project_id")?;
     let channel: Option<Uuid> = ticket.try_get("channel_id")?;
@@ -128,11 +138,13 @@ pub async fn create_comment(
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(CoreError::NotFound)?;
-        let mut comment = comment_value(&mut tx, &row, Vec::new(), actor_id, true, false).await?;
-        comment.attachments = crate::ticket_files::for_comments(&mut tx, ticket_id, &[made_id])
-            .await?
-            .remove(&made_id)
-            .unwrap_or_default();
+        let open = ticket.try_get("project_open")?;
+        let mut comment = comment_value(&mut tx, &row, Vec::new(), actor_id, open, false).await?;
+        comment.attachments =
+            crate::work::ticket_files::for_comments(&mut tx, ticket_id, &[made_id])
+                .await?
+                .remove(&made_id)
+                .unwrap_or_default();
         tx.commit().await?;
         return Ok((comment, None));
     }
@@ -147,10 +159,12 @@ pub async fn create_comment(
     let (_, author_id, _) = crate::origin::recorded_actor(actor_id);
     let value=sqlx::query("INSERT INTO penfii.ticket_comments(id,ticket_id,author_id,body_md) VALUES($1,$2,$3,$4) RETURNING id,ticket_id,author_id,(SELECT display_name FROM penfii.users WHERE id=$3) AS author_name,body_md,created_at,edited_at,version").bind(id).bind(ticket_id).bind(author_id).bind(body).fetch_one(&mut *tx).await?;
     crate::docs::backrefs::refresh_source(&mut tx, "TICKET", ticket_id).await?;
-    crate::ticket_files::attach_to_comment(&mut tx, actor_id, workspace, ticket_id, id, file_ids)
-        .await?;
+    crate::work::ticket_files::attach_to_comment(
+        &mut tx, actor_id, workspace, ticket_id, id, file_ids,
+    )
+    .await?;
     let mut comment = comment_value(&mut tx, &value, Vec::new(), actor_id, true, false).await?;
-    comment.attachments = crate::ticket_files::for_comments(&mut tx, ticket_id, &[id])
+    comment.attachments = crate::work::ticket_files::for_comments(&mut tx, ticket_id, &[id])
         .await?
         .remove(&id)
         .unwrap_or_default();
@@ -260,7 +274,7 @@ pub async fn edit_comment_versioned(
         .collect();
     crate::files::validate_markdown_uploads(&mut tx, actor_id, workspace, &new_links, &added)
         .await?;
-    crate::ticket_files::attach_to_comment(
+    crate::work::ticket_files::attach_to_comment(
         &mut tx, actor_id, workspace, ticket_id, comment_id, &added,
     )
     .await?;
@@ -287,7 +301,7 @@ pub async fn edit_comment_versioned(
         security_context: json!({"projectId": project.to_string(), "channelId": channel.map(|c| c.to_string())}),
     }).await?;
     let r=sqlx::query("SELECT c.id,c.ticket_id,c.author_id,u.display_name AS author_name,c.body_md,c.created_at,c.edited_at,c.version FROM penfii.ticket_comments c LEFT JOIN penfii.users u ON u.id=c.author_id WHERE c.id=$1").bind(comment_id).fetch_one(&mut *tx).await?;
-    let attachments = crate::ticket_files::for_comments(&mut tx, ticket_id, &[comment_id])
+    let attachments = crate::work::ticket_files::for_comments(&mut tx, ticket_id, &[comment_id])
         .await?
         .remove(&comment_id)
         .unwrap_or_default();
@@ -298,7 +312,7 @@ pub async fn edit_comment_versioned(
 }
 
 /// A comment row with the requester's rights. `live` is false while the Ticket is archived or
-/// trashed, which takes every write.
+/// trashed, or its Project is, which takes every write.
 async fn comment_value(
     conn: &mut PgConnection,
     r: &sqlx::postgres::PgRow,
@@ -363,11 +377,21 @@ async fn can_moderate_comments(
 /// remove anyone's. The attachments go with it.
 pub async fn delete_comment(
     pool: &PgPool,
-    store: Option<&crate::files::ObjectStore>,
     actor_id: Uuid,
     ticket_id: Uuid,
     comment_id: Uuid,
 ) -> Result<ChangeNotice, CoreError> {
+    let (notice, _) = delete_comment_reporting(pool, actor_id, ticket_id, comment_id).await?;
+    Ok(notice)
+}
+
+/// [`delete_comment`], also telling how many attachments went with the comment.
+pub async fn delete_comment_reporting(
+    pool: &PgPool,
+    actor_id: Uuid,
+    ticket_id: Uuid,
+    comment_id: Uuid,
+) -> Result<(ChangeNotice, usize), CoreError> {
     let mut tx = pool.begin().await?;
     let (workspace, project, author, channel, role) =
         writable_comment(&mut tx, actor_id, ticket_id, comment_id).await?;
@@ -381,18 +405,18 @@ pub async fn delete_comment(
         .execute(&mut *tx)
         .await?;
     crate::docs::backrefs::refresh_source(&mut tx, "TICKET", ticket_id).await?;
-    let keys =
-        crate::ticket_files::retire_comment(&mut tx, comment_id, workspace, actor_id).await?;
+    let files =
+        crate::work::ticket_files::retire_comment(&mut tx, comment_id, workspace, Some(actor_id))
+            .await?;
     crate::events::emit(&mut tx, crate::events::NewEvent {
         workspace_id: workspace, target_kind: "TICKET", target_id: ticket_id, target_version: None,
         kind: "ticket.comment_deleted", actor_user_id: Some(actor_id), command_id: Uuid::new_v4(),
         facts: json!({"commentId": comment_id, "projectId": project, "channelId": channel}),
         security_context: json!({"projectId": project.to_string(), "channelId": channel.map(|c| c.to_string())}),
     }).await?;
-    let _ = (store, keys);
     let notice = comment_change(&mut tx, project, ticket_id, "ticket.comment_deleted").await?;
     tx.commit().await?;
-    Ok(notice)
+    Ok((notice, files))
 }
 
 /// The comment a transition asked for, written in the transition's own transaction: the row, its

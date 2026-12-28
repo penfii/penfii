@@ -229,7 +229,7 @@ async fn a_slow_write_holds_no_connection_or_row_lock_and_delete_can_win(pool: P
         .expect("the file row is unlocked");
     tx.commit().await.unwrap();
 
-    files::delete_upload(&upload.pool, Some(&store), upload.owner, upload.file_id)
+    files::delete_upload(&upload.pool, upload.owner, upload.file_id)
         .await
         .unwrap();
     let attempts = attempts(&upload).await;
@@ -296,7 +296,7 @@ async fn a_store_that_refuses_the_write_leaves_the_upload_open_and_a_retry_finis
     store.fail_next_puts(1);
     let refused = finish(&upload, &store, PNG).await;
     assert!(
-        matches!(refused, Err(CoreError::Internal(_))),
+        matches!(refused, Err(CoreError::StorageUnavailable(_))),
         "{refused:?}"
     );
     assert_pending(&upload).await;
@@ -454,7 +454,7 @@ async fn a_legacy_file_keeps_its_key_for_download_and_retirement(pool: PgPool) {
         .unwrap();
     assert_eq!(source.storage_key, key);
     assert_eq!(store.get(&source.storage_key).await.unwrap(), PNG);
-    files::delete_upload(&upload.pool, Some(&store), upload.owner, upload.file_id)
+    files::delete_upload(&upload.pool, upload.owner, upload.file_id)
         .await
         .unwrap();
     events::run_until_idle(&upload.pool, &storage_registry(&store))

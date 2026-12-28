@@ -4,11 +4,11 @@ import type { DocNode } from '@penfii/contracts'
 import { api } from '../../api'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { forgetOwnMove, noteOwnMove } from './ownMoves'
 import { descendantIds } from './treeModel'
 import { useDocTreeCommands } from './useDocs'
-import { refreshOwn } from '../work/ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 
 export type MoveHow = { rescope?: boolean; announce?: boolean }
 
@@ -89,7 +89,7 @@ export function useMoveDoc(workspaceId: string) {
       notShared = await shareWith(id, pages, project, page?.projectId ?? null)
       await refreshOwn(queryClient, [queryKeys.all.docTree(workspaceId)])
     }
-    const message = notShared > 0 ? t('docs.move.doneNotShared', { count: String(notShared) }) : t('docs.move.done')
+    const message = notShared > 0 ? t('docs.move.doneNotShared', { count: notShared }) : t('docs.move.done')
     if (how.announce) {
       const target = project !== undefined ? project : (page?.projectId ?? null)
       const where = target ? `/w/${workspaceId}/projects/${target}/docs?doc=${id}` : `/w/${workspaceId}/docs?doc=${id}`

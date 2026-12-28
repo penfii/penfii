@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
 import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 
 const SHOWN = 8
 

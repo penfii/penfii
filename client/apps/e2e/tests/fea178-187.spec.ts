@@ -18,6 +18,13 @@ test.describe('FEA-180/181/182: signing in', () => {
     const remember = page.getByRole('checkbox', { name: 'Remember my ID' })
     await expect(keep).not.toBeChecked()
     await expect(remember).not.toBeChecked()
+    // Each box stands on the first line of its label (it took the height of a text field once and hung below).
+    for (const box of [remember, keep]) {
+      const own = (await box.boundingBox())!
+      const label = (await box.locator('xpath=..').boundingBox())!
+      expect(own.height).toBeLessThanOrEqual(20)
+      expect(own.y - label.y).toBeLessThan(6)
+    }
     await email.fill(accountA.email)
     await password.fill(passwordFor(accountA.email))
     await keep.check()

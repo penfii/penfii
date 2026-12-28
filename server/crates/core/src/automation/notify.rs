@@ -159,6 +159,7 @@ pub(crate) async fn notice(
     recipient: Uuid,
     text: &str,
     idem: &str,
+    sources: &[Uuid],
 ) -> Result<(), CoreError> {
     // PFI-119: the gate before the first permission read; the notice is written for the approver, who must still read the
     // Ticket it is about (the text was built from it at the start of the run).
@@ -178,6 +179,19 @@ pub(crate) async fn notice(
     .await?
     .ok_or(CoreError::NotFound)?;
     crate::platform::step_guard(&mut *conn).await?;
+    // Held until the notice is in: an erasure of one of the Tickets the text was built from waits and then removes it,
+    // and one that is already done leaves nothing to send.
+    let sources: std::collections::BTreeSet<Uuid> = sources.iter().copied().collect();
+    let sources: Vec<Uuid> = sources.into_iter().collect();
+    let held: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.tickets WHERE id = ANY($1) AND purged_at IS NULL ORDER BY id FOR SHARE",
+    )
+    .bind(&sources)
+    .fetch_all(&mut *conn)
+    .await?;
+    if held.len() != sources.len() {
+        return Err(CoreError::NotFound);
+    }
     emit(
         conn,
         NewEvent {
@@ -188,7 +202,8 @@ pub(crate) async fn notice(
             kind: NOTICE_KIND,
             actor_user_id: None,
             command_id: Uuid::new_v4(),
-            facts: json!({"recipientId": recipient, "projectId": project_id, "text": text, "key": idem}),
+            facts: json!({"recipientId": recipient, "projectId": project_id, "text": text, "key": idem,
+                "sources": sources}),
             security_context: json!({"projectId": project_id.to_string()}),
         },
     )

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import type { ShareScope } from './ShareScopePicker'
 import { projectLabel } from '../../format'
 
@@ -50,7 +50,7 @@ export function DocPlaceField({ state }: { state: DocPlaceState }) {
   const { t } = useI18n()
   const proposed = state.chooses && !state.chosen.byHand && state.chosen.projectId !== ''
   return (
-    <div className="field doc-place">
+    <div className="field doc-new-place">
       {state.chooses ? (
         <label className="field">
           <span>{t('docs.place.label')}</span>

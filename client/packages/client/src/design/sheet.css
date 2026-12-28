@@ -44,3 +44,12 @@ html.m-scroll-locked { overflow: hidden; }
 }
 
 .m-sheet-row:disabled { opacity: .55; cursor: default; }
+
+/* A window lower than the pinned title and buttons of a dialog (a 400 % zoom): they scroll with the text, so that the
+   text can be read before a button is pressed. */
+@media (max-height: 20rem) {
+  dialog.dialog:not(:has(.settings-modal, .palette))[open] { overflow: auto; }
+  dialog.dialog:not(:has(.settings-modal, .palette)) > .dialog-head { position: static; }
+  dialog.dialog:not(:has(.settings-modal, .palette)) > .dialog-body { flex: none; overflow: visible; }
+  dialog.dialog:not(:has(.settings-modal, .palette)) .dialog-actions { position: static; margin-bottom: 0; }
+}

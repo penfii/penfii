@@ -3,7 +3,7 @@ import { MutationCache, QueryClient, onlineManager, useMutation } from '@tanstac
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPenfiiClient, isApiError } from '@penfii/api-client'
 import { OfflineWrites } from './offlineWrites'
-import { queryClient } from './queryClient'
+import { queryClient } from '../data/queryClient'
 import { renderWithProviders } from '../test/renderWithProviders'
 
 function setOnline(value: boolean) {
@@ -21,7 +21,7 @@ describe('offline writes, on every shell', () => {
     const client = createPenfiiClient()
     renderWithProviders(<OfflineWrites />)
     setOnline(false)
-    const refused = await client.logout().catch((error: unknown) => error)
+    const refused = await client.unsubscribePush('s').catch((error: unknown) => error)
     expect(isApiError(refused) && refused.code === 'offline').toBe(true)
     expect(fetchMock).not.toHaveBeenCalled()
     expect((await screen.findByRole('status')).textContent).toMatch(/You are offline, so this change was not made/)
@@ -29,8 +29,22 @@ describe('offline writes, on every shell', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     setOnline(true)
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe(''))
-    await client.logout()
+    await client.unsubscribePush('s')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses the sign-out without a word: the app sends it again by itself (PFI-254)', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    localStorage.setItem('penfii.locale', 'en-US')
+    const client = createPenfiiClient()
+    renderWithProviders(<OfflineWrites />)
+    setOnline(false)
+    await expect(client.logout()).rejects.toMatchObject({ code: 'offline' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toBe('')
+    setOnline(true)
+    expect(screen.getByRole('status').textContent).toBe('')
   })
 
   it('never queues a mutation: it fails at once and is not sent on reconnect', async () => {
@@ -60,7 +74,7 @@ describe('back online (SI-11)', () => {
     setOnline(true)
     expect(screen.getByRole('status').textContent).toBe('')
     setOnline(false)
-    await client.logout().catch(() => undefined)
+    await client.unsubscribePush('s').catch(() => undefined)
     setOnline(true)
     expect((await screen.findByRole('status')).textContent).toMatch(/You are connected again/)
     setOnline(false)

@@ -4,9 +4,9 @@ import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 import { onlineManager, QueryObserver } from '@tanstack/react-query'
-import { createQueryClient } from '../../app/queryClient'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { createQueryClient } from '../../data/queryClient'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { useMentionSearch } from './useMentionSearch'
 
 const api = vi.hoisted(() => ({ getChannelMembers: vi.fn(), searchDirectory: vi.fn() }))

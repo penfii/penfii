@@ -1,22 +1,26 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '@penfii/contracts'
+import { ApiError } from '@penfii/api-client'
 import { I18nProvider } from '../../i18n/I18nProvider'
 import { LOCALE_STORAGE_KEY } from '../../i18n/messages'
-import { DESKTOP, setViewport } from '../../test/viewport'
+import { DESKTOP, PHONE, setViewport } from '../../test/viewport'
 
 const api = vi.hoisted(() => ({
   getConversation: vi.fn(), listThread: vi.fn(), getThreadRead: vi.fn(), getSpace: vi.fn(), locateMessage: vi.fn(), markThreadRead: vi.fn(),
-  getSubscription: vi.fn(), me: vi.fn(), serverInfo: vi.fn(),
+  getSubscription: vi.fn(), me: vi.fn(), serverInfo: vi.fn(), listPeople: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
 
 import { ConversationLiveProvider } from './live'
 import { ThreadPanel } from './ThreadPanel'
+import { FacesProvider } from '../people/faces'
 
 class QuietSocket {
+  static last: QuietSocket | null = null
+  constructor() { QuietSocket.last = this }
   onopen: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
   onclose: ((event: { code: number }) => void) | null = null
@@ -49,6 +53,7 @@ function mount(props: { readOnly?: boolean; originInView?: boolean; onShowOrigin
           <Where />
           <Routes>
             <Route path="/w/:workspaceId/c/:conversationId/t/:rootId" element={
+              <FacesProvider workspaceId="w1">
               <ConversationLiveProvider conversationId="c1">
                 <ThreadPanel
                   workspaceId="w1"
@@ -68,6 +73,7 @@ function mount(props: { readOnly?: boolean; originInView?: boolean; onShowOrigin
                   onShowOrigin={props.onShowOrigin}
                 />
               </ConversationLiveProvider>
+              </FacesProvider>
             } />
             <Route path="/w/:workspaceId/c/:conversationId" element={<p>conversation</p>} />
           </Routes>
@@ -78,6 +84,7 @@ function mount(props: { readOnly?: boolean; originInView?: boolean; onShowOrigin
 }
 
 beforeEach(() => {
+  api.listPeople.mockResolvedValue([])
   setViewport(DESKTOP)
   localStorage.clear()
   Element.prototype.scrollIntoView = vi.fn()
@@ -99,6 +106,12 @@ afterEach(() => {
 describe('a thread with no replies (PFI-160)', () => {
   beforeEach(() => api.listThread.mockResolvedValue({ generation: 1, messages: [message('r1', 5, 'Release checklist is shared')] }))
 
+  it('shows the photo of the first message\'s author', async () => {
+    api.listPeople.mockResolvedValue([{ userId: 'u2', displayName: 'Minkyu', state: 'ACTIVE', hasAvatar: true, avatarRevision: 3 }])
+    const view = mount()
+    await waitFor(() => expect(view.container.querySelector('.comment-origin-row img[src="/v1/users/u2/avatar?v=3"]')).not.toBeNull())
+  })
+
   it('shows the first message as a card, then an empty state that says what to do', async () => {
     mount()
     expect(await screen.findByText('No replies yet')).toBeTruthy()
@@ -113,6 +126,13 @@ describe('a thread with no replies (PFI-160)', () => {
     mount()
     await screen.findByText('No replies yet')
     expect(document.querySelector('.thread-place')?.textContent).toBe('#release')
+  })
+
+  it('leaves the title to the bar on a phone, and keeps the place', async () => {
+    setViewport(PHONE)
+    mount()
+    expect(await screen.findByText('#release')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Thread' })).toBeNull()
   })
 
   it('offers the way to the message in the conversation only when it is not on screen there', async () => {
@@ -209,5 +229,44 @@ describe('a thread of a read-only channel', () => {
     expect(document.querySelector('.comment-origin')).not.toBeNull()
     const row = document.querySelector('[data-message-id="a1"]') as HTMLElement
     expect(within(row).queryByRole('button', { name: 'Add reaction' })).toBeNull()
+  })
+})
+
+describe('a thread read that fails (PFI-267)', () => {
+  const down = () => new ApiError(502, 'bad_gateway', 'bad gateway')
+  const tick = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const settle = async () => { for (let i = 0; i < 5; i += 1) await tick(1) }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('offers a retry for the first read, and applies a reply that could not be read once reads answer', async () => {
+    const root = message('r1', 1, 'the root')
+    let replies = [message('m2', 2, 'first reply', { threadRootId: 'r1' })]
+    let failing = true
+    api.listThread.mockImplementation(async () => {
+      if (failing) throw down()
+      return { generation: 1, messages: [root, ...replies] }
+    })
+    mount()
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('Could not load the conversation.')
+    failing = false
+    act(() => { screen.getByRole('button', { name: 'Try again' }).click() })
+    await settle()
+    expect(screen.getByText('first reply')).toBeTruthy()
+
+    failing = true
+    replies = [...replies, message('m3', 3, 'second reply', { threadRootId: 'r1' })]
+    act(() => { QuietSocket.last?.onmessage?.({ data: JSON.stringify({ v: 1, type: 'conversation.change', conversationId: 'c1', changeSeq: 2, messageId: 'm3', messageVersion: 1, changeKind: 'created' }) }) })
+    await settle()
+    expect(screen.queryByText('second reply')).toBeNull()
+    failing = false
+    await tick(1_000)
+    await settle()
+    expect(screen.getByText('second reply')).toBeTruthy()
   })
 })

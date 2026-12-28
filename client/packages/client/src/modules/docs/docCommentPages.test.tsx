@@ -36,7 +36,7 @@ describe('a page with more comments than one answer holds', () => {
   it('brings a linked comment from a later page into view', async () => {
     const reveal = vi.fn()
     Element.prototype.scrollIntoView = reveal
-    renderWithProviders(<DocComments workspaceId="w" docId="d" userId="u1" canManage={false} refreshTick={0} targetCommentId="c115" />)
+    renderWithProviders(<DocComments workspaceId="w" docId="d" userId="u1" canManage={false} refreshTick={0} />, { route: '/w/w/docs?doc=d&comment=c115' })
     await waitFor(() => expect(reveal.mock.contexts.some((el) => (el as Element).getAttribute('data-comment-id') === 'c115')).toBe(true))
   })
 })

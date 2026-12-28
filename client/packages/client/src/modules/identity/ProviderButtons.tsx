@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { lastMethod, markProviderAttempt } from './loginMemory'
+import { finishPendingLogout, pendingLogout } from '../../data/pendingLogout'
 
 /** Provider sign-in buttons. The provider URL comes from the server; nothing is built here. */
 export function ProviderButtons({
@@ -33,6 +34,7 @@ export function ProviderButtons({
     setError(null)
     try {
       const wantsLong = intent === 'login' && keepSignedIn && options.data?.longSession.enabled === true
+      if (pendingLogout()) await finishPendingLogout()
       const url = await api.authStart(key, { intent, invitationToken, returnTo, ...(wantsLong ? { keepSignedIn: true } : {}) })
       // Pressing the button proves nothing: the method is recorded only when the session that comes back says it was this provider.
       if (intent === 'login') markProviderAttempt(key)
@@ -75,6 +77,7 @@ const AUTH_ERRORS = new Set([
 export function useAuthRedirectError(): string | null {
   const { t } = useI18n()
   const code = new URLSearchParams(window.location.search).get('auth_error')
-  if (!code) return null
+  // `reauth_stale` has its own notice over the page (`ReauthStale`), whichever page it is.
+  if (!code || code === 'reauth_stale') return null
   return AUTH_ERRORS.has(code) ? t(`auth.error.${code}` as 'auth.error.not_linked') : t('auth.error.provider_error')
 }

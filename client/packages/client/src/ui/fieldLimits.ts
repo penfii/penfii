@@ -1,6 +1,6 @@
 /**
  * The server's limits on the short text inputs (PFI-139), each as the server checks it: the text is trimmed, then every
- * Unicode scalar counts as one (`markdown-editor/shortCount.ts`). One place, so a limit is changed with the rule it follows.
+ * Unicode scalar counts as one (`shortCount.ts`). One place, so a limit is changed with the rule it follows.
  */
 /** A Ticket's title (`work/tickets.rs`). */
 export const TICKET_TITLE_MAX = 300

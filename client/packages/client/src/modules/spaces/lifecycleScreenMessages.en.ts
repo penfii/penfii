@@ -91,7 +91,7 @@ export const lifecycleScreenEn: Record<keyof typeof lifecycleScreenKo, string> =
   'life.trash.channelPublic': 'Workspace public channel',
   'life.trash.channelPrivate': 'Private channel',
   'life.trash.empty': 'The trash is empty.',
-  'life.trash.emptyBody': 'Projects, channels and Tickets you move to the trash are collected here.',
+  'life.trash.emptyBody': 'Projects, channels, Tickets and Docs you move to the trash are collected here.',
   'life.trash.noMatch': 'Nothing found.',
   'life.trash.clearFilters': 'Clear search and filters',
   'life.trash.loadError': 'Could not load the trash.',

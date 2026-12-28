@@ -3,9 +3,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import type { SpaceLifecycle, SpaceLifecycleCommand, SpaceLifecycleExpected } from '@penfii/contracts'
 import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { lifecycleFailure, type LifecycleFailure } from './lifecycle'
-import { runProjectRestore } from './projectRestore'
+import { runProjectRestore } from '../../data/projectRestore'
 
 export type SpaceKind = 'PROJECT' | 'CHANNEL'
 export type CommandResult = { ok: true; state: SpaceLifecycle } | { ok: false; failure: LifecycleFailure }

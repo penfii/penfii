@@ -1,3 +1,4 @@
+import { ConnectionPill } from '../ui/ConnectionPill'
 import { NavLink } from 'react-router'
 import { Avatar } from '../design/ui'
 import { IconSearch } from '../shell/icons'
@@ -17,11 +18,12 @@ export function RootBar({ workspaceId, area, title }: { workspaceId: string; are
     <header className="mobile-bar is-root">
       <h1>{title}</h1>
       <div className="mobile-bar-end">
+        <ConnectionPill />
         <NavLink to={`/w/${workspaceId}/search`} className="mobile-bar-button" aria-label={t('nav.search')} aria-current={area === 'search' ? 'page' : undefined}>
           <IconSearch />
         </NavLink>
         <NavLink to={`/w/${workspaceId}/settings`} className="mobile-bar-button" aria-label={t('account.title')} aria-current={area === 'settings' ? 'page' : undefined}>
-          <Avatar asIcon name={user?.displayName || t('account.title')} userId={user?.id} hasAvatar={user?.hasAvatar} />
+          <Avatar asIcon name={user?.displayName || t('account.title')} userId={user?.id} hasAvatar={user?.hasAvatar} revision={user?.avatarRevision} initial />
         </NavLink>
       </div>
     </header>

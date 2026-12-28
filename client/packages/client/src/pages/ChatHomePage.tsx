@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
 import { EmptyState } from '../design/ui'
-import { QueryError } from '../ui/QueryError'
+import { QueryError, lostRead } from '../ui/QueryError'
 import { useI18n } from '../i18n/I18nProvider'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { OpenCreate } from '../shell/WorkspaceShell'
 import { channelScopeLabel, visibilityLabel } from '../modules/spaces/visibilityLabel'
 import { canCreateChannel } from '../modules/spaces/capabilities'
@@ -31,7 +31,7 @@ export function ChatHomePage() {
         <p>{t('chat.landingBody')}</p>
       </header>
       {/* Until the Space has loaded the lists are unknown, not empty: no "nothing yet" invitation then. */}
-      {space.isError ? <QueryError query={space} /> : !space.data ? <p className="hint" role="status">{t('loading')}</p> : channels.length === 0 && projectChannels.length === 0 && dms.length === 0 ? (
+      {lostRead(space) ? <QueryError query={space} /> : !space.data ? <p className="hint" role="status">{t('loading')}</p> : channels.length === 0 && projectChannels.length === 0 && dms.length === 0 ? (
         <EmptyState title={t('chat.emptyTitle')} body={t('chat.emptyBody')}>
           {canCreateChannel(role) ? <OpenCreate kind="channel" label={t('chat.createChannel')} /> : null}
           <OpenCreate kind="dm" label={t('chat.startDm')} />

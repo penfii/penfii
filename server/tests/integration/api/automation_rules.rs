@@ -21,7 +21,12 @@ fn definition(project: Option<&str>) -> Value {
     })
 }
 
-async fn make_rule(world: &World, actor: Uuid, project: &str, name: &str) -> AutomationRuleDetail {
+pub(super) async fn make_rule(
+    world: &World,
+    actor: Uuid,
+    project: &str,
+    name: &str,
+) -> AutomationRuleDetail {
     rules::create_rule(
         &world.pool,
         actor,

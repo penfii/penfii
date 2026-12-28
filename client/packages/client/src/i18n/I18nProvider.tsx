@@ -8,16 +8,22 @@ import { RenderFailure } from '../ui/RenderBoundary'
 type I18nValue = {
   locale: Locale
   setLocale: (locale: Locale) => void
-  t: (key: MessageKey, vars?: Record<string, string>) => string
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string
+  /** A count printed on its own, written as `t` writes a number in a text (`1,500`). */
+  num: (value: number) => string
   /** Whether `key` is a text this build knows (an audit entry may carry an action from a newer server). */
   has: (key: string) => key is MessageKey
 }
 
 const I18nContext = createContext<I18nValue | null>(null)
 
-function format(template: string, vars: Record<string, string> | undefined): string {
+/** A number is a count and is written for the language; a year, an id or a version number is passed as a string. */
+function format(template: string, vars: Record<string, string | number> | undefined, num: (value: number) => string): string {
   if (!vars) return template
-  return template.replace(/\{(\w+)\}/g, (match, key: string) => vars[key] ?? match)
+  return template.replace(/\{(\w+)\}/g, (match, key: string) => {
+    const value = vars[key]
+    return typeof value === 'number' ? num(value) : value ?? match
+  })
 }
 
 /**
@@ -51,6 +57,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<I18nValue | null>(() => {
     if (!catalog) return null
+    const num = (value: number) => value.toLocaleString(locale)
     return {
       locale,
       // Only a choice made here is saved; the detected language is not.
@@ -64,7 +71,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         else void loadCatalog(next).then(apply, () => undefined)
       },
       // A key of a part that is not loaded yet shows as itself rather than breaking; a screen asks for its part first (`CatalogPart`).
-      t: (key, vars) => format(catalog[key] ?? key, vars),
+      // It is a mistake all the same, and says so: the end-to-end tests fail on a console error.
+      t: (key, vars) => {
+        const text = catalog[key]
+        if (text === undefined) console.error(`i18n: no text for "${key}" (is its catalog part loaded?)`)
+        return format(text ?? key, vars, num)
+      },
+      num,
       has: (key): key is MessageKey => key in catalog,
     }
   }, [catalog, locale])
@@ -92,7 +105,7 @@ export function useI18n(): I18nValue {
  * Loads the texts of a screen that is not the first screen (a catalog part) and says when they are in: the screen draws
  * nothing (or a wait) until then. The fetch starts at once, and again for the language chosen later.
  */
-function useCatalogPart(name: PartName): 'loading' | 'ready' | 'failed' {
+export function useCatalogPart(name: PartName): 'loading' | 'ready' | 'failed' {
   const { locale } = useI18n()
   const [, setTick] = useState(0)
   const [failed, setFailed] = useState<string | null>(null)

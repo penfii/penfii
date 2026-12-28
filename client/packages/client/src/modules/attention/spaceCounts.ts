@@ -1,9 +1,9 @@
 import { focusManager, onlineManager, type QueryClient } from '@tanstack/react-query'
 import type { ConversationCounts, Space } from '@penfii/contracts'
 import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
-import { currentFor, DEFAULT_STALE_MS } from '../../app/freshness'
-import { readAgain } from '../../app/readAgain'
+import { queryKeys } from '../../data/queryKeys'
+import { currentFor, DEFAULT_STALE_MS } from '../../data/freshness'
+import { readAgain } from '../../data/readAgain'
 
 /**
  * A new message, an edit or a read moves unread counts and DM previews, which are read for the conversations concerned

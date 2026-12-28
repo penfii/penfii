@@ -3,19 +3,10 @@ import { readFile } from 'node:fs/promises'
 import { request as newRequest, type APIRequestContext, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, logIn, signedInContext } from '../support/api'
+import { apiAs, logIn, signedInContext, call } from '../support/api'
 
 // The FEA-218 follow-ups in the real app: `@` Tickets and Docs, the Workflow entry points, a long title's save count, an old
 // message opened in place, search results in a new tab, the Board without descriptions, and the tablet layouts.
-
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 async function send(request: APIRequestContext, conversationId: string, bodyMd: string): Promise<{ id: string }> {
   return call(request, 'POST', `/v1/conversations/${conversationId}/messages`, { bodyMd, threadRootId: null, replyToId: null })

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 // PFI-118: length guidance of the short Markdown fields, automation examples in the screen's language and the Project's
 // context, and the overflow cue of code blocks.
@@ -39,13 +39,6 @@ function withoutWindowStart(rule: Record<string, unknown>): { rest: Record<strin
   expect(Number.isNaN(since), 'the window start is a time').toBe(false)
   delete holders[0].since
   return { rest: copy, since }
-}
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
 }
 
 test('a run writes what the examples show: ids for the status, the assignee and the actor, a path for the address', async ({ request }) => {
@@ -344,9 +337,9 @@ test('the channel create dialog counts its description as the server does and ne
   const pasted = exact('👍', 2001)
   await page.keyboard.insertText(pasted)
   await expect(box).toHaveValue(pasted)
-  await expect(countIn(dialog)).toHaveText('2001 of 2000 characters · 1 over the limit, so it cannot be saved. Shorten it by 1.')
+  await expect(countIn(dialog)).toHaveText('2,001 of 2,000 characters · 1 over the limit, so it cannot be saved. Shorten it by 1.')
   await box.press('Backspace')
-  await expect(countIn(dialog)).toHaveText('2000 of 2000 characters · 0 left')
+  await expect(countIn(dialog)).toHaveText('2,000 of 2,000 characters · 0 left')
 })
 
 // ---------------------------------------------------------------------------------------------------------------------

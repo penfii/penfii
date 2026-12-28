@@ -65,3 +65,13 @@ export function useAsideAsSheet(): boolean {
   }, [])
   return sheet
 }
+
+export type DocAsidePanel = ReturnType<typeof useDocAsidePanel>
+
+/** The info panel as one thing: folded or not as a column beside the text, or open or not as a sheet in a narrow window. */
+export function useDocAsidePanel(userId: string) {
+  const [collapsed, setCollapsed] = useAsideCollapsed(userId)
+  const asSheet = useAsideAsSheet()
+  const [sheetOpen, setSheetOpen] = useState(false)
+  return { collapsed, setCollapsed, asSheet, sheetOpen, setSheetOpen }
+}

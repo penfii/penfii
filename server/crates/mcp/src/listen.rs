@@ -464,12 +464,8 @@ pub(crate) async fn open(
     params: &serde_json::Map<String, Value>,
 ) -> crate::Reply {
     use crate::Reply;
-    if !ctx.within_rate_limit(principal.grant_id) {
-        return Reply::rpc_error(429, id, -32000, "Too many requests", None).at(
-            "policy",
-            None,
-            "rate_limited",
-        );
+    if let Err(wait) = ctx.within_rate_limit(principal.grant_id) {
+        return Reply::too_many(id, wait).at("policy", None, "rate_limited");
     }
     let invalid = |why: &str, code: &str| {
         Reply::rpc_error(200, id, -32602, why, None).at("input", None, code)
@@ -523,7 +519,7 @@ pub(crate) async fn open(
             id,
             -32000,
             "Too many open subscriptions",
-            Some(json!({"limit": ctx.listen.max_per_grant})),
+            Some(json!({"limit": ctx.listen.max_per_grant, "retryAfterSeconds": 60})),
         )
         .at("policy", None, "stream_limit");
     };

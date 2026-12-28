@@ -1,6 +1,7 @@
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { placeInView, showPlace } from './docPlace'
+import { DocPlaceField } from './DocPlaceField'
 import { MarkdownView } from '../../markdown'
 import { I18nProvider } from '../../i18n/I18nProvider'
 
@@ -93,5 +94,15 @@ describe('a place in a Doc', () => {
     expect(showPlace(body, text, text.indexOf('[r]') + 2, 0, scroller)).toBe(true)
     // The definition is drawn as nothing: the place is the start of the next block, "Two".
     expect(scroller.scrollTop).toBe(100)
+  })
+})
+
+describe('the place field of a new page (UI-1-R-1)', () => {
+  it('is not styled as a row of the Trash restore list', () => {
+    const state = { place: { projectId: null, underParent: false }, chooses: true, chosen: { projectId: '', byHand: false }, projects: [], projectId: null, name: () => '', choose: () => {}, reset: () => {}, propose: () => {} }
+    const { container } = render(<I18nProvider><DocPlaceField state={state} /></I18nProvider>)
+    // .doc-place is a clickable flex row (knowledge.css): on the field it squeezed the select to a few characters.
+    expect(container.querySelector('select')).not.toBeNull()
+    expect(container.querySelector('.doc-place')).toBeNull()
   })
 })

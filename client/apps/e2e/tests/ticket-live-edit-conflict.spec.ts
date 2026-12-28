@@ -1,19 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { request as newRequest, type APIRequestContext } from '@playwright/test'
+import { request as newRequest } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, signedInContext } from '../support/api'
+import { apiAs, signedInContext, call } from '../support/api'
 
 // Step 21 (F2 of the MU-1 cross-check): a field the person is typing into saves against what they saw when they began. When
 // someone else changes the same field meanwhile, the save gives the conflict view (their value and mine), never a silent
 // replacement. Two people, the order controlled: B types, A saves, B commits.
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() }, data })
-  expect(response.status(), `${method} ${path}: ${await response.text()}`).toBeLessThan(300)
-  const text = await response.text()
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 async function idOf(email: string): Promise<string> {
   const context = await newRequest.newContext({ baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080' })
@@ -41,6 +34,11 @@ test('a title or an estimate typed over the same field changed elsewhere gives t
 
   const { page } = await signedInContext(browser, writer.email, watchPage)
   await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
+  // Every save this person's screen sends: one Enter is one save, also when the refusal's banner takes the focus after it.
+  const saves: string[] = []
+  page.on('request', (sent) => {
+    if (sent.method() === 'PATCH' && sent.url().endsWith(`/v1/tickets/${ticket.id}`)) saves.push(sent.postData() ?? '')
+  })
   const title = page.getByRole('textbox', { name: 'Title' })
   const estimate = page.getByRole('textbox', { name: 'Estimate' })
   await expect(title).toHaveValue('Title two')
@@ -80,4 +78,9 @@ test('a title or an estimate typed over the same field changed elsewhere gives t
   expect((await current()).estimate?.value, 'the estimate set meanwhile is not replaced').toBe('5')
   await expect(conflict).toContainText('5')
   await expect(conflict).toContainText('8')
+  // The field was disabled while the save was on its way, and so lost the focus: what that sends has been sent by now.
+  await expect(estimate).toBeEnabled()
+  await page.waitForLoadState('networkidle')
+  // The title refused, the title applied again, and the estimate refused.
+  expect(saves, saves.join('\n')).toHaveLength(3)
 })

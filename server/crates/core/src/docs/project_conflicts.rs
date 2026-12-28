@@ -46,7 +46,8 @@ pub async fn list(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<ProjectConflict>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     let rows = sqlx::query(
         "SELECT c.id, c.title, c.project_id, c.parent_id, q.title AS parent_title, q.project_id AS parent_project_id,
@@ -233,7 +234,7 @@ pub async fn repair(
         )
         .await?;
     }
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor),

@@ -39,7 +39,6 @@ pub use views::{
 };
 
 use penfii_contracts::{PlanningDeletePreview, ProjectPlanning};
-use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -108,10 +107,11 @@ fn is_unique(error: &sqlx::Error) -> bool {
 }
 
 fn version_conflict(current: i64) -> CoreError {
-    CoreError::conflict_extra(
+    CoreError::stale(
         "version_conflict",
         "version conflict",
-        serde_json::from_value(json!({"currentVersion":current})).unwrap_or_default(),
+        "currentVersion",
+        current,
     )
 }
 
@@ -141,7 +141,9 @@ pub async fn project_planning(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<ProjectPlanning, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let sprints = sqlx::query(&format!(
         "SELECT {SPRINT_COLUMNS} FROM penfii.sprints WHERE project_id=$1 AND deleted_at IS NULL ORDER BY starts_on, created_at, id"

@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
-import { onlineManager, QueryClient, QueryObserver } from '@tanstack/react-query'
+import { onlineManager, type QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConversationCounts, Space } from '@penfii/contracts'
 
 const api = vi.hoisted(() => ({ getConversationCounts: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
 
-import { DEFAULT_STALE_MS, setNoticesUp } from '../../app/freshness'
-import { queryKeys } from '../../queryKeys'
-import { ofLostProject } from './accessCatchUp'
+import { DEFAULT_STALE_MS, setNoticesUp } from '../../data/freshness'
+import { queryKeys } from '../../data/queryKeys'
+import { ofLostProject } from '../../data/accessCatchUp'
 import { applyCounts, countOnReturn, unreadChanged } from './spaceCounts'
+import { createQueryClient } from '../../data/queryClient'
 
 // PFI-222: unread counts and DM previews go into the Space without reading it, and end as a read of it would.
 
@@ -47,7 +48,7 @@ async function onScreen(space = seeded(), staleTime = Infinity): Promise<void> {
 const held = () => client.getQueryData<Space>(KEY) as Space
 
 beforeEach(() => {
-  client = new QueryClient()
+  client = createQueryClient()
   asked = []
   spaceReads = []
   api.getConversationCounts.mockReset().mockImplementation((_workspaceId: string, ids: string[]) => new Promise<ConversationCounts>((resolve, reject) => {

@@ -75,7 +75,11 @@ test('a chip in a channel: Ticket, edit, Esc, Close and Back keep the conversati
 
   // Reading -> editing: Save and Cancel are reachable, Cancel leaves the Ticket open and unchanged.
   await panel(page).getByRole('button', { name: 'Edit description', exact: true }).click()
-  await expectReachableByScrolling(panel(page).getByRole('button', { name: 'Save', exact: true }))
+  // The editor takes the focus, and WebKit scrolls to its caret a frame later: a scroll of the test's made before that is undone.
+  await expect(panel(page).locator('textarea:focus')).toHaveCount(1)
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+  // The editor's Save, which shows the word: the panel's bar has an icon button of the same name (keep for later).
+  await expectReachableByScrolling(panel(page).getByRole('button', { name: 'Save', exact: true }).filter({ hasText: 'Save' }))
   await expectReachableByScrolling(panel(page).getByRole('button', { name: 'Cancel edit', exact: true }))
   await page.screenshot({ path: info.outputPath(`pfi115-107-edit-${info.project.name}.png`) })
   await panel(page).getByRole('button', { name: 'Cancel edit', exact: true }).click()

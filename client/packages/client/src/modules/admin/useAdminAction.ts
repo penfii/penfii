@@ -25,6 +25,8 @@ export function useAdminAction() {
       await after?.()
       return true
     } catch (caught) {
+      // Somebody else changed it first: read it again, so that what is tried next starts from the latest.
+      if (isApiError(caught) && caught.code === 'version_conflict') await after?.()
       setError(failureText(caught, t))
       return false
     } finally {
@@ -37,6 +39,7 @@ export function useAdminAction() {
 
 function failureText(caught: unknown, t: ReturnType<typeof useI18n>['t']): string {
   if (isApiError(caught)) {
+    if (caught.code === 'version_conflict') return t('conflict.reloaded')
     if (caught.code === 'last_owner') return t('admin.lastOwner')
     if (caught.code === 'team_archived') return t('teams.error.archived')
     if (caught.code === 'last_team_manager') return t('admin.teams.lastManager')

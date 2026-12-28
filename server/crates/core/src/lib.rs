@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod collation;
+pub mod erasure;
 mod error;
 pub mod invite_link;
 pub mod legacy_markdown;
@@ -21,21 +23,28 @@ pub mod provision;
 pub mod restricted;
 pub mod short_text_migration;
 
+pub mod doctor;
+
 pub mod access;
+pub mod accounts;
 pub mod admin;
+pub mod audit;
 pub mod automation;
 pub mod calendar;
 pub mod config;
 pub mod consumers;
 pub mod conversation;
+mod db;
 pub mod directory;
 pub mod docs;
 pub mod drafts;
 pub mod events;
+pub mod fairness;
 pub mod files;
 pub mod health;
 pub mod identity;
 pub mod inbox;
+pub mod invitations;
 pub mod knowledge;
 pub mod membership;
 mod message_view;
@@ -46,7 +55,6 @@ pub mod organization;
 pub mod origin;
 mod paging;
 pub mod personal;
-pub mod plan_fields;
 pub mod planning;
 pub mod platform;
 pub mod preferences;
@@ -65,25 +73,20 @@ pub mod search;
 pub mod space_lifecycle;
 pub mod space_purge;
 pub mod team_live;
+pub mod teams;
 pub mod text_edit;
-pub mod ticket_fields;
-pub mod ticket_files;
-pub mod ticket_key;
-pub mod ticket_lifecycle;
-pub mod ticket_watchers;
 pub mod transfers;
 pub mod visibility;
 pub mod watch;
 pub mod webhook_text;
 pub mod webhooks;
 pub mod work;
-pub mod work_history;
 
 pub use error::CoreError;
 pub use limits::{Bucket, Limits, LongSession, MCP_SMALL_FILE_DEFAULT_BYTES, ThrottleLimits};
 pub use migrate::{
-    MigrationRun, apply_migrations, apply_migrations_through, connect, migration_url_from_env,
-    pool_options, protect_history, require_current_schema, run_migrator,
+    MigrationRun, apply_migrations, apply_migrations_through, connect, latest_migration,
+    migration_url_from_env, pool_options, protect_history, require_current_schema, run_migrator,
 };
 pub use platform::ChangeNotice;
 
@@ -93,3 +96,6 @@ pub struct Outcome<T> {
     pub value: T,
     pub changes: Vec<ChangeNotice>,
 }
+
+#[cfg(test)]
+mod test_tls;

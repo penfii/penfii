@@ -4,7 +4,7 @@ import { useQueries, useQuery, useQueryClient, type UseQueryOptions } from '@tan
 import { Dialog } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { resultHref } from '../search/resultHref'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { isImeKey } from '../../ui/ime'
 import { useShortcutHelp } from '../help/ShortcutHelp'
 import { visitHref } from '../recent/recentModel'

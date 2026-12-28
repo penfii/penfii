@@ -45,7 +45,8 @@ pub async fn list_departments(
     actor_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<Department>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor_id).await?;
     let rows = sqlx::query_as::<_, DepartmentRow>(
         "SELECT id, workspace_id, parent_id, name, position
@@ -130,7 +131,7 @@ pub async fn create_department_keyed(
         serde_json::json!({ "departmentId": id }),
     )
     .await?;
-    admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace_id,
         Some(actor_id),
@@ -169,6 +170,7 @@ pub async fn update_department(
     department_id: Uuid,
     name: &str,
     parent_id: Option<Uuid>,
+    expected: Option<&penfii_contracts::ExpectedDepartment>,
 ) -> Result<Department, CoreError> {
     update_department_with(
         pool,
@@ -177,6 +179,7 @@ pub async fn update_department(
         department_id,
         name,
         ParentChange::Set(parent_id),
+        expected,
     )
     .await
 }
@@ -190,6 +193,7 @@ pub async fn update_department_with(
     department_id: Uuid,
     name: &str,
     parent: ParentChange,
+    expected: Option<&penfii_contracts::ExpectedDepartment>,
 ) -> Result<Department, CoreError> {
     let name = department_name(name)?;
     let mut tx = pool.begin().await?;
@@ -204,6 +208,14 @@ pub async fn update_department_with(
         ParentChange::Keep => current.parent_id,
         ParentChange::Set(parent_id) => parent_id,
     };
+    if let Some(expected) = expected {
+        CoreError::unless_read(
+            expected.name.as_deref().map(|read| read.trim().to_string()),
+            &current.name,
+            &name,
+        )?;
+        CoreError::unless_read(expected.parent_id, &current.parent_id, &parent_id)?;
+    }
     if parent_id != current.parent_id
         && let Some(parent) = parent_id
     {
@@ -244,7 +256,7 @@ pub async fn update_department_with(
     )
     .await?;
     if name != current.name || parent_id != current.parent_id {
-        admin::audit(
+        crate::audit::audit(
             &mut tx,
             workspace_id,
             Some(actor_id),
@@ -317,7 +329,7 @@ pub async fn delete_department(
         }),
     )
     .await?;
-    admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace_id,
         Some(actor_id),
@@ -350,7 +362,7 @@ pub async fn place_team(
         let _ = load(&mut tx, workspace_id, department).await?;
     }
     // An archived Team keeps its department; placement is not changed while it is archived.
-    crate::admin::team_open_for_writes(&mut tx, workspace_id, team_id).await?;
+    crate::teams::team_open_for_writes(&mut tx, workspace_id, team_id).await?;
     let before: Option<Uuid> = sqlx::query_scalar(
         "SELECT department_id FROM penfii.teams WHERE id = $1 AND workspace_id = $2",
     )
@@ -371,7 +383,7 @@ pub async fn place_team(
     .fetch_one(&mut *tx)
     .await?;
     if before != department_id {
-        admin::audit(
+        crate::audit::audit(
             &mut tx,
             workspace_id,
             Some(actor_id),

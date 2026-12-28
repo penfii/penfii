@@ -244,14 +244,16 @@ pub async fn list(
     let limit = paging::require_limit(limit, 30, 100, "limit is 1 to 100")?;
     let kinds = kinds_for_filter(options.filter)?;
     let mut conn = pool.acquire().await?;
-    access::require_member(&mut conn, workspace_id, actor).await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    access::require_member(&mut tx, workspace_id, actor).await?;
     let mut after = cursor.map(paging::decode_cursor_hex).transpose()?;
     let mut collected: Vec<Row_> = Vec::new();
     let mut next_cursor = None;
     let mut exhausted = false;
     for _ in 0..4 {
         let rows = load_rows(
-            &mut conn,
+            &mut tx,
             actor,
             workspace_id,
             &RowQuery {
@@ -269,7 +271,7 @@ pub async fn list(
             break;
         }
         let full = rows.len() as i64 >= limit * 2;
-        let visible = visible_subjects(&mut conn, actor, &rows).await?;
+        let visible = visible_subjects(&mut tx, actor, &rows).await?;
         let last = rows.last().map(|r| (r.sort_at, r.id));
         let mut stopped = false;
         for row in rows {
@@ -300,8 +302,8 @@ pub async fn list(
     {
         next_cursor = Some(paging::encode_cursor_hex(at, id));
     }
-    let items = decorate(&mut conn, actor, workspace_id, collected).await?;
-    let (unread_count, unread_capped) = unread(&mut conn, actor, workspace_id).await?;
+    let items = decorate(&mut tx, actor, workspace_id, collected).await?;
+    let (unread_count, unread_capped) = unread(&mut tx, actor, workspace_id).await?;
     Ok(InboxPage {
         items,
         next_cursor,
@@ -345,7 +347,8 @@ pub async fn unread_count(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<(i64, bool), CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     unread(&mut conn, actor, workspace_id).await
 }

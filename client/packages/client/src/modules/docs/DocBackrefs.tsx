@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
 import { referencePath } from '../../markdown/referenceTarget'
+import { lostRead } from '../../ui/QueryError'
+import { docQueries } from './queries'
 
 const SHOWN = 3
 
@@ -32,12 +32,7 @@ export function DocBackrefs({ docId, workspaceId }: { docId: string; workspaceId
 }
 
 function useGroup(docId: string, kind: Kind) {
-  return useInfiniteQuery({
-    queryKey: queryKeys.docBackrefs(docId, kind),
-    queryFn: ({ pageParam }) => api.getDocReferences(docId, kind, pageParam),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
-  })
+  return useInfiniteQuery(docQueries.backrefs(docId, kind))
 }
 
 function Group({ kind, query, workspaceId, open = false }: { kind: Kind; query: ReturnType<typeof useGroup>; workspaceId: string; open?: boolean }) {
@@ -46,7 +41,7 @@ function Group({ kind, query, workspaceId, open = false }: { kind: Kind; query: 
   const [all, setAll] = useState(false)
   const label = t(kind === 'DOC' ? 'docs.backrefs.docs' : 'docs.backrefs.tickets')
   if (query.isPending) return <p className="hint" role="status" data-group={kind}>{label} · {t('loading')}</p>
-  if (query.isError) {
+  if (lostRead(query) || !query.data) {
     return (
       <p className="board-error" role="alert" data-group={kind}>
         {label} · {t('docs.refs.error')} <Button variant="ghost" onClick={() => void query.refetch()}>{t('docs.refs.retry')}</Button>

@@ -42,6 +42,10 @@ test('PFI-143: the Doc\'s save status is on a line of its own, whole, and the bu
   const bar = page.locator('.doc-topbar')
   const above = [bar.locator('.doc-crumb'), bar.locator('.doc-actions')]
   const time = status.locator('.doc-status-time')
+  // Edit puts the caret in the text, and on a very short window the page scrolls there once (the bars scroll with it,
+  // UI-1-R-6): only then does a scroll back to the bar stay, and only there is what follows measured.
+  await expect(page.locator('[data-doc-editor] textarea.md-textarea')).toBeFocused()
+  await expect.poll(() => bar.evaluate((element) => { element.scrollIntoView({ block: 'start' }); return element.getBoundingClientRect().top >= 0 })).toBe(true)
 
   // On its own line: under the path, as wide as the bar, nothing beside it; the sentence is not cut and the time is in one piece.
   const [barBox, statusBox, timeBox] = await Promise.all([bar.boundingBox(), status.boundingBox(), time.boundingBox()])
@@ -64,8 +68,13 @@ test('PFI-143: the Doc\'s save status is on a line of its own, whole, and the bu
   const editor = page.locator('[data-doc-editor] textarea.md-textarea')
   await editor.fill('A change')
   await expect(status).toContainText('Unsaved')
-  const changed = (await status.boundingBox())!
-  expect(changed.y).toBeGreaterThanOrEqual(aboveBottom - 1)
+  // Typing keeps the caret in view, so the page may have scrolled: status and bar are read at one and the same place.
+  const below = await status.evaluate((node) => {
+    node.closest('.doc-topbar')!.scrollIntoView({ block: 'start' })
+    const parts = [...node.closest('.doc-topbar')!.querySelectorAll('.doc-crumb, .doc-actions')].map((part) => part.getBoundingClientRect()).filter((box) => box.height > 0)
+    return node.getBoundingClientRect().top - Math.max(...parts.map((box) => box.bottom))
+  })
+  expect(below, 'still below the path and the buttons').toBeGreaterThanOrEqual(-1)
   await noSideways(page)
 })
 

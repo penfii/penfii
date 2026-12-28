@@ -1,19 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { request as newRequest, type APIRequestContext } from '@playwright/test'
+import { request as newRequest } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, signedInContext } from '../support/api'
+import { apiAs, signedInContext, call } from '../support/api'
 
 // Step 16: archiving a Team turns its channels read-only, and restoring it makes them writable again, on the channel pages that
 // are already open: the composer becomes the read-only notice at once, the text typed in it is kept, and a restore brings the
 // composer back with that text. No reload on the reader's side.
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() }, data })
-  expect(response.status(), `${method} ${path}: ${await response.text()}`).toBeLessThan(300)
-  const text = await response.text()
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 async function idOf(email: string): Promise<string> {
   const context = await newRequest.newContext({ baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080' })

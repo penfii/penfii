@@ -3,14 +3,15 @@ import { Link } from 'react-router'
 import type { TeamProject } from '@penfii/contracts'
 import { Badge } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 /** The Projects a Team is linked to: the Team's role, and only the viewer's own access. Roles are changed in the Project. */
 export function TeamProjectsTab({ workspaceId, teamId }: { workspaceId: string; teamId: string }) {
   const { t } = useI18n()
   const projects = useQuery(queries.teamProjects(workspaceId, teamId))
   if (projects.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (projects.isError) return <p className="form-error" role="alert">{t('error.generic')}</p>
+  if (lostRead(projects) || !projects.data) return <QueryError query={projects} message={t('error.generic')} compact />
   return (
     <section className="team-projects" aria-label={t('teams.tab.projects')}>
       <p className="hint">{t('teams.projects.whyReadOnly')}</p>

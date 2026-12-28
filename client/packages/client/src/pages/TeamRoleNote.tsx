@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 
 const PUT_AWAY = 'penfii.teamRoleNote.'
 
@@ -28,7 +28,7 @@ export function TeamRoleNote({ workspaceId, projectId }: { workspaceId: string; 
   const permissions = useQuery({ ...queries.projectPermissions(projectId), enabled: admin && !hidden })
   const silent = (permissions.data?.teams ?? []).filter((team) => team.role === null && !team.archivedAt)
   if (!admin || hidden || silent.length === 0) return null
-  const teams = silent.map((team) => t('projects.teamRoleNote.team', { name: team.name, count: String(team.memberCount) })).join(', ')
+  const teams = silent.map((team) => t('projects.teamRoleNote.team', { name: team.name, count: team.memberCount })).join(', ')
   return (
     <p className="board-note team-role-note" role="note">
       <span>{t('projects.teamRoleNote.body', { teams })}</span>{' '}

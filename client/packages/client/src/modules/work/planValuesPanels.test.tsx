@@ -17,7 +17,7 @@ import { ProjectSettings } from '../attention/ProjectSettings'
 import { Work } from './Work'
 import { DetailPanelHost } from './testHost'
 import { renderWithProviders } from '../../test/renderWithProviders'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 
 const BOARD_PATH = '/w/w/projects/p/work'
 

@@ -254,7 +254,7 @@ pub async fn delete_sprint(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         row.try_get("workspace_id")?,
         Some(actor),
@@ -852,7 +852,9 @@ pub async fn sprint_results(
     actor_id: Uuid,
     sprint_id: Uuid,
 ) -> Result<SprintResults, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let row = sqlx::query(&format!(
         "SELECT {SPRINT_COLUMNS} FROM penfii.sprints WHERE id=$1 AND deleted_at IS NULL"
     ))

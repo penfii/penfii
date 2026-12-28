@@ -18,7 +18,7 @@ use sqlx::PgPool;
 
 use crate::error::CoreError;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
     pub read_log_days: i64,
     pub change_log_days: i64,
@@ -140,13 +140,8 @@ pub async fn purge(pool: &PgPool, retention: Retention) -> Result<PurgeReport, C
 }
 
 /// Hourly background pass. A failure is logged and retried on the next tick.
-pub fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {
+pub fn spawn(pool: PgPool, retention: Retention) -> tokio::task::JoinHandle<()> {
     crate::lifecycle::spawn_worker("mcp retention", async move {
-        // Checked when the process started (`config::startup_checks`), so this reads what was accepted there.
-        let retention = Retention::from_env().unwrap_or_else(|error| {
-            tracing::error!(%error, "mcp retention settings: using the defaults");
-            Retention::defaults()
-        });
         while !crate::lifecycle::stopping() {
             match crate::lifecycle::guarded("mcp retention", purge(&pool, retention)).await {
                 Ok(report) if report.total() > 0 => {

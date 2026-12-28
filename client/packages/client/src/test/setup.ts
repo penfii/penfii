@@ -11,10 +11,13 @@ await Promise.all([loadCatalog('ko-KR'), loadCatalog('en-US')])
 // shows its error state and the test can still pass. TanStack reports it with console.error; that now fails the test.
 // `console.error` and `console.warn` are otherwise left alone (a test that expects one spies on it).
 const unanswered: string[] = []
+// So does markup a browser would rearrange (a block inside a paragraph, say), which React reports the same way.
+const misnested: string[] = []
 const report = console.error.bind(console)
 console.error = (...args: unknown[]) => {
   const text = args.map((arg) => (typeof arg === 'string' ? arg : arg instanceof Error ? arg.message : '')).join(' ')
   if (/Query data cannot be undefined/.test(text)) unanswered.push(text.replace(/\s+/g, ' ').slice(0, 300))
+  if (/cannot be a (child|descendant) of|cannot contain a nested/.test(text)) misnested.push(text.replace(/\s+/g, ' ').slice(0, 300))
   report(...args)
 }
 // The app claims the tab's draft id before its first render; a test that sets that id itself claims again.
@@ -23,6 +26,11 @@ beforeEach(() => claimTab())
 // A browser tab's session (the Work place of a Project, a draft) belongs to one test: the next one opens a new tab.
 afterEach(() => {
   if (typeof sessionStorage !== 'undefined') sessionStorage.clear()
+})
+
+afterEach(() => {
+  const found = misnested.splice(0)
+  if (found.length > 0) throw new Error(`Elements are nested as HTML does not allow:\n${found.join('\n')}`)
 })
 
 afterEach(() => {

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
 import type { TrashSettings } from '@penfii/contracts'
@@ -98,7 +98,7 @@ export function TrashCleanupSettings({ workspaceId }: { workspaceId: string }) {
   if (!data || !form.value) return null
   const ticketLine = data.ticketRetentionDays > 0 ? t('life.cleanup.tickets', { days: String(data.ticketRetentionDays) }) : t('life.cleanup.ticketsOff')
   const lastRun = data.lastRunAt
-    ? t('life.cleanup.lastRun', { date: formatStamp(data.lastRunAt, locale), purged: String(data.lastRunPurged ?? 0), held: String(data.lastRunHeld ?? 0), failed: String(data.lastRunFailed ?? 0) })
+    ? t('life.cleanup.lastRun', { date: formatStamp(data.lastRunAt, locale), purged: data.lastRunPurged ?? 0, held: data.lastRunHeld ?? 0, failed: data.lastRunFailed ?? 0 })
     : null
 
   return (
@@ -141,7 +141,7 @@ export function TrashCleanupSettings({ workspaceId }: { workspaceId: string }) {
       {(data.lastRunFailed ?? 0) > 0 ? <p className="board-error" role="status">{t('life.cleanup.failedNotice')}</p> : null}
       <Dialog open={ask !== null} title={t('life.cleanup.confirmTitle')} onClose={() => { if (!busy) setAsk(null) }} size="sm">
         <div className="life-confirm">
-          <p className="confirm-body">{t('life.cleanup.confirmBody', { projects: String(ask?.projects ?? 0), channels: String(ask?.channels ?? 0) })}</p>
+          <p className="confirm-body">{t('life.cleanup.confirmBody', { projects: ask?.projects ?? 0, channels: ask?.channels ?? 0 })}</p>
           <div className="dialog-actions life-confirm-actions">
             <Button type="button" variant="secondary" data-autofocus disabled={busy} onClick={() => setAsk(null)}>{t('life.cancel')}</Button>
             <Button type="button" variant="danger" disabled={busy} aria-busy={busy || undefined} onClick={() => void save(true)}>{busy ? t('life.cleanup.saving') : t('life.cleanup.confirmGo')}</Button>

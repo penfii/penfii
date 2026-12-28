@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { Team } from '@penfii/contracts'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 
 /** A Team is archived while `archivedAt` is set. Archived Teams are readable but hidden from default lists and pickers. */
 export function isArchivedTeam(team: Pick<Team, 'archivedAt'> | undefined | null): boolean {

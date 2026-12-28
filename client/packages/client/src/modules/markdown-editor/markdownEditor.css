@@ -14,7 +14,7 @@
 .md-tabs button[aria-selected='true'] { background: var(--bg); border-color: var(--border-strong); font-weight: 600; }
 .md-toolbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; position: relative; }
 .md-toolbar[hidden] { display: none; }
-.md-toolbar button { min-width: 32px; padding: 4px 6px; }
+.md-toolbar button { min-width: 32px; padding: 4px 6px; white-space: nowrap; }
 .md-toolbar button[aria-pressed='true'] { background: var(--bg); border-color: var(--border-strong); }
 .md-toolbar button:disabled, .md-toolbar button[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 .md-glyph-bold { font-weight: 800; } .md-glyph-italic { font-style: italic; } .md-glyph-strike { text-decoration: line-through; }
@@ -60,6 +60,8 @@
 .md-editor[data-compact] .md-textarea:focus { outline: none; }
 .md-editor[data-compact] .md-preview { min-height: 0; padding: 7px 4px; max-height: 40dvh; overflow-y: auto; }
 .md-row-tools { display: flex; align-items: center; gap: 2px; flex: none; padding-bottom: 1px; }
+/* A box narrower than its buttons (an edit on a narrow phone, with Cancel and Save) takes them on two lines (UI-3 H-3). */
+.md-editor[data-compact] .md-row-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .md-attach-slot { display: contents; }
 .md-row-tools > button, .md-row-tools .md-row-button, .md-row-tools .icon-button { min-width: 36px; min-height: 36px; }
 .md-row-button { font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 0 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
@@ -80,6 +82,10 @@
 
 .kept-edit { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; border: 1px solid var(--border-strong); border-radius: 8px; padding: var(--space-2) var(--space-3); margin-block: var(--space-2); }
 .kept-edit p { margin: 0; }
+.kept-edit-readonly { flex-direction: column; align-items: stretch; }
+.kept-edit-readonly label { display: grid; gap: var(--space-1); }
+/* The whole of what was written, not a two-line window on it; rows stand in where field-sizing is unknown. */
+.kept-edit-readonly textarea { field-sizing: content; max-height: 40vh; }
 .md-row-offer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; border: 1px solid var(--border-strong); border-radius: 8px; padding: var(--space-2) var(--space-3); margin-block: var(--space-2); }
 .md-row-offer p { margin: 0; flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
 .md-row-offer-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }

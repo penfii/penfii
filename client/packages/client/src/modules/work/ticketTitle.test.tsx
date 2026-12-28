@@ -125,6 +125,23 @@ describe('ticket title saves', () => {
     expect(field.value).toBe(SAVED)
   })
 
+  it('does not send a title again that failed, when the field is visited and left; a changed one is sent', async () => {
+    const onSave = vi.fn(async () => false)
+    const field = mount({ onSave, failed: true })
+    const outside = screen.getByRole('button', { name: 'outside' })
+    edit(field, 'Will fail')
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await act(async () => undefined)
+    act(() => field.focus())
+    act(() => outside.focus())
+    await act(async () => undefined)
+    expect(onSave).toHaveBeenCalledTimes(1)
+    edit(field, 'Will fail again')
+    act(() => outside.focus())
+    await act(async () => undefined)
+    expect(onSave).toHaveBeenCalledTimes(2)
+  })
+
   it('counts the title as the server does, never cuts it, and sends nothing while it is over (PFI-139)', async () => {
     const onSave = vi.fn(async () => true)
     const field = mount({ onSave })

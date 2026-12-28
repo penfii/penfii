@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
@@ -14,6 +14,7 @@ vi.mock('../../design/notices', async (original) => ({ ...(await original<typeof
 
 import { SpaceTrashScreen } from './SpaceTrashScreen'
 import { renderWithProviders } from '../../test/renderWithProviders'
+import { createQueryClient } from '../../data/queryClient'
 
 const item = (over: object) => ({
   kind: 'PROJECT', id: 'p1', name: 'Apollo', ticketPrefix: 'APO', visibility: null, projectId: null, projectName: null,
@@ -43,8 +44,9 @@ const settings = (over: object) => ({
   lastRunAt: null, lastRunPurged: null, lastRunHeld: null, lastRunFailed: null, ...over,
 })
 
+// The app's own client: it is what reads a list again after a first read that was on its way (`followFirstReads`).
 function mount() {
-  return renderWithProviders(<SpaceTrashScreen workspaceId="w" />, { route: '/w/w/settings/space-trash' })
+  return renderWithProviders(<SpaceTrashScreen workspaceId="w" />, { route: '/w/w/settings/space-trash', client: createQueryClient() })
 }
 
 beforeEach(() => {
@@ -272,6 +274,40 @@ describe('The archive and the trash of the Workspace (PFI-156, PFI-194)', () => 
     await view.client.invalidateQueries({ queryKey: ['space-trash', 'w'] })
     expect(await screen.findByText(/Could not load the latest list/)).toBeTruthy()
     expect(rowNames()).toContain('Apollo')
+  })
+
+  // The first read of a searched list may have left before the person's own change: an invalidation alone takes its
+  // answer, and the row stays until something reads the list again.
+  it.each([
+    { change: 'deleted for good', run: async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for APO-7 Fix login' }))
+      fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /Delete permanently/ }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete permanently' }))
+      await waitFor(() => expect(api.purgeTicket).toHaveBeenCalled())
+    } },
+    { change: 'restored', run: async () => {
+      fireEvent.click((rowNamed('APO-7 Fix login') as HTMLElement).querySelector('button[data-restore]') as HTMLElement)
+      await waitFor(() => expect(api.restoreTicketFromTrash).toHaveBeenCalled())
+    } },
+  ])('takes a Ticket $change out of the searched list whose first read was still on its way', async ({ run }) => {
+    let there = true
+    let answerOld: (() => void) | null = null
+    api.listSpaceTrash.mockResolvedValue([])
+    api.listWorkspaceTicketTrash.mockImplementation((_id: string, list: { q?: string; limit?: number }) => {
+      const other = ticket({ id: 't2', key: 'APO-8', title: 'Stays' })
+      const answer = page(there ? [ticket({}), other] : [other])
+      if (list.q && there && list.limit !== 1) return new Promise((resolve) => { answerOld = () => resolve(answer) })
+      return Promise.resolve(answer)
+    })
+    api.purgeTicket.mockImplementation(async () => { there = false })
+    api.restoreTicketFromTrash.mockImplementation(async () => { there = false })
+    mount()
+    await ready('APO-7 Fix login')
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'login' } })
+    await waitFor(() => expect(answerOld).not.toBeNull())
+    await run()
+    await act(async () => { answerOld?.() })
+    await waitFor(() => expect(rowNames()).toEqual(['APO-8 Stays']))
   })
 
   it('announces politely a row that another administrator took out of the list', async () => {

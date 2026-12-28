@@ -11,11 +11,10 @@
 
 use base64::Engine;
 use penfii_core::oauth::{Principal, RiskClass};
-use penfii_core::{CoreError, files, ticket_files, transfers};
+use penfii_core::{CoreError, files, transfers, work::ticket_files};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
     Operation, Toolset, WorkspaceResolver, object_schema, uuid_property, workspace_id_property,
@@ -432,8 +431,7 @@ async fn create_small(
         Ok(file) => file,
         Err(error) => {
             // No half-made upload is left behind.
-            let _ =
-                files::delete_upload(&ctx.pool, Some(store), principal.user_id, pending.id).await;
+            let _ = files::delete_upload(&ctx.pool, principal.user_id, pending.id).await;
             return Err(error.into());
         }
     };
@@ -480,9 +478,9 @@ pub(super) async fn run(
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
+) -> Result<Done, Failure> {
     let user = principal.user_id;
-    Some(match op.id {
+    match op.id {
         "file.create_small" => create_small(ctx, principal, args).await,
         "file.upload_start" => upload_start(ctx, principal, args).await,
         "file.status" => {
@@ -513,8 +511,7 @@ pub(super) async fn run(
         "file.delete" => {
             async {
                 let file_id = uuid_arg(args, "fileId")?;
-                files::delete_upload(&ctx.pool, ctx.services.objects.as_ref(), user, file_id)
-                    .await?;
+                files::delete_upload(&ctx.pool, user, file_id).await?;
                 Ok(Done::about(
                     json!({"id": file_id, "deleted": true}),
                     "file",
@@ -550,14 +547,8 @@ pub(super) async fn run(
             async {
                 let ticket_id = uuid_arg(args, "ticketId")?;
                 let attachment_id = uuid_arg(args, "attachmentId")?;
-                let change = ticket_files::detach_body(
-                    &ctx.pool,
-                    ctx.services.objects.as_ref(),
-                    user,
-                    ticket_id,
-                    attachment_id,
-                )
-                .await?;
+                let change =
+                    ticket_files::detach_body(&ctx.pool, user, ticket_id, attachment_id).await?;
                 crate::tools::announce(ctx, Some(change));
                 Ok(done(
                     json!({"attachmentId": attachment_id, "removed": true}),
@@ -565,6 +556,6 @@ pub(super) async fn run(
             }
             .await
         }
-        _ => return None,
-    })
+        other => Err(super::no_handler(other)),
+    }
 }

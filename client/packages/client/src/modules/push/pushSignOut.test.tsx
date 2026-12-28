@@ -4,15 +4,17 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
-  me: vi.fn(), logout: vi.fn(), listPushSubscriptions: vi.fn(), unsubscribePush: vi.fn(), subscribePush: vi.fn(), getPushPublicKey: vi.fn(), previewInvitation: vi.fn(),
+  me: vi.fn(), logout: vi.fn(), login: vi.fn(), authOptions: vi.fn(), serverInfo: vi.fn(), listPushSubscriptions: vi.fn(), unsubscribePush: vi.fn(), subscribePush: vi.fn(), getPushPublicKey: vi.fn(), previewInvitation: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
 
 import { adoptUser, completeUserSessionClear, endUserSession, sessionIsOver, startPushOwner } from '../../app/userBoundary'
+import { ApiError } from '@penfii/api-client'
 import { I18nProvider } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { fakePush, removeFakePush } from '../../test/fakePush'
 import { InviteForm } from '../identity/InviteForm'
+import { LoginForm } from '../identity/LoginForm'
 import { LogoutButton } from '../identity/LogoutButton'
 
 const MARKER = 'penfii.push.restore.a'
@@ -168,6 +170,7 @@ describe('push on a shared browser (PFI-237)', () => {
     mount()
     clickSignOut()
     await signedOut()
+    api.subscribePush.mockClear()
     expect(sessionIsOver()).toBe(true)
     api.listPushSubscriptions.mockResolvedValue([])
     await signIn('a', { adopt: false })
@@ -184,6 +187,7 @@ describe('push on a shared browser (PFI-237)', () => {
     mount()
     clickSignOut()
     await signedOut()
+    api.subscribePush.mockClear()
     await signIn('b')
     await waitFor(() => expect(browser.owner()).toBe('b'))
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
@@ -343,4 +347,126 @@ describe('what this client did not do itself (PFI-237)', () => {
     stop = startPushOwner()
     await waitFor(() => expect(browser.owner()).toBeNull())
   })
+})
+
+const PENDING = 'penfii.pendingLogout'
+/** A session id of the server's shape. */
+const sid = (name: string) => `00000000-0000-4000-8000-${[...name].map((c) => c.charCodeAt(0).toString(16)).join('').padStart(12, '0')}`
+const marked = () => JSON.parse(localStorage.getItem(PENDING) ?? 'null') as { sessionId: string; restorePushFor: string | null } | null
+const readMe = () => client.fetchQuery({ ...queries.me(), staleTime: 0, retry: false })
+
+/** Signed in with a session the server has named. */
+async function signInWithSession(userId: string) {
+  completeUserSessionClear(client)
+  api.me.mockResolvedValue({ id: userId, sessionId: sid(userId) })
+  await act(async () => { await readMe() })
+  adoptUser(userId)
+}
+
+describe('a sign-out that does not reach the server (PFI-254)', () => {
+  it('is marked before it is sent, and the mark goes when it is answered', async () => {
+    fakePush()
+    await signInWithSession('a')
+    let atSend: unknown
+    api.logout.mockImplementation(async () => { atSend = marked() })
+    mount()
+    clickSignOut()
+    await signedOut()
+    expect(atSend).toEqual({ sessionId: sid('a'), restorePushFor: 'a' })
+    await waitFor(() => expect(marked()).toBeNull())
+  })
+
+  it('keeps this browser signed out until it is sent again, naming its session', async () => {
+    fakePush()
+    await signInWithSession('a')
+    api.logout.mockRejectedValue(new Error('offline'))
+    mount()
+    clickSignOut()
+    await signedOut()
+    expect(marked()).not.toBeNull()
+    completeUserSessionClear(client)
+
+    // Offline: neither the sign-out nor the private look at `me` gets an answer.
+    api.me.mockRejectedValue(new Error('offline'))
+    await expect(readMe()).rejects.toMatchObject({ status: 401 })
+    expect(localStorage.getItem(MARKER)).toBeNull()
+
+    api.logout.mockReset()
+    api.logout.mockResolvedValue(undefined)
+    api.me.mockRejectedValue(new ApiError(401, 'unauthenticated', 'unauthenticated'))
+    const stop = startPushOwner()
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    await waitFor(() => expect(marked()).toBeNull())
+    stop()
+    expect(api.logout).toHaveBeenCalledWith({ sessionId: sid('a') })
+    // The wish to have push here is kept, as after a sign-out that worked.
+    expect(localStorage.getItem(MARKER)).not.toBeNull()
+  })
+
+  it('is finished before a password sign-in is sent', async () => {
+    localStorage.setItem(PENDING, JSON.stringify({ sessionId: sid('a'), restorePushFor: null }))
+    let finish: () => void = () => undefined
+    api.logout.mockReturnValue(new Promise<void>((resolve) => { finish = resolve }))
+    api.login.mockReturnValue(new Promise(() => undefined))
+    api.authOptions.mockResolvedValue({ providers: [], longSession: { enabled: false } })
+    api.serverInfo.mockResolvedValue({ features: [] })
+    render(<QueryClientProvider client={client}><I18nProvider><MemoryRouter><LoginForm /></MemoryRouter></I18nProvider></QueryClientProvider>)
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'b@x.test' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }))
+    await waitFor(() => expect(api.logout).toHaveBeenCalledTimes(1))
+    expect(api.login).not.toHaveBeenCalled()
+    await act(async () => { finish() })
+    await waitFor(() => expect(api.login).toHaveBeenCalledTimes(1))
+  })
+
+  it('registers the browser again for the same person who signs in again in this tab after an expiry, and for no one else', async () => {
+    fakePush()
+    await signIn('a')
+    await waitFor(() => expect(api.subscribePush).toHaveBeenCalledTimes(1))
+    endUserSession(client, { forget: false })
+    await signIn('a', { adopt: false })
+    await waitFor(() => expect(api.subscribePush).toHaveBeenCalledTimes(2))
+
+    // Not the next person's: their list does not have it, so it is ended instead.
+    api.listPushSubscriptions.mockResolvedValue([])
+    endUserSession(client, { forget: false })
+    api.subscribePush.mockClear()
+    await signIn('b')
+    await waitFor(() => expect(api.listPushSubscriptions).toHaveBeenCalled())
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(api.subscribePush).not.toHaveBeenCalled()
+  })
+  it('names the session the browser holds now, also when another tab replaced it', async () => {
+    fakePush()
+    await signInWithSession('a')
+    // Another tab signed the same person in again; this tab has not read `me` since, only its socket's probe or none.
+    localStorage.setItem('penfii.sessionId', sid('b'))
+    api.logout.mockRejectedValue(new Error('offline'))
+    mount()
+    clickSignOut()
+    await signedOut()
+    expect(marked()?.sessionId).toBe(sid('b'))
+  })
+
+  it.each([
+    ['another session: the mark goes and the person is signed in', 'b', false],
+    ['the marked session: stays signed out', 'a', true],
+  ] as const)('when the server refuses to finish and `me` names %s', async (_name, held, stays) => {
+    localStorage.setItem(PENDING, JSON.stringify({ sessionId: sid('a'), restorePushFor: null }))
+    api.logout.mockRejectedValue(new ApiError(403, 'forbidden', 'forbidden'))
+    api.me.mockResolvedValue({ id: 'a', sessionId: sid(held) })
+    const answer = readMe()
+    if (stays) await expect(answer).rejects.toMatchObject({ status: 401 })
+    else await expect(answer).resolves.toMatchObject({ id: 'a' })
+    expect(marked() !== null).toBe(stays)
+  })
+
+  it('takes a stored value that names no session for no mark', async () => {
+    localStorage.setItem(PENDING, JSON.stringify({ sessionId: 'damaged', restorePushFor: null }))
+    api.me.mockResolvedValue({ id: 'a' })
+    await expect(readMe()).resolves.toMatchObject({ id: 'a' })
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+
 })

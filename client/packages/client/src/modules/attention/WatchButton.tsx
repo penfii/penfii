@@ -2,11 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { WatchTargetKind } from '@penfii/contracts'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { EyeIcon } from '../../design/icons'
 import { announceToggle } from '../../design/notices'
-import { refreshOwn } from '../work/ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 
 /** Watching one target, with the result announced. Shared by the button and the ticket panel's More menu. */
 export function useWatch(kind: WatchTargetKind, targetId: string) {

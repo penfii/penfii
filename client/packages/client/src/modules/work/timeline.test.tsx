@@ -58,12 +58,21 @@ describe('Timeline', () => {
   })
 
   it('says which state each listed Sprint is in, so a cancelled one does not read like a completed one (PFI-258)', async () => {
-    const sprint = (id: string, name: string, state: string) => ({ id, projectId: 'p', name, goal: null, state, startsOn: '2026-11-02', endsOn: '2026-11-13', version: 1, startedAt: '2026-11-03T00:00:00Z', endedAt: '2026-11-05T00:00:00Z' })
+    const sprint = (id: string, name: string, state: string) => ({ id, projectId: 'p', name, goal: null, state, startsOn: '2026-11-02', endsOn: '2026-11-13', version: 1, startedAt: '2026-11-03T00:00:00Z', endedAt: '2026-11-05T00:00:00Z', timeZone: 'UTC' })
     api.getProjectPlanning.mockResolvedValue({ canManage: false, sprints: [sprint('s1', 'Done one', 'COMPLETED'), sprint('s2', 'Dropped one', 'CANCELED')], milestones: [] })
     mount()
     const rows = within(await screen.findByRole('list', { name: /Sprint/ })).getAllByRole('listitem')
     expect(rows[0]!.textContent).toContain('Done one · Completed · ')
     expect(rows[1]!.textContent).toContain('Dropped one · Canceled · ')
+  })
+
+  it('counts the actual days of a Sprint in the zone of the Sprint, not in UTC', async () => {
+    // 03:00 on 3 November and 01:00 on 6 November in Seoul, which are still the day before in UTC.
+    const sprint = { id: 's1', projectId: 'p', name: 'Early one', goal: null, state: 'COMPLETED', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 1, startedAt: '2026-11-02T18:00:00Z', endedAt: '2026-11-05T16:00:00Z', timeZone: 'Asia/Seoul' }
+    api.getProjectPlanning.mockResolvedValue({ canManage: false, sprints: [sprint], milestones: [] })
+    mount()
+    const row = within(await screen.findByRole('list', { name: /Sprint/ })).getByRole('listitem')
+    expect(row.textContent).toContain('2026-11-03 – 2026-11-06')
   })
 
   it('PFI-146: puts the axis head, the labels and the bars at twice the size when the root font size is 200 %', async () => {

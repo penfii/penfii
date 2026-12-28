@@ -27,7 +27,7 @@ const CONTENT = [
   `| ${columns.map((_, index) => `value ${index + 1} in a cell`).join(' | ')} |`,
   '',
   '```ts',
-  `const longLine = ${JSON.stringify('x'.repeat(400))} // a comment after a very long line of code`,
+  `const longLine = ${JSON.stringify('x'.repeat(1200))} // a comment after a very long line of code`,
   'function add(a: number, b: number): number { return a + b }',
   '```',
   '',

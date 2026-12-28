@@ -428,7 +428,7 @@ mod tests {
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        assert_eq!(listed, penfii_core::work_history::RESTORABLE_FIELDS);
+        assert_eq!(listed, penfii_core::work::work_history::RESTORABLE_FIELDS);
     }
 
     #[test]

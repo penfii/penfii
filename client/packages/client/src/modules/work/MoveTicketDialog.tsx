@@ -7,23 +7,20 @@ import { Button, Dialog, Field, Select } from '../../design/ui'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { api } from '../../api'
 import { useTicketPanel } from './panelParam'
 import { checkInput, checkRow } from './transferStyles'
 import { projectLabel } from '../../format'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
+import { refusalKey } from '../../ui/errorText'
 import { liveProjects } from '../spaces/lifecycle'
 
 const NONE = '__none__'
 
-function errorKey(cause: unknown): MessageKey {
-  const code = isApiError(cause) ? cause.code : ''
-  if (['channel_restricted', 'target_project_archived', 'subtree_has_trashed', 'subtree_too_large', 'no_compatible_state', 'version_conflict', 'same_project'].includes(code)) return `work.move.error.${code}` as MessageKey
-  if (isApiError(cause) && (cause.status === 403 || cause.status === 404)) return 'work.move.error.notAllowed'
-  return 'work.move.error.generic'
-}
+const WORDED = ['channel_restricted', 'target_project_archived', 'subtree_has_trashed', 'subtree_too_large', 'no_compatible_state', 'version_conflict', 'same_project'] as const
+const errorKey = (cause: unknown): MessageKey => refusalKey(cause, 'work.move.error', WORDED)
 
 /** The Move dialog, opened from the Ticket's More (⋯) menu: it asks the server for the plan and never guesses a choice. */
 export function MoveTicketDialog({ ticket, workspaceId, onClose }: { ticket: Ticket; workspaceId: string; onClose: () => void }) {
@@ -111,7 +108,7 @@ export function MoveTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
 
   return (
     <Dialog open title={t('work.move.title', { key: ticket.key })} onClose={onClose}>
-      <form onSubmit={(event) => void submit(event)}>
+      <form className="stack" onSubmit={(event) => void submit(event)}>
         <p className="hint">{t('work.move.lead')}</p>
         <Field label={t('work.move.target')}>
           <Select value={chosenTarget} disabled={busy} onChange={(event) => setTarget(event.target.value)}>

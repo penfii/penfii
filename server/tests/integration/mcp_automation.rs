@@ -9,7 +9,7 @@ use crate::mcp_oauth::{Env, error_code, modern_call};
 use crate::mcp_oauth::{add_member, rest, setup, token_for};
 use crate::mcp_support::{mcp_err, mcp_ok, set_policy, user_id};
 
-const SCOPES: &str =
+pub(crate) const SCOPES: &str =
     "workspace:read member:read ticket:read ticket:write project:read project:write project:manage";
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -185,7 +185,7 @@ async fn a_member_who_cannot_manage_the_project_sees_no_rules_and_the_standard_p
     );
 }
 
-async fn new_project(env: &Env, name: &str) -> String {
+pub(crate) async fn new_project(env: &Env, name: &str) -> String {
     rest(
         env,
         "POST",
@@ -202,7 +202,7 @@ async fn new_project(env: &Env, name: &str) -> String {
 }
 
 /// A validated, activated `escalate_button` rule, made and approved through the tools by `token`.
-async fn active_rule(env: &Env, token: &str, project: &str, name: &str) -> String {
+pub(crate) async fn active_rule(env: &Env, token: &str, project: &str, name: &str) -> String {
     let made = mcp_ok(
         env,
         token,

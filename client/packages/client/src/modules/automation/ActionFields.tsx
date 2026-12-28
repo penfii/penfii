@@ -1,13 +1,13 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQueries, useQuery } from '@tanstack/react-query'
 import { Button, Field, Select } from '../../design/ui'
-import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
+import { failedOf, QueryError } from '../../ui/QueryError'
 import { PersonPicker } from '../spaces/PersonPicker'
-import { automationKeys } from './keys'
 import { VariableText } from './VariableField'
+import { automationQueries } from './queries'
 
 const isVariable = (value: string) => value.startsWith('{{')
 
@@ -15,7 +15,7 @@ const isVariable = (value: string) => value.startsWith('{{')
  * A person: the person who caused the event or another variable the trigger offers, or one found by name. The stored value is the
  * id (or the `{{variable}}`); the name is shown, never the id.
  */
-export function PersonField({ workspaceId, label, value, variables, onChange }: { workspaceId: string; label: string; value: string; variables: readonly string[]; onChange: (next: string) => void }) {
+export function PersonField({ workspaceId, label, value, variables, onChange, assigneeIn = [] }: { workspaceId: string; label: string; value: string; variables: readonly string[]; onChange: (next: string) => void; assigneeIn?: readonly string[] }) {
   const { t } = useI18n()
   const people = useQuery({ ...queries.people(workspaceId), enabled: workspaceId.length > 0 })
   const presets = ['{{actor.id}}', '{{ticket.requester}}', '{{ticket.assignee}}'].filter((p) => variables.includes(p.slice(2, -2)) || p === '{{ticket.requester}}')
@@ -32,13 +32,47 @@ export function PersonField({ workspaceId, label, value, variables, onChange }: 
           <option value="person">{t('automation.param.assignee.person')}</option>
         </Select>
       </Field>
-      {mode === 'person' ? (
+      {mode === 'person' && assigneeIn.length > 0 ? (
+        <AssigneeSelect workspaceId={workspaceId} projectIds={assigneeIn} label={t('automation.assignee.choose')} value={specific ? value : ''} onPick={(id) => onChange(id)} />
+      ) : mode === 'person' ? (
         <>
           {specific ? <p className="hint">{t('automation.condition.person', { name: name ?? '…' })}</p> : null}
           <PersonPicker workspaceId={workspaceId} taken={new Set()} label={t('automation.condition.pickPerson')} onPick={(p) => onChange(p.id)} />
         </>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * A person a rule may give a Ticket to: the server refuses anyone who does not take part in every Project concerned,
+ * so only they are offered. A saved person who no longer does stays visible, and is said to be outside.
+ */
+export function AssigneeSelect({ workspaceId, projectIds, label, value, onPick }: { workspaceId: string; projectIds: readonly string[]; label: string; value: string; onPick: (userId: string, displayName: string) => void }) {
+  const { t } = useI18n()
+  const { failed, loaded, options } = useQueries({
+    queries: projectIds.map((id) => queries.projectMembers(id)),
+    combine: (lists) => {
+      const all = lists.every((list) => list.data !== undefined)
+      return {
+        failed: failedOf(...lists),
+        loaded: all,
+        options: all ? (lists[0]?.data ?? []).filter((member) => lists.every((list) => list.data!.some((other) => other.userId === member.userId))) : [],
+      }
+    },
+  })
+  const people = useQuery({ ...queries.people(workspaceId), enabled: workspaceId.length > 0 })
+  const outside = loaded && value !== '' && !options.some((member) => member.userId === value)
+  // An empty list would read as "nobody takes part".
+  if (failed && !loaded) return <QueryError query={failed} compact />
+  return (
+    <Field label={label} hint={t('automation.assignee.membersOnly')}>
+      <Select value={value} onChange={(event) => onPick(event.target.value, options.find((member) => member.userId === event.target.value)?.displayName ?? '')}>
+        <option value="">{t('automation.choose')}</option>
+        {outside ? <option value={value}>{t('automation.assignee.outside', { name: people.data?.find((person) => person.userId === value)?.displayName ?? '…' })}</option> : null}
+        {options.map((member) => <option key={member.userId} value={member.userId}>{member.displayName}</option>)}
+      </Select>
+    </Field>
   )
 }
 
@@ -170,8 +204,7 @@ export function TicketField({ workspaceId, label, value, variables, onChange }: 
   const [q, setQ] = useState('')
   const [byVariable, setByVariable] = useState(isVariable(value))
   const found = useQuery({
-    queryKey: automationKeys.ticketSearch(workspaceId, q),
-    queryFn: () => api.search(workspaceId, { q, kind: 'ticket', limit: 8 }),
+    ...automationQueries.ticketSearch(workspaceId, q),
     enabled: !byVariable && q.trim().length >= 2,
   })
   const fixed = value !== '' && !isVariable(value)

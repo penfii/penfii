@@ -515,6 +515,7 @@ async fn posts_are_limited_per_webhook_and_auth_failures_per_address(pool: PgPoo
         limited.body
     );
     assert_eq!(limited.body["code"], "rate_limited");
+    assert!(retry_after(&limited) >= 1);
 
     let peer: SocketAddr = "203.0.113.9:4242".parse().unwrap();
     for _ in 0..30 {
@@ -529,6 +530,14 @@ async fn posts_are_limited_per_webhook_and_auth_failures_per_address(pool: PgPoo
         locked.body
     );
     assert_eq!(locked.body["code"], "rate_limited");
+    assert_eq!(
+        u64::from(retry_after(&locked)),
+        locked.body["retryAfterSeconds"].as_u64().unwrap()
+    );
+}
+
+fn retry_after(reply: &crate::common::Reply) -> u32 {
+    reply.header("retry-after").unwrap().parse().unwrap()
 }
 
 /// A channel with one URL-secret webhook; returns the channel id and the credential for the URL.

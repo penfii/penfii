@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { PushSubscriptionInfo } from '@penfii/contracts'
 import { api } from '../../api'

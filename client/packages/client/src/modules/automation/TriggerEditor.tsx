@@ -3,7 +3,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { Button } from '../../design/ui'
 import { ConditionEditor } from './ConditionEditor'
-import { EVENT_KINDS, emptyLeaf, variablesFor, type Condition, type Recurrence, type Trigger } from './model'
+import { EVENT_KINDS, emptyLeaf, isSprintEvent, variablesFor, type Condition, type Recurrence, type Trigger } from './model'
 
 type Props = { workspaceId: string; projectIds: string[]; trigger: Trigger; timeZone: string | null; onChange: (next: Trigger) => void }
 
@@ -28,9 +28,10 @@ export function TriggerEditor({ workspaceId, projectIds, trigger, timeZone, onCh
           <ConditionEditor workspaceId={workspaceId} projectIds={projectIds} allowChange={allowChange} variables={variablesFor(trigger)} condition={value} onChange={(next) => set(next)} />
           <Button variant="ghost" onClick={() => set(null)}>{t('automation.filter.clear')}</Button>
         </>
-      ) : (
+      ) : isSprintEvent(trigger) ? null : (
         <Button variant="secondary" onClick={() => set({ op: 'all', children: [emptyLeaf()] })}>{t('automation.filter.add')}</Button>
       )}
+      {isSprintEvent(trigger) ? <p className="hint">{t('automation.filter.sprint')}</p> : null}
     </div>
   )
   return (
@@ -45,9 +46,10 @@ export function TriggerEditor({ workspaceId, projectIds, trigger, timeZone, onCh
           <Field label={t('automation.when.event')}>
             <Select value={trigger.eventKind} onChange={(event) => onChange({ ...trigger, eventKind: event.target.value })}>
               {trigger.eventKind ? null : <option value="" disabled>{t('automation.event.choose')}</option>}
-              {EVENT_KINDS.map((k) => <option key={k} value={k}>{t(`automation.event.${k}` as MessageKey)}</option>)}
+              {[...EVENT_KINDS, ...(trigger.eventKind && !(EVENT_KINDS as readonly string[]).includes(trigger.eventKind) ? [trigger.eventKind] : [])].map((k) => <option key={k} value={k}>{t(`automation.event.${k}` as MessageKey)}</option>)}
             </Select>
           </Field>
+          {trigger.eventKind === 'ticket.trashed' ? <p className="hint">{t('automation.event.trashedNote')}</p> : null}
           {filterEditor(trigger.filter, (next) => onChange({ ...trigger, filter: next }), true)}
         </>
       ) : null}
@@ -109,7 +111,7 @@ function Schedule({ time, missed, timeZone, onTime, onMissed }: { time: string; 
   const { t } = useI18n()
   return (
     <>
-      <Field label={t('automation.when.time')} hint={t('automation.when.timeZoneHint', { zone: timeZone ?? 'UTC' })}>
+      <Field label={t('automation.when.time')} hint={timeZone ? t('automation.when.timeZoneHint', { zone: timeZone }) : t('automation.when.timeZoneMissing')}>
         <input type="time" value={time} onChange={(event) => onTime(event.target.value)} />
       </Field>
       <Field label={t('automation.when.missed')} hint={t('automation.when.missedHint')}>

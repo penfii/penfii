@@ -14,8 +14,8 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use super::SearchError;
-use crate::ticket_key::{PREFIX_MAX, PREFIX_MIN, format_key};
 use crate::visibility::{self, ArchivedKind};
+use crate::work::ticket_key::{PREFIX_MAX, PREFIX_MIN, format_key};
 
 /// The width a Key's number has at least (`PFI-001`): a number typed with fewer digits may be one that was left short.
 const KEY_WIDTH: usize = 3;

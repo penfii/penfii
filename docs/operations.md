@@ -4,7 +4,7 @@ Day-to-day tasks for someone who runs a Penfii instance. For installing and upda
 
 ## `admin-cli`
 
-`admin-cli` is the operator tool. `migrate` and `db-provision` use their own credentials. Every other command uses `DATABASE_URL` (the runtime role) and does not migrate; if the schema is behind this build, the command stops and tells you to migrate. With the Compose install, run it from `docker/`:
+`admin-cli` is the operator tool. `migrate` and `db-provision` use their own credentials, and `scrub-erased` and `erasures apply` use the owner's (`PENFII_MIGRATION_DATABASE_URL`). Every other command uses `DATABASE_URL` (the runtime role) and does not migrate; if the schema is behind this build, the command stops and tells you to migrate. With the Compose install, run it from `docker/`:
 
 ```sh
 docker compose run --rm admin-cli <command> [options]
@@ -26,7 +26,14 @@ docker compose run --rm admin-cli --help
 | `user-set-email --email --new-email` | Change an account's e-mail address when the person cannot (the server sends no e-mail). The new address is **unverified**: the account signs in with it, but no password reset is mailed to it until the person confirms it from their account page (which needs e-mail on). Closes waiting e-mail changes and reset links and signs the account out on every device; connected apps stay. Written to the audit log |
 | `user-disable --email`, `user-enable --email` | Disable or enable an account when no workspace owner can. Disabling ends its sessions and connected apps for good: enabling it again brings none of them back. Disabling lists the projects it leaves without an admin; it is never refused for that |
 | `convert-markdown [--batch N]` | The data step of the Markdown release (`migrate` runs it by itself): converts bodies still stored as JSON to Markdown, in batches, safe to repeat. Prints a report and exits with an error when a row cannot be converted or Doc pages have unsaved co-editing changes. See [Self-hosting](self-hosting.md#from-v054-to-v060) |
-| `search-status`, `search-reindex [--kind]` | Inspect or rebuild the search index |
+| `scrub-erased [--apply] [--json]` | Count, and with `--apply` remove, the copies of erased content that earlier releases left behind. See [Deleted and erased content](#deleted-and-erased-content) |
+| `erasures export` | Print what has been erased for good, as ids only, to keep apart from the backups |
+| `erasures apply FILE [--apply] [--json]` | After a restore, erase the listed things again |
+| `end-sessions [--apply]` | After a restore, end every web session and its Push subscription, so that everybody signs in again and turns Push on again in each browser (`restore.sh` does it). Connected apps, passwords and members are not touched. Without `--apply` it only counts |
+| `doctor [--json] [--timeout-seconds N]` | [Check everything](#doctor) and say what to do; reads only |
+| `search-status`, `search-reindex [--kind]` | Inspect or rebuild the search index. `search-status` exits with an error when something could not be read |
+| `files-verify [--grace-hours N] [--json] [--list FILE\|-]` | [Compare the object store with PostgreSQL](#object-storage-and-postgresql); reports only |
+| `storage-report [--json]` | [What the database and the files take](#storage-and-retention); reads only |
 | `events-dead`, `events-retry [--consumer \| --event \| --all]` | Inspect or retry event deliveries that were given up on |
 
 ### Two-step verification and backups
@@ -59,6 +66,158 @@ Find the workspace id with `workspace-list`, then:
 
 These follow the same rules as accepting an invitation, and each change is written to the workspace's audit log as `member.joined` or `member.role_changed` with `via: admin-cli` and no acting person. Joining does not add the person to any team, project or channel. A person who comes back after being removed is a new member: removing a person takes away what was explicitly given to them in that workspace (their team and group memberships, their direct project roles, the Docs that were shared with them, and every channel membership, private and public), and a return restores none of it; the removal is audited with the counts (`member.removed`, field `revoked`). They keep what comes from what they did: the Docs they created stay theirs, their direct messages stay theirs, and everything they wrote stays. Nothing changes in other workspaces. A private channel has to be given to them again; a public one they read as anyone else does (the workspace-wide public channels can be read, and posting needs joining first). Access left over from a removal made by an earlier release is cleaned by the upgrade (`member.access_cleaned` in the audit log, one entry per person). Their rows as a workspace security auditor and as a channel content auditor in that workspace go as well. A Doc shared with a project or invited people that is left with no manager keeps its content and is recovered by a workspace owner or admin (see *Docs without a manager* below). A project that loses its last admin this way is named in the list of projects without an admin, with the former admin, and a workspace owner or admin recovers it as before. Messages, tickets, read positions, mutes, favorites and notification settings are kept.
 
+## Doctor
+
+```sh
+docker compose run --rm --no-deps admin-cli doctor
+```
+
+`--no-deps` makes it work while PostgreSQL or core-api is down. It reads only, repairs nothing, and gives each check `--timeout-seconds` (10) on its own. Exit status: `0` nothing to do, `3` warnings, `4` failures, `1` the command could not run, `2` wrong usage, so a timer or a monitor can run it. `--json` prints every value with exact numbers. The output names no person, file or secret, so it can be pasted into a support request.
+
+| Fault | Check | What to do |
+|---|---|---|
+| PostgreSQL does not answer | `database` fail | `docker compose ps postgres`, then its logs. The checks that need it say `SKIP` |
+| Migrations missing, or newer than this version | `schema` fail | Missing: `docker compose run --rm db-setup`. Newer: run the version that migrated, or restore a backup |
+| The system's collation library changed under the database | `collation` fail | [Collation](#collation) |
+| core-api does not answer on its operator port | `api` fail | `docker compose logs core-api` |
+| core-api is another version than `admin-cli` | `api` warn | `docker compose up -d` and run `doctor` from the same Compose files |
+| Object storage does not answer | `storage` fail | `docker compose ps minio`, `PENFII_S3_*` |
+| core-api was refused a write because the store is full (in the last 24 h, since it started) | `storage` warn | Free space or grow the object store volume. `doctor` writes nothing, so a full store no upload has met yet is not seen |
+| core-api was refused a write because the database is full (in the last 24 h, since it started) | `database` warn | Free space or grow the PostgreSQL volume. As for the object store, `doctor` writes nothing to find out |
+| OpenSearch down or red | `search` fail | `docker compose logs opensearch` |
+| An index is missing or holds another number of documents; deliveries given up | `search` warn | `search-status`, then `search-reindex` or `events-retry --consumer search` |
+| Little room on the OpenSearch data disk | `disk` warn under 15% free, fail under 5% or when an index is read only | Free space or grow the volume. PostgreSQL or MinIO volumes on another disk are **not** seen here |
+| Event deliveries given up, or waiting more than 5 minutes | `deliveries` warn | [Event deliveries that were given up on](#event-deliveries-that-were-given-up-on) |
+| The mail server refuses the connection, TLS or sign-in | `mail` fail (warn when an invitation failed in the last 24 h) | [When mail cannot be sent](#when-mail-cannot-be-sent). Nothing is sent by the check |
+| Web Push to some devices fails | `push` warn | `docker compose logs core-api` |
+| Reminders, scheduled Sprint archives, automation runs or the outbox more than 10 minutes late | `background` warn | `docker compose logs core-api`; restart it if a worker is stuck |
+| `PENFII_PUBLIC_URL` is not an origin | `config` warn | Fix `.env` |
+| No backup recorded, the last successful one older than `PENFII_BACKUP_MAX_AGE_HOURS` (48), or its off-site step failed | `backup` warn | [Schedule backups](self-hosting.md#schedule-backups). A new installation warns until its first backup |
+| The last backup run failed | `backup` fail | Read the output of `scripts/backup-run.sh`, then run it again |
+| The last `files-verify` found missing or wrong-sized files | `files` fail (warn for orphans only) | [Object storage and PostgreSQL](#object-storage-and-postgresql) |
+
+`backup` reads what `scripts/backup-run.sh` recorded (a `backup.sh` run by hand records nothing), with the time of the last rehearsal; `files` says `SKIP` until `files-verify` has run once.
+
+### Operator port
+
+core-api listens on `PENFII_OPS_BIND` (`0.0.0.0:9090` in the Compose files, off when unset) with `GET /status` (version, open live sockets, database pool, failed mail and push sends, seconds since a write was refused as full by the object store or the database) and `GET /metrics` (the same as Prometheus text, plus dead and oldest waiting deliveries, prefix `penfii_`). It has **no authentication**: do not publish the port (`ports:`) and do not proxy it. The web container does not forward it, and `/readyz` shows nothing of it.
+
+### Collation
+
+PostgreSQL records the version of the collation library (the C library's sorting rules) each database was built with. After the image's C library changes, as with the move from Debian 12 to Debian 13 in v0.8.0, text indexes built by the old rules can be wrong: a unique value can be stored twice.
+
+**With the bundled Compose files nothing is done by hand.** `db-setup` (`admin-cli db-provision`) compares the versions of the `penfii`, `postgres` and `template1` databases, rebuilds every index of one that differs (`REINDEX DATABASE`) and only then records the new version, before `migrate` and before core-api starts. It prints `collation: <database> <old> -> <new>, reindexed in <s>s`. It refuses while another client is connected (stop everything with `docker compose down`, without `-v`), stops with the name of a unique index that holds duplicates without changing data, and, when it is interrupted, does the work again on the next start. core-api refuses to start with `database collation version <old> differs from <new>: run db-setup`, and `doctor` shows it as `collation` fail. So give `docker compose up -d --wait` a `--wait-timeout` that leaves room for the rebuild.
+
+**Your own PostgreSQL server** (not the bundled one) is outside what Penfii supports here; `db-provision` does the same when its provisioning role may reindex those databases. By hand, with every other client disconnected, as a superuser, in each of the three databases:
+
+```sql
+REINDEX DATABASE;                                     -- the database you are connected to
+ALTER DATABASE penfii REFRESH COLLATION VERSION;      -- its name; only after the rebuild succeeded
+```
+
+`REFRESH COLLATION VERSION` does not check that anything was rebuilt.
+
+## Object storage and PostgreSQL
+
+`docker compose run --rm admin-cli files-verify` says whether the bytes PostgreSQL knows about are in the bucket, and what else is in the bucket. It runs while the service is in use, holds no lock and **never deletes or changes anything**. It lists the whole bucket (one request per 1000 objects, no content is read).
+
+| Found | Meaning | What to do |
+|---|---|---|
+| `missing` | A file that is not deleted, or a profile photo, has no object. | Restore the object from a [backup](self-hosting.md#backup). People cannot download it. |
+| `sizeMismatch` | The object is there with another size. | The same. |
+| `orphan` | An object PostgreSQL does not know, older than the grace period (`upload`, `legacy`, `avatar`, `other` by the shape of its key). Left, for example, by a replaced profile photo whose removal failed, by a failed copy, by going back to v0.5.3 or earlier, or by restoring a backup made without `--pause`. | Nothing is urgent. Penfii does not delete them. |
+| `retiredPresent` | The object of a deleted file is still there: its deletion is pending, was given up on (`events-dead`, then `events-retry`), or was done and the object came back (a restore). | `events-retry` for the dead ones. |
+| `skippedYoung` | Not in PostgreSQL but younger than the grace period: it can be an upload in progress. | Nothing; not judged. |
+
+- `--grace-hours` (default 24, at least 1) is how old an object without a row must be to count as an orphan. It must be longer than an upload can take.
+- `--json` prints the counts. `--list FILE` writes one line per finding (class, key, bytes, last change; tab separated, readable by its owner only); `--list -` writes the lines to standard output and the summary to standard error. Keys hold ids only, never file names. In Compose a file written inside the container is lost with it: use `docker compose run --rm -T admin-cli files-verify --list - > findings.tsv`.
+- Each finished run records its counts (nothing else is written) for `doctor`.
+- Exit status: `0` they agree; `3` only orphans or objects of deleted files; `4` missing or wrong-sized; `1` it did not finish (nothing is reported from a partial listing).
+
+## Storage and retention
+
+Penfii has no quota for a Workspace or a person, and removes nothing to make room. What there is to look at:
+
+- `docker compose run --rm admin-cli storage-report` (`--json` for a script): the size of the database and its 15 largest tables, the files of each Workspace by state, removed files whose object is not deleted yet, and the number of profile photos.
+- Owners and admins see their own Workspace's files by use, and the limits, in Workspace settings (also `GET /v1/workspaces/{id}/storage` and the MCP tool `workspace_storage`).
+- **Free disk space is measured by none of these.** Check the three volumes on the host:
+
+  ```sh
+  for v in penfii_penfii-pg penfii_penfii-os penfii_penfii-files; do
+    sudo df -h "$(docker volume inspect --format '{{.Mountpoint}}' "$v")"
+  done
+  ```
+
+  (`penfii` is the Compose project name; change it if yours differs.)
+
+When the object store or PostgreSQL has no room, a save answers `507 storage_full`: nothing retries by itself, and the person is asked to tell an administrator. An object store that does not answer is `503 storage_unavailable`. A full disk under PostgreSQL's write-ahead log stops the database, which shows as `503 db_unavailable` rather than 507.
+
+### What is kept, and for how long
+
+Everything below also stays in **backups** until you delete them. The Compose file does not pass the settings named here: to change one, add it under `core-api` → `environment` ([Configuration](configuration.md)).
+
+| Data | Kept (setting) | Who deletes or restores | Grows |
+|---|---|---|---|
+| Messages | For ever. Deleting empties the text; **earlier versions stay**. Attached files nothing else uses are removed | Author or admin; no restore. Gone only when the channel or Project is erased | Steadily |
+| Docs and versions | For ever; versions are not thinned | An admin restores from the trash; erasing is in the web app only | Versions × size |
+| Tickets, revisions, comments | For ever. Emptying the trash by age (`PENFII_TRASH_RETENTION_DAYS`) is **off by default** | Project admin | Steadily |
+| Projects and channels in the trash | Until erased. Automatic clean-up per Workspace is **off by default** (30 days when on) | Their admin who is also a Workspace owner or admin | — |
+| Attached files | While something refers to them. An upload nothing took: 24 hours (`PENFII_UNBOUND_UPLOAD_GRACE_SECONDS`); a failed attempt: 15 minutes | Follows what holds them | **The main use of the disk** |
+| Audit log | For ever, append only | Nobody | Slowly |
+| Activity, events, change feeds | For ever | Nobody | **Fast** |
+| Delivery receipts, dispatched outbox | 30 days (`PENFII_EVENT_RECORD_RETENTION_DAYS`) | — | Bounded |
+| Idempotency records | 7 days (`PENFII_IDEMPOTENCY_RETENTION_DAYS`); those of Automation as long as the run | — | Bounded |
+| Automation runs | 365 days (`PENFII_AUTOMATION_RUN_RETENTION_DAYS`) | — | Bounded |
+| MCP call log and approvals | Reads 30 days, changes 365, approvals 365 (`PENFII_MCP_*_RETENTION_DAYS`) | — | Bounded |
+| Sessions | 30 days after they end (`PENFII_SESSION_RETENTION_DAYS`) | — | Bounded |
+| Drafts, Inbox, notifications, Later | For ever (a draft is emptied when sent) | The person | Slowly |
+| Search index | Follows the source; can be rebuilt | — | Size of the text |
+| Container logs | 10 MB × 3 per service (`docker/compose.yaml`) | Operator | Bounded |
+| Backups | Made and kept by the operator | Operator | A full copy each time |
+
+## Deleted and erased content
+
+**Deleting is not always erasing.** A Ticket, Doc, Project or channel in the trash keeps everything until it is erased for good. A deleted chat message keeps its earlier versions for its author and the channel's content auditors; its attached files are removed unless something else uses them. A deleted Ticket comment, Doc comment or Doc template is emptied at once: nothing restores it. A removed attachment loses its name and its bytes. The stored answer of the command that sent the message (`Idempotency-Key`) still holds the text and the file names until it is removed after `PENFII_IDEMPOTENCY_RETENTION_DAYS` (7).
+
+**Erasing for good** (a Ticket, Doc, Project or channel) removes, in one transaction, the rows and also the copies made from them: Inbox entries and the text in notification records, the recorded facts of events, what Automation runs read and resolved, unsent drafts about the thing, dependency waiver reasons, file names, and the stored answers of commands (a retry with the same `Idempotency-Key` answers `404 not_found` and does nothing). What stays identifies what was erased without its content: ids, a Ticket's key, the name of a Project or public channel in the audit log, and counts. Text that people copied elsewhere (another Ticket, a message, a copy of a Doc) is theirs and stays.
+
+**Backups** made before an erasure still hold the content until they are deleted by your retention schedule.
+
+### Keep the list of erasures
+
+`admin-cli erasures export` prints one line per erased thing: `{"kind", "id", "workspaceId", "at"}`, where `kind` is `ticket`, `doc`, `project`, `channel`, `ticketComment`, `docComment` or `docTemplate`. It holds no titles, names or people. Keep the newest list **apart from the backups** and refresh it regularly; lists can be concatenated.
+
+```sh
+docker compose run --rm -T admin-cli erasures export > erasures.jsonl
+```
+
+### After restoring an older backup
+
+A restore brings back what was erased after the backup was made. The list holds permanent erasures only: a chat message, comment or attachment that was deleted (not erased) after the backup was made comes back with its files. Before the service is opened to people, apply the newest list to the restored database: first without `--apply` to see the counts, then with it.
+
+```sh
+docker compose run --rm -T admin-cli erasures apply /dev/stdin < erasures.jsonl
+docker compose run --rm -T admin-cli erasures apply /dev/stdin --apply < erasures.jsonl
+```
+
+It erases only what the list names and the database still has, needs no prior trashing, keeps sub-tickets (a sub-ticket whose parent goes becomes a task), writes an audit entry without a person, and finds nothing left on a second run. `notFound` counts what the restored database does not have: things made after the backup, and channels or Projects that are already gone (one that went with its Project, or any on a second run). The list names every Ticket, Doc and channel that went with a Project, so one that had been moved into it after the backup is erased where it is now.
+
+**Held items.** Two things are not erased; the command names them and exits with status 1:
+
+- a private channel that still has Tickets bound to it (the Tickets would become readable by more people): move or delete those Tickets;
+- a Project that still holds a Ticket, Doc or channel the list does not name, typically one moved out of it after the backup and before it was deleted: each is printed with its id (a Ticket with its key); move it to where it should be, or delete it if it should go.
+
+Do that in the web app, run the command again, and keep the service closed to everyone else until no id is held. The stored bytes of erased files are removed once core-api runs. If the server and the newest list are lost together, erasures made after the last surviving list cannot be applied again.
+
+### Copies left by earlier releases
+
+Releases before 0.8.0 left some copies behind. To remove them: take a backup, run the command without `--apply`, review the counts, get approval, run it with `--apply`, and run it once more without (all counts 0). It changes only rows of things already erased or deleted, never anything live, in the trash, or a normally deleted message; it can run while core-api is up, and records `records.scrubbed` with counts in each workspace's audit log.
+
+```sh
+docker compose run --rm admin-cli scrub-erased
+docker compose run --rm admin-cli scrub-erased --apply
+```
+
 ## Health checks
 
 Both are served by core-api and are reachable through the web container.
@@ -83,7 +242,7 @@ A message is sent **once**: there is no queue and no automatic retry, also not a
 
 | Mail | What happens when it fails |
 |---|---|
-| Invitation | Sent while the request is answered, which can take up to `PENFII_SMTP_TIMEOUT_SECONDS`. The invitation and its link are kept; the list shows the delivery as failed. Copy the link, or choose "New link" to send a new one |
+| Invitation | Sent in the background after the invitation is saved; the request waits at most 2 seconds for it and otherwise answers `PENDING`, and the invitation list shows the result. The invitation and its link are kept; the list shows the delivery as failed (also after core-api stopped while sending: 150 seconds after the invitation was saved). Copy the link, or choose "New link" to send a new one |
 | E-mail address change | The person is told that the mail was not sent (`email_not_sent`) and nothing is left pending: ask again. The notice to the old address after a confirmed change is only logged |
 | Password reset | The person is answered before the mail is sent and sees no error. Only the log line shows it: after the mail server works again the person asks again, or an operator uses `admin-cli user-set-password` |
 
@@ -112,13 +271,36 @@ What is never written to the log: tokens, the `Authorization` header and OAuth c
 
 ## Background workers
 
-The workers (event consumers, reminders, Sprint archive, retention, sweepers, search upkeep, the co-editing owner) run inside core-api; `PENFII_WORKER=0` stops them in one process.
+The workers (event consumers, reminders, Sprint archive, retention, sweepers, search upkeep) run inside core-api; `PENFII_WORKER=0` stops them in one process.
+
+| Work | Runs | Retry and limit | Final state | No double effect by | After a restart | Seen in |
+|---|---|---|---|---|---|---|
+| Outbox fan-out | every 500 ms | next round | none | `ON CONFLICT DO NOTHING` | continues | `doctor` `background` |
+| PostgreSQL consumers (watch, automation, inbox) | every 500 ms | 5 s, doubling to at most 900 s, 12 attempts | `DEAD` | effect and receipt in one transaction | continues | `/readyz`, `events-dead`, `events-retry` |
+| External consumers (search, storage, live Docs and teams) | every 500 ms | the same; 60 s lease, renewed; an outage of the other service is not an attempt | `DEAD` | idempotent | after the lease ends | the same |
+| Web Push | after the Inbox item is stored | 2 s, 10 s | dropped; 404 or 410 removes the subscription; a batch beyond 64 at once is dropped | best effort | **lost** (the Inbox item stays) | log, `doctor` `push` |
+| Invitation mail | in the background; the request waits at most 2 s for it | none | `FAILED` | token hash | **lost**; reads `FAILED` after 150 s | invitation list, `doctor` `mail` |
+| Password-reset and e-mail-change mail | in the background | none | dropped | the newest token wins | lost | log |
+| Reminders | every 15 s | one transaction each; a failed one is tried again in the next pass | `FIRED` or `CANCELED` | row lock | continues | log, `doctor` `background` |
+| Scheduled Sprint archive | every 15 s | every pass, no limit | stays `SCHEDULED` | row lock | continues | log, `doctor` `background` |
+| Automation schedules and runs | every 10 s (approval check every 60 s) | 30 s times the attempt, 5 attempts, 120 s lease | `FAILED`, `PARTIAL` or `BLOCKED` | occurrence key, idempotency key per step | from the first unfinished step | run history, `doctor` `background` |
+| Clean-up (unattached files every 10 min; records, trash, recent items, automation history, MCP records every hour) | timers | next round | none | safe to repeat | continues | log |
+| Search upkeep (1 to 30 s), index count check (600 s), delivery reading (60 s) | timers | next round | none | idempotent | continues | `/readyz`, `search-status` |
+
+Rules for background work (new workers follow them):
+
+- The intent is stored in PostgreSQL before the effect. Work that is not stored is best effort, and the documentation says so.
+- The failure of one item does not stop the others.
+- An effect outside the database is idempotent, or is tried once and its result kept as a state.
+- A retry has a limited number of attempts and delays and ends in a state that can be listed, or it is a clean-up that is safe to repeat.
+- An outage of a service the work depends on is not counted as an attempt of the item.
+- No secret (such as a token) is stored for the sake of a retry.
 
 - **A panic inside one unit of work is that unit's failure.** One event that panics in a consumer is recorded like an error (`last_error_code` is `panic`), is retried with the usual delays, and becomes `DEAD` after 12 attempts (`admin-cli events-dead`); the other events and consumers go on. A panic in one pass of a reminder, Sprint-archive, retention, sweeper or search pass is logged as an error and the pass is retried at the next tick; a Sprint whose archive panics stays scheduled and does not stop the other Sprints.
-- **A panic that gets out of a worker's loop ends the process.** core-api logs it as an error with the worker's name, shuts down in the usual order (HTTP, workers, co-editing, database pool, within the 10 seconds of a stop) and exits with a non-zero status. Nothing restarts a worker inside the process: the container runtime does (`restart: unless-stopped` in the Compose stack). Every panic of the process is also logged through the log with its place (`panic` at `error`).
-- **What to watch.** A restarting core-api shows as a rising restart count (`docker ps`, `docker inspect`) and an error line naming the worker. If it restarts again and again, the cause is data that makes a worker's loop panic every time: read the panic line, fix or remove the data. A process started without a restart policy (a bare binary) simply stays down. Requests in flight are cut when the process ends; delivery, leases and co-editing recover on the next start by design.
+- **A panic that gets out of a worker's loop ends the process.** core-api logs it as an error with the worker's name, shuts down in the usual order (HTTP, workers, database pool, within the 10 seconds of a stop) and exits with a non-zero status. Nothing restarts a worker inside the process: the container runtime does (`restart: unless-stopped` in the Compose stack). Every panic of the process is also logged through the log with its place (`panic` at `error`).
+- **What to watch.** A restarting core-api shows as a rising restart count (`docker ps`, `docker inspect`) and an error line naming the worker. If it restarts again and again, the cause is data that makes a worker's loop panic every time: read the panic line, fix or remove the data. A process started without a restart policy (a bare binary) simply stays down. Requests in flight are cut when the process ends; delivery and leases recover on the next start by design.
 - A panic in a request handler is not a worker failure: that request is answered `500 internal` and logged (the process keeps running); a panic while sending a Web Push or a password-reset mail is logged and nothing else.
-- **Stopping.** The order is: HTTP stops taking connections and finishes its requests (4 s), the workers stop (3 s), the Web Pushes already on their way get 1 s and the rest are cancelled (a push is best effort; the Inbox item is there either way), the co-editing rooms are written, and the database pool closes, all inside the 10 seconds Docker gives a stop. At most 64 batches of pushes are on their way at once; a batch that comes while 64 are still being sent is dropped with a warning.
+- **Stopping.** The order is: HTTP stops taking connections and finishes its requests (4 s), the workers stop (3 s), the Web Pushes and invitation mails already on their way get 1 s and the rest are cancelled (a push is best effort and the Inbox item is there either way; a cancelled invitation mail reads as failed later), and the database pool closes, all inside the 10 seconds Docker gives a stop. At most 64 batches of pushes are on their way at once; a batch that comes while 64 are still being sent is dropped with a warning.
 
 ## Search
 
@@ -200,7 +382,7 @@ Carrying the notices between processes (for example through PostgreSQL `LISTEN/N
 
 Workspace roles are `OWNER`, `ADMIN` and `MEMBER`. Owners and admins manage the workspace in the web app under *Workspace administration*: members and roles, removing members, invitations, team membership and the audit log. Ticket trash and purge are in a project's settings.
 
-The server decides every request from the person's current membership in PostgreSQL, so a change takes effect on the next request; open sockets close when a person's access changes. Sensitive actions (removing a member, disabling an account, purging a ticket, changing MCP policy) need a recent password entry (`PENFII_REAUTH_WINDOW_SECONDS`). Disabling an account ends all its sessions and OAuth grants at once and blocks sign-in. Only an owner invites or grants `OWNER` or `ADMIN`.
+The server decides every request from the person's current membership in PostgreSQL, so a change takes effect on the next request; open sockets close when a person's access changes. Sensitive actions (removing a member, disabling an account, purging a ticket, changing MCP policy) need a recent proof of who the person is (`PENFII_REAUTH_WINDOW_SECONDS`): the password, or a new sign-in at a provider ([what a provider has to send](configuration.md#confirming-again-through-a-provider)). Disabling an account ends all its sessions and OAuth grants at once and blocks sign-in. Only an owner invites or grants `OWNER` or `ADMIN`.
 
 ### Projects and their admins
 

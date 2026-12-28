@@ -3,10 +3,10 @@ import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { holdTicketReadsForTrash, refreshTicket } from '../work/refresh'
 import { useAdminAction } from './useAdminAction'
-import { refreshOwn } from '../work/ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 
 /** "Move to trash" on a Ticket, shown to the Project admin; the Ticket can be restored from Project settings. */
 export function TrashTicketButton({ ticketId, ticketKey, projectId, onDone }: { ticketId: string; ticketKey: string; projectId: string; onDone: () => void }) {

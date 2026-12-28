@@ -285,16 +285,16 @@ const WRITERS: &[(&str, &str)] = &[
     ),
     ("admin.rs::remove_member", "A to the person (route)"),
     (
-        "admin.rs::set_account_disabled",
+        "accounts.rs::set_account_disabled",
         "Session and A to the person on disabling (route)",
     ),
     (
-        "admin.rs::operator_set_account_disabled",
+        "accounts.rs::operator_set_account_disabled",
         "none, another process: the sockets' session check",
     ),
-    ("admin.rs::add_team_member", "A and S to the person"),
+    ("teams/mod.rs::add_team_member", "A and S to the person"),
     (
-        "admin.rs::remove_team_member_reporting",
+        "teams/mod.rs::remove_team_member_reporting",
         "A and S to the person and those cleared from channels",
     ),
     ("conversation/mod.rs::insert_channel", "own write"),
@@ -329,18 +329,22 @@ const WRITERS: &[(&str, &str)] = &[
         "S to the new manager",
     ),
     ("directory/mod.rs::seed_dev", "none: development seed"),
-    ("docs/mod.rs::create_once", "own write; others gain only"),
+    ("docs/create.rs::create_once", "own write; others gain only"),
     (
-        "docs/mod.rs::change_sharing",
+        "docs/sharing.rs::change_sharing",
         "S to every member for the share, to those added and removed for the people (doc_live)",
     ),
-    ("docs/mod.rs::delete", "the open page (doc_live)"),
+    ("docs/delete.rs::delete", "the open page (doc_live)"),
     (
         "docs/recovery.rs::recover_manager",
         "S to the new manager (doc_live)",
     ),
     ("docs/trash.rs::restore", "the open page (doc_live)"),
-    ("docs/trash.rs::purge", "none: already out of sight"),
+    ("docs/trash.rs::purge_in_tx", "none: already out of sight"),
+    (
+        "docs/trash.rs::erase_restored",
+        "none, another process: before a restored service opens",
+    ),
     ("identity/external.rs::act", "own write"),
     ("identity/mod.rs::insert_owned_workspace", "own write"),
     (
@@ -349,16 +353,17 @@ const WRITERS: &[(&str, &str)] = &[
     ),
     ("membership.rs::join_workspace", "own write"),
     (
-        "organization/mod.rs::set_team_archived",
+        "teams/mod.rs::set_team_archived",
         "S to the Team's and its channels' people (team_live)",
     ),
-    ("organization/mod.rs::place_invited_team", "own write"),
-    ("organization/mod.rs::create_team_keyed", "none: gain only"),
+    ("invitations/accept.rs::place_invited_team", "own write"),
+    ("teams/mod.rs::create_team_keyed", "none: gain only"),
     (
         "organization/mod.rs::create_project_keyed",
         "none: gain only",
     ),
     ("project_access.rs::set_grant", "A and S to the person"),
+    ("personal.rs::set_designation", "A and S to the person"),
     (
         "project_access.rs::remove_grant",
         "A and S to the person and those cleared from channels",
@@ -388,24 +393,31 @@ const WRITERS: &[(&str, &str)] = &[
         "S to those who see it, A on trash and restore",
     ),
     (
-        "space_purge.rs::delete_channels",
-        "none: already out of sight",
-    ),
-    ("space_purge.rs::delete_docs", "none: already out of sight"),
-    (
-        "space_purge.rs::delete_project_rows",
+        "space_purge/delete.rs::delete_channels",
         "none: already out of sight",
     ),
     (
-        "ticket_lifecycle.rs::trash_ticket",
+        "space_purge/delete.rs::delete_docs",
+        "none: already out of sight",
+    ),
+    (
+        "space_purge/delete.rs::delete_project_rows",
+        "none: already out of sight",
+    ),
+    (
+        "work/ticket_lifecycle.rs::trash_ticket",
         "the Project's Board sockets; others by the heartbeat's version",
     ),
     (
-        "ticket_lifecycle.rs::restore_from_trash",
+        "work/ticket_lifecycle.rs::restore_from_trash",
         "the Project's Board sockets; others by the heartbeat's version",
     ),
     (
-        "work/move_project.rs::move_to_project",
+        "work/ticket_lifecycle.rs::erase_restored",
+        "none, another process: before a restored service opens",
+    ),
+    (
+        "work/move_project.rs::execute",
         "both Projects' Board sockets; others by the heartbeat's version",
     ),
 ];
@@ -448,6 +460,22 @@ const GATED: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The file without its `#[cfg(test)]` modules; what follows one is read like the rest.
+pub(super) fn without_test_modules(file: &str) -> String {
+    let mut parts = file.split("\n#[cfg(test)]\nmod ");
+    let mut kept = parts.next().unwrap().to_owned();
+    for part in parts {
+        let head = part.split('\n').next().unwrap();
+        // `mod name;` ends on its line, an inline module at the first brace in the first column.
+        let end = if head.ends_with(';') { "\n" } else { "\n}\n" };
+        if let Some((_, after)) = part.split_once(end) {
+            kept.push('\n');
+            kept.push_str(after);
+        }
+    }
+    kept
+}
+
 /// The `file::function` of every statement in `dir` that writes what [`GATED`] names. It reads the SQL as text: a table
 /// name put together at run time would escape it.
 fn writers(
@@ -465,8 +493,7 @@ fn writers(
             continue;
         }
         let file = std::fs::read_to_string(&path).unwrap();
-        let file = file.split("\n#[cfg(test)]\nmod ").next().unwrap();
-        let text = file
+        let text = without_test_modules(&file)
             .split_whitespace()
             .filter(|word| *word != "\\")
             .collect::<Vec<_>>()

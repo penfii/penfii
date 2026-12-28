@@ -11,6 +11,7 @@ const REASONS: Record<string, MessageKey> = {
   'the SMTP server refused the message': 'admin.invite.mailReason.refused',
   'the SMTP server could not take the message now': 'admin.invite.mailReason.later',
   'the SMTP server could not be reached': 'admin.invite.mailReason.unreachable',
+  'the delivery result was not recorded': 'admin.invite.mailReason.notRecorded',
 }
 
 export const mailReasonKey = (error: string | null | undefined): MessageKey => REASONS[error ?? ''] ?? 'admin.invite.mailReason.other'

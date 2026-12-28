@@ -1,6 +1,6 @@
 import type { TicketTemplate } from '@penfii/contracts'
 import { paletteExtensions, type PaletteContext } from '../attention/paletteExtensions'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { CREATE_PANEL } from './panelParam'
 
 /**

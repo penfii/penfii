@@ -172,7 +172,13 @@ mod tests {
         }
 
         tokio::time::advance(Duration::from_secs(122)).await;
-        assert_eq!(small.await.unwrap_err(), "object write deadline elapsed");
+        assert!(
+            small
+                .await
+                .unwrap_err()
+                .to_string()
+                .ends_with("object write deadline elapsed")
+        );
         assert!(futures_util::poll!(&mut large).is_pending());
         gate.release(1);
         large.await.unwrap();

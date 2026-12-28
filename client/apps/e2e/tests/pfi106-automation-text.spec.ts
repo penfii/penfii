@@ -1,20 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import type { APIRequestContext } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 // PFI-106: an automation action's text is the short Markdown field with a variable picker and a preview with example values.
 // The preview reads nothing, runs nothing and sends nothing: the rule stays a draft and no run exists afterwards.
 
 const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 for (const size of [{ name: '390', width: 390, height: 844 }, { name: '320', width: 320, height: 640 }]) {
   test(`at ${size.name}: the variable picker puts a variable at the caret and the preview shows example values only`, async ({ page, request }) => {

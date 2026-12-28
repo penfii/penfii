@@ -19,13 +19,18 @@ test.describe('PFI-021: a sign-out that times out', () => {
     const before = await (await page.request.get('/v1/me')).json() as { id: string; email: string }
     expect(before.email).toBe(accountA.email)
 
+    let serverDone = () => {}
+    const ended = new Promise<void>((resolve) => { serverDone = resolve })
     await page.route('**/v1/session/logout', async (route) => {
       await route.fetch()
+      serverDone()
       await new Promise<never>(() => undefined)
     })
     await page.clock.install()
     await page.getByRole('button', { name: accountA.name }).click()
     await page.getByRole('menu', { name: accountA.name }).getByRole('menuitem', { name: 'Sign out' }).click()
+    // The server has to be done before anything asks it about the session.
+    await ended
     await page.clock.fastForward(10_000)
     await expect(page).toHaveURL(/\/login/)
 

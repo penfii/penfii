@@ -796,3 +796,40 @@ async fn adding_a_team_member_through_mcp_tells_the_person_s_open_screens(pool: 
         );
     }
 }
+
+/// PFI-266: the storage tool gives what the web card shows, to the same people.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn workspace_storage_is_the_web_answer_for_an_owner_only(pool: PgPool) {
+    let env = setup(pool).await;
+    let ws = env.workspace_id;
+    let member_cookie = add_member(&env, "mina@penfii.test", "MEMBER").await;
+    let member = token_for(&env, &member_cookie, "workspace:read admin:read").await;
+    assert_eq!(
+        mcp_err(
+            &env,
+            &member,
+            "workspace_storage",
+            json!({"workspaceId": ws})
+        )
+        .await,
+        "forbidden"
+    );
+    let owner = token_for(&env, &env.owner_cookie, "workspace:read admin:read").await;
+    let mut tool = mcp_ok(
+        &env,
+        &owner,
+        "workspace_storage",
+        json!({"workspaceId": ws}),
+    )
+    .await;
+    let path = format!("/v1/workspaces/{ws}/storage");
+    let mut web = rest(&env, "GET", &path, &env.owner_cookie, None, None)
+        .await
+        .body;
+    // Measured at two moments.
+    for answer in [&mut tool, &mut web] {
+        assert!(answer["measuredAt"].is_string(), "{answer}");
+        answer.as_object_mut().unwrap().remove("measuredAt");
+    }
+    assert_eq!(tool, web);
+}

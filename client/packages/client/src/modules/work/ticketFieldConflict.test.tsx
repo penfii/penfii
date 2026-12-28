@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
-import { queryKeys } from '../../queryKeys'
-import { createQueryClient } from '../../app/queryClient'
+import { queryKeys } from '../../data/queryKeys'
+import { createQueryClient } from '../../data/queryClient'
 import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
@@ -56,6 +56,47 @@ const open = async (client?: ReturnType<typeof createQueryClient>) => {
   return { ...view, estimate }
 }
 const type = (field: HTMLInputElement, value: string) => act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })) })
+
+describe('one Enter saves once, also when the field loses the focus after it', () => {
+  const enter = (field: HTMLInputElement) => act(() => { field.focus(); fireEvent.keyDown(field, { key: 'Enter' }) })
+  const leave = (field: HTMLInputElement) => act(() => { field.focus(); field.blur() })
+
+  it('an estimate refused and then left is not sent a second time; typed again, it is', async () => {
+    api.updateTicket.mockRejectedValue(new ApiError(409, 'version_conflict', 'changed', 'r'))
+    const { estimate } = await open()
+    type(estimate, '8')
+    enter(estimate)
+    await screen.findByRole('alert', { name: 'Someone else changed this ticket first' })
+    leave(estimate)
+    expect(api.updateTicket).toHaveBeenCalledTimes(1)
+    type(estimate, '13')
+    leave(estimate)
+    await waitFor(() => expect(api.updateTicket).toHaveBeenCalledTimes(2))
+    expect(api.updateTicket.mock.calls[1][1]).toMatchObject({ estimate: { value: '13' } })
+  })
+
+  it('an estimate left while its save is still on the way is sent once', async () => {
+    api.updateTicket.mockReturnValue(new Promise(() => undefined))
+    const { estimate } = await open()
+    type(estimate, '8')
+    enter(estimate)
+    leave(estimate)
+    await waitFor(() => expect(api.updateTicket).toHaveBeenCalled())
+    await act(async () => undefined)
+    expect(api.updateTicket).toHaveBeenCalledTimes(1)
+  })
+
+  it('a cleared estimate left while the save is on the way is sent once', async () => {
+    api.updateTicket.mockReturnValue(new Promise(() => undefined))
+    const { estimate } = await open()
+    type(estimate, '')
+    enter(estimate)
+    leave(estimate)
+    await waitFor(() => expect(api.updateTicket).toHaveBeenCalled())
+    await act(async () => undefined)
+    expect(api.updateTicket).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('a field typed into while it changes elsewhere saves against what the person saw (M63)', () => {
   it('an estimate typed over an estimate changed elsewhere is saved against the revision it was typed on, so the conflict shows both', async () => {

@@ -27,9 +27,9 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::error::CoreError;
-use crate::plan_fields::{format_hundredths, parse_hundredths};
 use crate::planning::{SPRINT_COLUMNS, sprint_from, visible};
 use crate::project_role::require_project_role;
+use crate::work::plan_fields::{format_hundredths, parse_hundredths};
 
 const SCOPE: &str = "VISIBLE_TICKETS";
 const VELOCITY_DEFAULT: i64 = 6;
@@ -651,7 +651,9 @@ pub async fn sprint_report(
     actor_id: Uuid,
     sprint_id: Uuid,
 ) -> Result<SprintReport, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let sprint = load_sprint(&mut tx, sprint_id).await?;
     require_project_role(&mut tx, sprint.project_id, actor_id, false).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")

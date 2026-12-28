@@ -19,8 +19,20 @@
 .table-scroll { max-width: 100%; overflow-x: auto; }
 
 .stack { display: grid; gap: var(--space-3); align-content: start; }
+/* The gap is the only space between the blocks of a stack, and a button keeps its own width (UI-1 C-5, C-6).
+   Settings cards keep the spacing their pages give them. */
+.stack:not(.settings-card) > :is(p, .field, .dialog-actions) { margin: 0; }
+.stack > button { justify-self: start; }
 .cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
 @media (pointer: coarse) {
   .form-grid :is(input, select, textarea), .stack :is(input, select, textarea) { min-height: var(--control-h-coarse); font-size: 1rem; }
 }
+
+/* A sticky row must not hide what takes the focus (UI-1 C-9): a field scrolls clear of the Save rows at a region's bottom edge,
+   and of the bars at a Doc's and a Ticket's top. On the fields, so it holds whichever box is the one that scrolls. */
+:is(:has(> .settings-actions), .profile-layout, :has(> .automation-builder-foot), :has(> .org-edit-changes), .dialog-body) :is(input, select, textarea, [contenteditable="true"]) {
+  scroll-margin-bottom: 5rem;
+}
+.doc-markdown-editor :is(input, textarea, [contenteditable="true"]) { scroll-margin-top: calc(var(--doc-topbar-h, 60px) + 3rem); }
+.ticket-panel :is(input, select, textarea, [contenteditable="true"]) { scroll-margin-top: 6rem; }

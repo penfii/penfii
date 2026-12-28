@@ -12,7 +12,7 @@ export function OpenChildrenNote({ summary, short = false }: { summary: Ticket['
   const { t } = useI18n()
   const open = openChildCount(summary)
   if (open === 0) return null
-  return <p className="board-note" role="note">{t(short ? 'work.children.openShort' : 'work.children.openNote', { count: String(open) })}</p>
+  return <p className="board-note" role="note">{t(short ? 'work.children.openShort' : 'work.children.openNote', { count: open })}</p>
 }
 
 /**

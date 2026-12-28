@@ -22,7 +22,7 @@ const onManualUnread = vi.fn()
 function Where() {
   return <output data-testid="where">{useLocation().search}</output>
 }
-function row() {
+function row(patch: Partial<Message> = {}) {
   localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -31,7 +31,7 @@ function row() {
           <Where />
           <Routes>
             <Route path="/w/:workspaceId/c/:conversationId" element={
-              <MessageRow message={message} currentUserId="u1" names={{}} scrollRoot={null} onVisible={() => undefined} onMessage={() => undefined} onNotFound={() => undefined} onManualUnread={onManualUnread} />
+              <MessageRow message={{ ...message, ...patch }} currentUserId="u1" names={{}} scrollRoot={null} onVisible={() => undefined} onMessage={() => undefined} onNotFound={() => undefined} onManualUnread={onManualUnread} />
             } />
           </Routes>
         </I18nProvider>
@@ -80,6 +80,17 @@ describe('a message on a phone', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Mark unread from here' }))
     expect(onManualUnread).toHaveBeenCalledWith(2)
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  // UI-3 H-2: the sheet gave the focus back to the message's button after the edit box had taken it, so no keyboard.
+  it('puts the focus into the edit box when Edit is chosen', () => {
+    const view = row({ bodyMd: 'hello' })
+    const actions = view.container.querySelector('.message-more') as HTMLElement
+    actions.focus()
+    fireEvent.click(actions)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    act(() => { vi.advanceTimersByTime(100) })
+    expect(document.activeElement).toBe(screen.getByRole('textbox'))
   })
 
   it('moves to the Ticket form first and closes the sheet after: a sheet that closes first has its Back undo the move (S2)', async () => {

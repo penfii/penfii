@@ -28,3 +28,12 @@ describe('a nested checklist (L10)', () => {
     expect(nested).toBeGreaterThanOrEqual(1.2)
   })
 })
+
+// UI-1-R-5: the phone's 24px size for checkboxes one can press also drew the read-only boxes of a text, out of line.
+describe('a checklist on a phone', () => {
+  it('draws the read-only box at the size of its text', () => {
+    const rule = /\.mobile-shell \.md-body input\[type="checkbox"\]:disabled\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(rule).toMatch(/width:\s*1rem/)
+    expect(rule).toMatch(/height:\s*1rem/)
+  })
+})

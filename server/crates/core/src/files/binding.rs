@@ -102,23 +102,73 @@ pub(crate) async fn validate_markdown_uploads(
     Ok(())
 }
 
-/// Marks files deleted for good (a later upload of the same key can never revive them) and cancels
-/// their intake work. The object is not removed here: the same transaction records
+/// The files that were bound to deleted rows: those that nothing else names any more are retired (their objects go after
+/// the commit); a file another page, message, comment or Ticket still names is left alone.
+pub(crate) async fn retire_unreferenced(
+    conn: &mut PgConnection,
+    candidates: &[Uuid],
+) -> Result<i64, CoreError> {
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    let free: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT f FROM unnest($1::uuid[]) AS f
+         WHERE NOT EXISTS (SELECT 1 FROM penfii.message_attachments WHERE file_id = f)
+           AND NOT EXISTS (SELECT 1 FROM penfii.ticket_attachments WHERE file_id = f)
+           AND NOT EXISTS (SELECT 1 FROM penfii.doc_page_files WHERE file_id = f)
+           AND NOT EXISTS (SELECT 1 FROM penfii.doc_comment_files WHERE file_id = f)
+           AND NOT EXISTS (SELECT 1 FROM penfii.doc_version_files WHERE file_id = f)
+           AND NOT EXISTS (SELECT 1 FROM penfii.message_version_files WHERE file_id = f)",
+    )
+    .bind(candidates)
+    .fetch_all(&mut *conn)
+    .await?;
+    retire(conn, &free).await?;
+    Ok(free.len() as i64)
+}
+
+/// What a deleted message held: its own rows go, the versions' too (there is no restoring a message), and the files that
+/// nothing else names are retired. The caller holds the conversation and the message; the file rows are locked here, so
+/// that an attach on its way sees them bound or retired, never in between.
+pub(crate) async fn release_message_files(
+    conn: &mut PgConnection,
+    message_id: Uuid,
+) -> Result<(), CoreError> {
+    let files: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.files
+         WHERE id IN (SELECT file_id FROM penfii.message_attachments WHERE message_id = $1
+                      UNION SELECT file_id FROM penfii.message_version_files WHERE message_id = $1)
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(message_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    for table in ["message_attachments", "message_version_files"] {
+        sqlx::query(&format!("DELETE FROM penfii.{table} WHERE message_id = $1"))
+            .bind(message_id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    retire_unreferenced(conn, &files).await?;
+    Ok(())
+}
+
+/// Marks files deleted for good (a later upload of the same key can never revive them), drops their
+/// names and cancels their intake work. The object is not removed here: the same transaction records
 /// `storage.file_delete`, and the storage consumer deletes the object after commit. The key is
 /// unique to the uploaded object and never reused.
-/// Returned keys are the objects that were retired; callers do not delete them themselves.
-pub(crate) async fn retire(
-    conn: &mut PgConnection,
-    ids: &[Uuid],
-) -> Result<Vec<String>, CoreError> {
+pub(crate) async fn retire(conn: &mut PgConnection, ids: &[Uuid]) -> Result<(), CoreError> {
     if ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "UPDATE penfii.files
-         SET deleted_at = now(), generation = generation + 1
+         SET deleted_at = now(), generation = generation + 1, filename = ''
          WHERE id = ANY($1) AND deleted_at IS NULL
-         RETURNING id, workspace_id, storage_key",
+         RETURNING id, workspace_id",
     )
     .bind(ids)
     .fetch_all(&mut *conn)
@@ -131,7 +181,7 @@ pub(crate) async fn retire(
     .bind(ids)
     .execute(&mut *conn)
     .await?;
-    for (id, workspace_id, _) in &rows {
+    for (id, workspace_id) in &rows {
         // The consumer reads the row. Facts stay empty: a key in the event could name the wrong object.
         events::emit_simple(
             conn,
@@ -144,5 +194,5 @@ pub(crate) async fn retire(
         )
         .await?;
     }
-    Ok(rows.into_iter().map(|(_, _, key)| key).collect())
+    Ok(())
 }

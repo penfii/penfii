@@ -445,7 +445,7 @@ async fn a_mirror_follows_the_lifecycle_of_its_source(pool: PgPool) {
         .await
         .unwrap();
     drop(conn);
-    penfii_core::ticket_lifecycle::purge_ticket(&world.pool, None, world.owner_id, ticket_id)
+    penfii_core::work::ticket_lifecycle::purge_ticket(&world.pool, world.owner_id, ticket_id)
         .await
         .unwrap();
     let left: i64 =
@@ -769,4 +769,152 @@ async fn a_mirror_drag_is_refused_without_rights_and_changes_nothing(pool: PgPoo
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
+}
+
+/// UI-1-S-15: Mirror cards find their neighbour by the rank as a number too.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_mirror_card_goes_where_it_is_put_whatever_the_ranks_look_like(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let owner = world.owner_cookie.clone();
+    let (a, _) = new_project(world, ws, "Source").await;
+    let (b, b_flow) = new_project(world, ws, "Target").await;
+    let column_id = initial(&b_flow);
+    let ranks = [
+        "-999", "9", "10", "999", "1000", "9216", "9728.5", "10240", "100000",
+    ];
+    let (mut ids, mut mirrors) = (Vec::new(), Vec::new());
+    for rank in ranks {
+        let id = ticket(world, &a, rank).await;
+        let (status, made) = mirror(world, &owner, &id, &b, &column_id).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let mirror_id = made["id"].as_str().unwrap().to_owned();
+        sqlx::query("UPDATE penfii.ticket_mirrors SET sort_key=$2::numeric WHERE id=$1::uuid")
+            .bind(&mirror_id)
+            .bind(rank)
+            .execute(&world.pool)
+            .await
+            .unwrap();
+        ids.push(id);
+        mirrors.push(mirror_id);
+    }
+    let mut order = ids.clone();
+    let count = ids.len();
+    for step in 0..60 {
+        let mover = (step * 5 + 2) % count;
+        let anchor = (step * 2 + step / count + 1) % count;
+        let kind = ["beforeId", "afterId", "first", "last"][step % 4];
+        if anchor == mover && step % 4 < 2 {
+            continue;
+        }
+        let placement = if step % 4 < 2 {
+            json!({ kind: ids[anchor] })
+        } else {
+            json!({"position": kind})
+        };
+        let (status, value) = send(
+            world,
+            "PATCH",
+            &owner,
+            &format!("/v1/tickets/{}/mirrors/{}", ids[mover], mirrors[mover]),
+            Some(json!({"placement": placement})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        order.retain(|id| *id != ids[mover]);
+        let near = order.iter().position(|id| *id == ids[anchor]);
+        let at = match step % 4 {
+            0 => near.unwrap(),
+            1 => near.unwrap() + 1,
+            2 => 0,
+            _ => order.len(),
+        };
+        order.insert(at, ids[mover].clone());
+        let shown = board(world, &owner, &b).await;
+        assert_eq!(
+            mirror_ids(column(&shown, &column_id)),
+            order,
+            "step {step}: {mover} {placement}"
+        );
+    }
+}
+
+/// UI-1-S-15: the Mirror rank spread anew after one gap was split too often, and two people moving Mirror cards at once.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn mirror_cards_keep_their_order_through_a_rebalance_and_two_movers(pool: PgPool) {
+    const COUNT: usize = 12;
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let owner = world.owner_cookie.clone();
+    let (a, _) = new_project(world, ws, "Source").await;
+    let (b, b_flow) = new_project(world, ws, "Target").await;
+    let column_id = initial(&b_flow);
+    let (mut ids, mut mirrors) = (Vec::new(), Vec::new());
+    for n in 0..COUNT {
+        let id = ticket(world, &a, &format!("h{n}")).await;
+        let (status, made) = mirror(world, &owner, &id, &b, &column_id).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        mirrors.push(made["id"].as_str().unwrap().to_owned());
+        ids.push(id);
+    }
+    let drag = |mover: usize, anchor: usize, after: bool| {
+        let url = format!("/v1/tickets/{}/mirrors/{}", ids[mover], mirrors[mover]);
+        let key = if after { "afterId" } else { "beforeId" };
+        let body = json!({"placement": { key: ids[anchor] }});
+        let owner = owner.clone();
+        async move {
+            let (status, value) = send(world, "PATCH", &owner, &url, Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+        }
+    };
+    let place = |order: &mut Vec<usize>, (mover, anchor, after): (usize, usize, bool)| {
+        order.retain(|n| *n != mover);
+        let at = order.iter().position(|n| *n == anchor).unwrap() + usize::from(after);
+        order.insert(at, mover);
+    };
+    let expected = |order: &[usize]| order.iter().map(|n| ids[*n].clone()).collect::<Vec<_>>();
+    let shown = || async { mirror_ids(column(&board(world, &owner, &b).await, &column_id)) };
+    let version = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT version::int8 FROM penfii.ticket_mirrors WHERE ticket_id=$1::uuid",
+        )
+        .bind(&ids[5])
+        .fetch_one(&world.pool)
+        .await
+        .unwrap()
+    };
+
+    let mut order: Vec<usize> = (0..COUNT).collect();
+    let before = version().await;
+    // The gap after the ninth card (9216 to 10240) is split until it cannot be split any more.
+    for step in 0..36 {
+        let turn = (step % 2, 8, true);
+        drag(turn.0, turn.1, turn.2).await;
+        place(&mut order, turn);
+        assert_eq!(shown().await, expected(&order), "halving {step}");
+    }
+    assert!(version().await > before, "the ranks were never spread out");
+
+    for round in 0..4 {
+        let turns = [
+            (order[COUNT - 1], order[5], false),
+            (order[0], order[4], true),
+        ];
+        tokio::join!(
+            drag(turns[0].0, turns[0].1, turns[0].2),
+            drag(turns[1].0, turns[1].1, turns[1].2),
+        );
+        let now = shown().await;
+        order = [turns, [turns[1], turns[0]]]
+            .into_iter()
+            .map(|turns| {
+                let mut after = order.clone();
+                for turn in turns {
+                    place(&mut after, turn);
+                }
+                after
+            })
+            .find(|after| expected(after) == now)
+            .unwrap_or_else(|| panic!("round {round}: {now:?}"));
+    }
 }

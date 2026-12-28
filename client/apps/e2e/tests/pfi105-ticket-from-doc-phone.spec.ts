@@ -1,23 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import type { APIRequestContext, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 // PFI-105 on a phone: the selection pair sits below the selection (the native handles stay usable), the form is the
 // existing full-screen create flow, and Back returns to the Doc with what was typed kept. Skipped in Firefox, which cannot
 // emulate a mobile device in Playwright.
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 test.skip(({ browserName }) => browserName === 'firefox', 'Playwright does not emulate a mobile device in Firefox')
-
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T>(request: APIRequestContext, method: 'GET' | 'POST', path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.ok(), `${method} ${path} -> ${response.status()}: ${text}`).toBe(true)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 async function select(page: Page, wanted: string) {
   await expect(page.locator('.doc-content')).toContainText(wanted)

@@ -358,6 +358,17 @@ describe('slash menu', () => {
     expect(screen.getByRole('option', { name: /Template/ })).toBeTruthy()
   })
 
+  it('draws attach as the line icon of the composer, not as an emoji, in the short row and in the toolbar', () => {
+    const files: FileProvider = { canAttach: true, upload: async () => ({ id: ALICE, name: 'x', kind: 'file' as const }) }
+    for (const toolbar of ['compact', 'full'] as const) {
+      renderWithProviders(<Host toolbar={toolbar} files={files} />)
+      const attach = screen.getByRole('button', { name: /Attach/ })
+      expect(attach.querySelector('svg')).toBeTruthy()
+      expect(attach.textContent).toBe('')
+      cleanup()
+    }
+  })
+
   it('offers Attach a file in a short box whose host owns the attach, and presses the host\'s own button (C-2)', () => {
     const hostAttach = vi.fn()
     renderWithProviders(<Host toolbar="compact" attach={<button type="button" aria-label="Host attach" onClick={hostAttach} />} />)
@@ -1074,6 +1085,8 @@ describe('restricted references (CONTRACT.md 4)', () => {
     renderWithProviders(<Host conflict={{ onReapply, onDiscard }} />)
     const alert = screen.getByRole('alert')
     expect(alert.textContent).toContain('What you wrote is still here')
+    // UI-4 P-1: the reason is where the person is, not only above a long text.
+    expect(document.activeElement).toBe(alert)
     fireEvent.click(within(alert).getByRole('button', { name: 'Discard my changes…' }))
     expect(onDiscard).not.toHaveBeenCalled()
     const confirm = within(alert).getByRole('button', { name: 'Discard my changes and load the latest' })

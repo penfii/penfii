@@ -1,24 +1,21 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { isApiError, newIdempotencyKey } from '@penfii/api-client'
+import { newIdempotencyKey } from '@penfii/api-client'
 import type { Ticket } from '@penfii/contracts'
 import { Button, Dialog, Field, Select } from '../../design/ui'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { api } from '../../api'
 import { projectLabel } from '../../format'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
+import { refusalKey } from '../../ui/errorText'
 import { liveProjects } from '../spaces/lifecycle'
 
-function errorKey(cause: unknown): MessageKey {
-  const code = isApiError(cause) ? cause.code : ''
-  if (code === 'mirror_exists' || code === 'mirror_same_project' || code === 'source_not_live' || code === 'target_project_archived') return `work.mirror.error.${code}`
-  if (isApiError(cause) && (cause.status === 403 || cause.status === 404)) return 'work.mirror.error.notAllowed'
-  return 'work.mirror.error.generic'
-}
+const WORDED = ['mirror_exists', 'mirror_same_project', 'source_not_live', 'target_project_archived'] as const
+const errorKey = (cause: unknown): MessageKey => refusalKey(cause, 'work.mirror.error', WORDED)
 
 /** The Mirror dialog, opened from the Ticket's More (⋯) menu: show the Ticket on another Project's Board. */
 export function MirrorTicketDialog({ ticket, workspaceId, sourceStatusName, onClose }: { ticket: Ticket; workspaceId: string; sourceStatusName: string; onClose: () => void }) {
@@ -60,7 +57,7 @@ export function MirrorTicketDialog({ ticket, workspaceId, sourceStatusName, onCl
 
   return (
     <Dialog open title={t('work.mirror.title', { key: ticket.key })} onClose={onClose}>
-      <form onSubmit={(event) => void submit(event)}>
+      <form className="stack" onSubmit={(event) => void submit(event)}>
         <p className="hint">{t('work.mirror.lead')}</p>
         <dl className="mirror-source">
           <dt>{t('work.mirror.sourceProject')}</dt>

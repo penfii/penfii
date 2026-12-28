@@ -52,7 +52,9 @@ pub async fn for_doc(
         .map(paging::decode_cursor_hex)
         .transpose()?;
     let mut conn = pool.acquire().await?;
-    if !visibility::docs(&mut conn, actor, &[doc_id])
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    if !visibility::docs(&mut tx, actor, &[doc_id])
         .await?
         .contains(&doc_id)
     {
@@ -62,7 +64,7 @@ pub async fn for_doc(
         "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
     )
     .bind(doc_id)
-    .fetch_optional(&mut *conn)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(CoreError::NotFound)?;
     // Live sources only, newest first; at most CAP candidates are looked at.
@@ -83,7 +85,7 @@ pub async fn for_doc(
     .bind(workspace)
     .bind(&kind)
     .bind(CAP)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await?;
     let mut readable: Vec<(String, Uuid, DateTime<Utc>)> = Vec::new();
     for chunk in rows.chunks(500) {
@@ -97,8 +99,8 @@ pub async fn for_doc(
                 tickets.push(id);
             }
         }
-        let ok_docs = visibility::docs(&mut conn, actor, &docs).await?;
-        let ok_tickets = visibility::tickets(&mut conn, actor, &tickets).await?;
+        let ok_docs = visibility::docs(&mut tx, actor, &docs).await?;
+        let ok_tickets = visibility::tickets(&mut tx, actor, &tickets).await?;
         for r in chunk {
             let id: Uuid = r.try_get("id")?;
             let k: String = r.try_get("kind")?;
@@ -126,9 +128,9 @@ pub async fn for_doc(
                 "SELECT title, project_id, parent_id FROM penfii.doc_pages WHERE id=$1",
             )
             .bind(id)
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut *tx)
             .await?;
-            let path = readable_parent_titles(&mut conn, actor, row.try_get("parent_id")?).await?;
+            let path = readable_parent_titles(&mut tx, actor, row.try_get("parent_id")?).await?;
             items.push(json!({
                 "sourceKind": "DOC", "sourceId": id, "title": row.try_get::<String, _>("title")?,
                 "context": {"projectId": row.try_get::<Option<Uuid>, _>("project_id")?, "parentTitlePath": path},
@@ -138,7 +140,7 @@ pub async fn for_doc(
             let row =
                 sqlx::query("SELECT title, public_key, project_id FROM penfii.tickets WHERE id=$1")
                     .bind(id)
-                    .fetch_one(&mut *conn)
+                    .fetch_one(&mut *tx)
                     .await?;
             items.push(json!({
                 "sourceKind": "TICKET", "sourceId": id, "title": row.try_get::<String, _>("title")?,
@@ -168,7 +170,8 @@ async fn incoming(
     limit: Option<i64>,
 ) -> Result<Value, CoreError> {
     let limit = paging::require_limit(limit, 20, 50, "limit is 1 to 50")?;
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let readable = if target_kind == "DOC" {
         visibility::docs(&mut conn, actor, &[target_id]).await?
     } else {

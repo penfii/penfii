@@ -30,7 +30,7 @@ export function describeTrigger(trigger: Trigger, t: T): string | null {
     case 'EVENT': return trigger.eventKind ? t('automation.sentence.whenEvent', { what: t(`automation.event.${trigger.eventKind}` as MessageKey) }) : null
     case 'SCHEDULE': return t('automation.sentence.whenTime', { what: `${t(`automation.every.${trigger.every.kind}` as MessageKey)} ${trigger.time}` })
     case 'DUE_DATE': return t('automation.sentence.whenTime', { what: `${t(`automation.due.${trigger.when.kind}` as MessageKey)} ${trigger.time}` })
-    case 'MANUAL': return t('automation.sentence.whenManual', { what: trigger.buttonLabel || t('automation.trigger.MANUAL') })
+    case 'MANUAL': return trigger.buttonLabel ? t('automation.sentence.whenManual', { what: trigger.buttonLabel }) : t('automation.sentence.whenManualPlain')
   }
 }
 
@@ -56,10 +56,12 @@ export function describeCondition(condition: Condition, t: T, nameOf?: NameOf): 
     return `${t(`automation.group.${condition.op}.words` as MessageKey)} (${parts.join(', ')})`
   }
   if (isNot(condition)) return `${t('automation.condition.not')} ${describeCondition(condition.not, t, nameOf)}`
-  // A bare id says nothing to a person: without its name (a removed status, several Projects) the sentence says so.
-  const valueWord = (v: unknown) => nameOf?.(condition.field, String(v)) ?? word(`automation.value.${String(v)}`, ID.test(String(v)) ? t('automation.sentence.chosen') : String(v), t)
-  const value = condition.variable ? `{{${condition.variable}}}` : Array.isArray(condition.value) ? condition.value.map(valueWord).join('/') : condition.value === undefined ? '' : valueWord(condition.value)
   const known = FIELDS.find((f) => f.id === condition.field)
+  // A bare id says nothing to a person: without its name (a removed status, several Projects) the sentence says so.
+  // Only an option of the field has a text in the catalog; asking for any other key is an error on the console.
+  const valueWord = (v: unknown) => nameOf?.(condition.field, String(v))
+    ?? (known?.options?.includes(String(v)) ? word(`automation.value.${String(v)}`, String(v), t) : ID.test(String(v)) ? t('automation.sentence.chosen') : String(v))
+  const value = condition.variable ? `{{${condition.variable}}}` : Array.isArray(condition.value) ? condition.value.map(valueWord).join('/') : condition.value === undefined ? '' : valueWord(condition.value)
   const field = known ? t(known.label) : condition.field
   // This ticket is what a rule reads unless it says otherwise; another context is named first.
   const context = condition.context && condition.context !== 'CURRENT' ? `${t(`automation.context.${condition.context}` as MessageKey)} ` : ''
@@ -81,7 +83,7 @@ export function describeBranch(branch: Branch, index: number, definition: Defini
   return `${prefix}${t(branch.else ? 'automation.sentence.elseBranch' : 'automation.sentence.noCondition')} ${then}`
 }
 
-const PARAM_LABELS: Record<string, MessageKey> = {
+export const PARAM_LABELS: Record<string, MessageKey> = {
   text: 'automation.param.text', title: 'automation.param.title', description: 'automation.param.description',
   priority: 'automation.field.priority', dueOn: 'automation.field.dueOn', statusId: 'automation.param.statusId',
   assigneeId: 'automation.param.assignee', reason: 'automation.param.reason', comment: 'automation.param.transitionComment',

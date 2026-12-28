@@ -608,6 +608,160 @@ pub static OPERATIONS: &[Operation] = &[
     .since("S3"),
 ];
 
+/// `?toolsets=core` (PFI-229): the tools of the everyday work, picked by what people do and by how often each is called.
+pub const CORE_TOOLS: &[&str] = &[
+    "workspace_list",
+    "workspace_overview",
+    "workspace_web_only",
+    "search",
+    "member_search",
+    "me_get",
+    "project_get",
+    "project_workflow",
+    "project_ticket_types",
+    "label_list",
+    "ticket_get",
+    "ticket_by_key",
+    "ticket_list",
+    "ticket_children_list",
+    "ticket_comments_list",
+    "ticket_attachment_list",
+    "ticket_transition_options",
+    "ticket_create",
+    "ticket_update",
+    "ticket_change_status",
+    "ticket_comment",
+    "dependency_list",
+    "dependency_add",
+    "work_list",
+    "doc_tree",
+    "doc_get",
+    "doc_create",
+    "doc_text_edit",
+    "doc_save",
+    "doc_comment_list",
+    "doc_comment_create",
+    "conversation_changes_list",
+    "message_list",
+    "thread_messages_list",
+    "message_send",
+    "inbox_list",
+];
+
+/// Listed whatever is selected: they find the ids every other tool needs, and say what is only done in the web app.
+pub const ALWAYS_LISTED: &[&str] = &[
+    "workspace_list",
+    "workspace_overview",
+    "workspace_web_only",
+    "search",
+];
+
+/// The toolsets a connection can name, in the order they are told.
+const SELECTABLE: [Toolset; 13] = [
+    Toolset::Search,
+    Toolset::Workspace,
+    Toolset::Member,
+    Toolset::Ticket,
+    Toolset::Project,
+    Toolset::Doc,
+    Toolset::Conversation,
+    Toolset::File,
+    Toolset::Plan,
+    Toolset::Automation,
+    Toolset::Personal,
+    Toolset::Org,
+    Toolset::Admin,
+];
+
+const MAX_TOOLSET_NAMES: usize = 20;
+
+/// What `?toolsets=` narrows `tools/list` to. It is a way of showing the catalog, not a permission: `tools/call`
+/// does not look at it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    core: bool,
+    sets: Vec<Toolset>,
+}
+
+impl Selection {
+    /// Every name a `toolsets` value may hold.
+    pub fn names() -> Vec<&'static str> {
+        ["core", "all"]
+            .into_iter()
+            .chain(SELECTABLE.iter().map(|set| set.as_str()))
+            .collect()
+    }
+
+    /// `values` is what each `toolsets` key of the address holds. `Ok(None)` is the whole list; an unknown name, a
+    /// repeated key or too many names is an error, so that a mistyped address does not look like it worked.
+    pub fn parse(values: &[String]) -> Result<Option<Self>, UnknownToolset> {
+        let value = match values {
+            [] => return Ok(None),
+            [value] => value,
+            _ => return Err(UnknownToolset),
+        };
+        let names: Vec<&str> = value.split(',').filter(|name| !name.is_empty()).collect();
+        if names.len() > MAX_TOOLSET_NAMES {
+            return Err(UnknownToolset);
+        }
+        let (mut core, mut all, mut sets) = (false, false, Vec::new());
+        for name in &names {
+            match *name {
+                "core" => core = true,
+                "all" => all = true,
+                name => sets.push(
+                    *SELECTABLE
+                        .iter()
+                        .find(|set| set.as_str() == name)
+                        .ok_or(UnknownToolset)?,
+                ),
+            }
+        }
+        if all || names.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self { core, sets }))
+    }
+
+    pub fn lists(&self, op: &Operation) -> bool {
+        ALWAYS_LISTED.contains(&op.tool)
+            || (self.core && CORE_TOOLS.contains(&op.tool))
+            || self.sets.contains(&op.toolset)
+    }
+
+    /// The sentence added to the server instructions, so that a model knows the list is not all there is.
+    pub fn sentence(&self) -> String {
+        let listed = SELECTABLE
+            .iter()
+            .filter(|set| self.sets.contains(set))
+            .map(|set| set.as_str());
+        let listed: Vec<&str> = self
+            .core
+            .then_some("core")
+            .into_iter()
+            .chain(listed)
+            .collect();
+        let others: Vec<&str> = SELECTABLE
+            .iter()
+            .filter(|set| !self.sets.contains(set))
+            .map(|set| set.as_str())
+            .collect();
+        let others = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" Other toolsets: {}.", others.join(", "))
+        };
+        format!(
+            "This connection lists only the toolsets: {}.{others} To see them the person changes the server URL.",
+            listed.join(", ")
+        )
+    }
+}
+
+/// A `toolsets` value that cannot be followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownToolset;
+
 /// Every operation: the core set above plus one slice per domain module (`domains`).
 pub fn all() -> &'static [&'static Operation] {
     static ALL: std::sync::OnceLock<Vec<&'static Operation>> = std::sync::OnceLock::new();

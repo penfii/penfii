@@ -1434,6 +1434,8 @@ async fn a_closed_connection_gives_its_place_back(pool: PgPool) {
         panic!("a second stream")
     };
     assert_eq!(busy.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(busy.body["error"]["data"]["retryAfterSeconds"], 60);
+    assert_eq!(busy.header("retry-after"), Some("60"));
 
     // The client goes away; the task behind the stream notices that nobody reads and ends.
     drop(stream);

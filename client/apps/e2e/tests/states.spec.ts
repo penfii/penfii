@@ -16,6 +16,9 @@ test.describe('FEA-097: a failed load says so and can be retried', () => {
     await logIn(page, accountA.email)
     // The page after sign-in reads the Docs tree too. Leave it before the answers are faked, so that it cannot use one up.
     await page.goto('about:blank')
+    // No notices: a `docs.changed` (PFI-276) that came between the two failures and the click would read the list again
+    // and take the error away. The person's socket is opened and stays silent.
+    await page.routeWebSocket(/\/v1\/ws\/user/, () => {})
 
     let failures = 2
     await page.route(new RegExp(`/v1/workspaces/${workspaceId}/docs/tree`), async (route) => {

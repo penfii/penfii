@@ -5,6 +5,7 @@
 //! releases.
 
 use axum::http::StatusCode;
+use penfii_core::teams;
 use penfii_core::{admin, membership};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -398,9 +399,18 @@ async fn repeated_and_concurrent_removals_leave_nothing_behind(pool: PgPool) {
                 env.owner.id,
                 w.direct,
                 w.pat.id,
-                "EDITOR"
+                "EDITOR",
+                None
             ),
-            admin::add_team_member(&pool, env.owner.id, env.ws, w.team, w.pat.id, "MEMBER"),
+            teams::add_team_member(
+                &pool,
+                env.owner.id,
+                env.ws,
+                w.team,
+                w.pat.id,
+                "MEMBER",
+                None
+            ),
             penfii_core::docs::set_participants(
                 &pool,
                 w.buddy.id,

@@ -8,8 +8,8 @@ export function BlockedChip({ ticket }: { ticket: WorkTicket }) {
   if (open === 0) return null
   const waiting = ticket.stateCategory === 'NOT_STARTED' || ticket.stateCategory === 'IN_PROGRESS'
   return (
-    <span className={waiting ? 'blocked-chip' : 'blocked-chip recheck'} title={t(waiting ? 'work.card.blockedHelp' : 'work.card.recheckHelp', { count: String(open) })}>
-      {t(waiting ? 'work.card.blocked' : 'work.card.recheck', { count: String(open) })}
+    <span className={waiting ? 'blocked-chip' : 'blocked-chip recheck'} title={t(waiting ? 'work.card.blockedHelp' : 'work.card.recheckHelp', { count: open })}>
+      {t(waiting ? 'work.card.blocked' : 'work.card.recheck', { count: open })}
     </span>
   )
 }

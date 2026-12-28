@@ -9,7 +9,7 @@ use penfii_contracts::{
     AcceptInvitationRequest, CreateInvitationRequest, CreateWorkspaceRequest, ServerInfo,
     ServerLimits,
 };
-use penfii_core::organization;
+use penfii_core::{invitations, organization};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -67,6 +67,7 @@ async fn server_info(State(state): State<AppState>) -> Json<ServerInfo> {
     Json(ServerInfo {
         api_version: "penfii.chat.v1".to_string(),
         features,
+        mcp_url: state.mcp.as_ref().map(|mcp| mcp.oauth.resource()),
         limits: ServerLimits {
             message_body_max_bytes: state.limits.message_body_max_bytes,
             file_max_bytes: state.limits.file_max_bytes,
@@ -111,7 +112,7 @@ async fn create_invitation(
     Body(body): Body<CreateInvitationRequest>,
 ) -> Result<Response, ApiError> {
     let key = optional_idempotency_key(&headers)?;
-    let invitation = organization::create_invitation(
+    let invitation = invitations::create_invitation(
         &state.pool,
         &state.limits,
         state.mailer.as_deref(),
@@ -136,7 +137,7 @@ async fn reissue_invitation(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let key = optional_idempotency_key(&headers)?;
-    let invitation = organization::reissue_invitation(
+    let invitation = invitations::reissue_invitation(
         &state.pool,
         &state.limits,
         state.mailer.as_deref(),
@@ -159,7 +160,7 @@ async fn preview_invitation(
     State(state): State<AppState>,
     Body(body): Body<InvitationTokenRequest>,
 ) -> Result<Response, ApiError> {
-    let preview = organization::preview_invitation(&state.pool, &body.token).await?;
+    let preview = invitations::preview_invitation(&state.pool, &body.token).await?;
     Ok(Json(preview).into_response())
 }
 
@@ -169,7 +170,7 @@ async fn accept_invitation(
     Body(body): Body<AcceptInvitationRequest>,
 ) -> Result<Response, ApiError> {
     let session = session.map(|Session(session)| session);
-    let accepted = organization::accept_invitation(
+    let accepted = invitations::accept_invitation(
         &state.pool,
         &body.token,
         &body.display_name,
@@ -185,6 +186,8 @@ async fn accept_invitation(
 struct UpdateWorkspaceBody {
     name: Option<String>,
     time_zone: Option<String>,
+    #[serde(default)]
+    expected: Option<penfii_contracts::ExpectedWorkspace>,
 }
 
 async fn update_workspace(
@@ -199,6 +202,7 @@ async fn update_workspace(
         id,
         body.name.as_deref(),
         body.time_zone.as_deref(),
+        body.expected.as_ref(),
     )
     .await?;
     Ok(Json(workspace).into_response())

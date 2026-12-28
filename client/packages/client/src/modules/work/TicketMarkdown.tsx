@@ -1,6 +1,7 @@
 import { Suspense, forwardRef, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import type { FileObject, TicketAttachment } from '@penfii/contracts'
 import { api } from '../../api'
+import { LazyMarkdownView } from '../../markdown/LazyMarkdownView'
 import { useI18n } from '../../i18n/I18nProvider'
 import { fileContentUrl, type FileResolution } from '../../markdown/reference'
 import { useDirectoryMentionSearch } from '../conversations/useMentionSearch'
@@ -9,11 +10,10 @@ import { putFile } from '../files/upload'
 import { CONCURRENT_UPLOADS, uploadQueue } from '../files/useFileUploads'
 import { TICKET_MARKDOWN_MAX_BYTES } from './ticketModel'
 import { useQuery } from '@tanstack/react-query'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { objectRows, withWriter } from '../references/mentionRows'
 import type { Candidate, FileProvider, MarkdownContext, MarkdownEditorHandle, MarkdownEditorProps } from '../markdown-editor/types'
 
-const MarkdownView = lazy(() => import('../../markdown/MarkdownView').then((module) => ({ default: module.MarkdownView })))
 const MarkdownEditor = lazy(() => import('../markdown-editor/MarkdownEditor').then((module) => ({ default: module.MarkdownEditor })))
 
 type FileView = Pick<TicketAttachment, 'filename' | 'mime' | 'state' | 'byteSize'> & { url: string }
@@ -39,9 +39,7 @@ export function TicketMarkdownView({ source, context = 'conversation', attachmen
     return { state: 'ok', kind: mediaKind(file.mime), name: file.filename, size: file.byteSize, mime: file.mime ?? undefined, url: file.url }
   }
   return (
-    <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
-      <MarkdownView source={source} context={context} resolveFile={resolveFile} />
-    </Suspense>
+    <LazyMarkdownView source={source} context={context} resolveFile={resolveFile} pending={<p className="hint" role="status">{t('loading')}</p>} />
   )
 }
 
@@ -112,14 +110,17 @@ export const TicketMarkdownEditor = forwardRef<MarkdownEditorHandle, EditorProps
 })
 
 /** The editor handles progress, retry and cancellation. The form owns finished files until its write binds them. */
-export function useTicketMarkdownUploads(workspaceId: string, bind?: (fileId: string) => Promise<unknown>) {
+export function useTicketMarkdownUploads(workspaceId: string, bind?: (fileId: string) => Promise<unknown>, sending = false) {
   const queue = useRef(uploadQueue(CONCURRENT_UPLOADS))
   const owned = useRef(new Map<string, FileObject>())
   const [uploads, setUploads] = useState<FileObject[]>([])
   const [blocking, setBlocking] = useState(false)
   const [failed, setFailed] = useState(false)
+  const sendingRef = useRef(sending)
+  sendingRef.current = sending
   useEffect(() => () => {
-    for (const id of owned.current.keys()) void api.deleteFile(id).catch(() => undefined)
+    // A form that goes while it is being sent leaves its files: they are part of what is on its way.
+    if (!sendingRef.current) for (const id of owned.current.keys()) void api.deleteFile(id).catch(() => undefined)
     owned.current.clear()
   }, [])
   const provider: FileProvider = {

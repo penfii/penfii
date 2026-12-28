@@ -38,6 +38,7 @@ import { completeUserSessionClear } from '../app/userBoundary'
 import { ResponsiveShell } from '../shell/ResponsiveShell'
 import { renderWithProviders } from '../test/renderWithProviders'
 import { PHONE, setViewport } from '../test/viewport'
+import { watchConnection } from '../realtime/connectionStatus'
 
 type Section = 'inbox' | 'chat' | 'projects' | 'docs' | 'teams' | 'settings' | 'search'
 
@@ -258,14 +259,18 @@ describe('MobileShell accessibility', () => {
 })
 
 describe('MobileShell offline', () => {
-  it('says so on top while the browser is offline', async () => {
+  it('says so in the top bar while the browser is offline', async () => {
+    // The shell that owns the notice socket is what starts the watching.
+    const stop = watchConnection()
     mount('/w/w/projects', 'projects')
     await screen.findByText(/context list/)
     expect(screen.queryByText(/You are offline/)).toBeNull()
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
     window.dispatchEvent(new Event('offline'))
-    expect(await screen.findByText(/You are offline/)).toBeTruthy()
+    expect((await screen.findAllByText(/You are offline/))[0]).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Offline' }).closest('header')).toBeTruthy()
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
     window.dispatchEvent(new Event('online'))
+    stop()
   })
 })

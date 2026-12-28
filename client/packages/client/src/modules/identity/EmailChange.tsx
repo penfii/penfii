@@ -4,8 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { useReauth } from './reauth'
 import { useSession } from './useSession'
 
@@ -71,7 +71,7 @@ export function EmailChange() {
                 </Button>
               </>
             ) : null}
-            <form onSubmit={onSubmit}>
+            <form className="stack" onSubmit={onSubmit}>
               <Field label={t('account.emailChange.new')}>
                 <input type="email" required autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} />
               </Field>

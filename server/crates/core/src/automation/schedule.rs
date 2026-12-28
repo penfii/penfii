@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::definition::{self, Definition, DueWhen, MissedPolicy, Recurrence, Trigger};
+use super::definition::{self, Condition, Definition, DueWhen, MissedPolicy, Recurrence, Trigger};
 use super::eval::{self, Env};
 use super::views;
 use crate::error::CoreError;
@@ -260,26 +260,62 @@ async fn targets(
         else {
             return Ok::<_, CoreError>(None);
         };
-        if let Some(filter) = filter {
-            let (sets, vars) = (Default::default(), Default::default());
-            let env = Env {
-                current: Some(&view),
-                before: None,
-                after: None,
-                sets: &sets,
-                variables: &vars,
-                today: day,
-            };
-            if !eval::evaluate(filter, &env).unwrap_or(false) {
-                return Ok(None);
-            }
-        }
-        Ok(Some((id, due)))
+        Ok(Some((id, due, view)))
+    };
+    let zone = rule
+        .definition
+        .settings
+        .time_zone
+        .as_deref()
+        .unwrap_or("UTC");
+    let filters: Vec<&Condition> = filter.into_iter().collect();
+    let (sets, vars) = (Default::default(), Default::default());
+    // The days of the whole page are asked for at once, not group by group.
+    let mut days: eval::Days = if filter.is_some_and(eval::compares_timestamps) {
+        let ids: Vec<Uuid> = candidates.iter().map(|(id, _)| *id).collect();
+        sqlx::query_as(
+            "SELECT u.at, (u.at AT TIME ZONE $2)::date
+             FROM penfii.tickets t LEFT JOIN penfii.ticket_schedules s ON s.ticket_id=t.id,
+                  unnest(ARRAY[t.created_at, t.updated_at, s.planned_start_at]) AS u(at)
+             WHERE t.id = ANY($1) AND u.at IS NOT NULL",
+        )
+        .bind(&ids)
+        .bind(zone)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect()
+    } else {
+        eval::Days::new()
     };
     let mut out = Vec::new();
     for group in candidates.chunks(TARGET_READS_AT_ONCE) {
-        for found in futures_util::future::join_all(group.iter().copied().map(read)).await {
-            out.extend(found?);
+        let read = futures_util::future::join_all(group.iter().copied().map(read)).await;
+        let views: Vec<&eval::View> = read
+            .iter()
+            .filter_map(|found| found.as_ref().ok()?.as_ref().map(|(_, _, view)| view))
+            .collect();
+        // Asks only for a ticket that changed since the page was read.
+        eval::add_days(pool, zone, &filters, &views, &vars, &mut days).await?;
+        for found in read {
+            let Some((id, due, view)) = found? else {
+                continue;
+            };
+            if let Some(filter) = filter {
+                let env = Env {
+                    current: Some(&view),
+                    before: None,
+                    after: None,
+                    sets: &sets,
+                    variables: &vars,
+                    today: day,
+                    days: &days,
+                };
+                if !eval::evaluate(filter, &env).unwrap_or(false) {
+                    continue;
+                }
+            }
+            out.push((id, due));
             if out.len() >= MAX_TARGETS {
                 return Ok(out);
             }

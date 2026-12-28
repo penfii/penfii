@@ -2,7 +2,7 @@
 
 This page tells an integration developer where the API is described and what a first request needs. It is an entry point, not a reference: the reference is the OpenAPI description, and nothing here repeats it.
 
-Penfii is at v0.7.2, an early release. **The HTTP API can change between 0.x releases** and there is no compatibility guarantee; read the [changelog](../CHANGELOG.md) before you upgrade a client. See [Known limitations](known-limitations.md#stability).
+Penfii is at v0.8.0, an early release. **The HTTP API can change between 0.x releases** and there is no compatibility guarantee; read the [changelog](../CHANGELOG.md) before you upgrade a client. See [Known limitations](known-limitations.md#stability).
 
 ## Where the API is described
 
@@ -22,11 +22,15 @@ curl -c cookies.txt -X POST "$PENFII_URL/v1/session/login" \
 curl -b cookies.txt "$PENFII_URL/v1/workspaces"
 ```
 
-A request that changes something has to carry two more things: the header `X-Penfii-Client: 1` on every `POST`, `PUT`, `PATCH` and `DELETE` (a request without it is refused with `403` and the code `csrf`; the OpenAPI file declares it on only some operations, but the server requires it on all of them except incoming webhooks, `/mcp` and the OAuth token, revoke and registration endpoints), and, where the operation lists it as a required parameter, an `Idempotency-Key` header with a fresh value for each new change. Reads need neither. A missing key is refused with `400 validation`. Use a new key for each new change, and send the same key again only to retry that same request. A key is remembered for **at least 7 days** (`PENFII_IDEMPOTENCY_RETENTION_DAYS` can lengthen it). After that the same key is a new request and runs again: a create or a message is made a second time, and a write that carries `expectedRevision` or `expectedVersion` answers `409 version_conflict`; the same key with another body runs too, instead of `409 idempotency_conflict`.
+A request that changes something has to carry two more things: the header `X-Penfii-Client: 1` on every `POST`, `PUT`, `PATCH` and `DELETE` (a request without it is refused with `403` and the code `csrf`; the OpenAPI file declares it on only some operations, but the server requires it on all of them except incoming webhooks, `/mcp` and the OAuth token, revoke and registration endpoints), and, where the operation lists it as a required parameter, an `Idempotency-Key` header with a fresh value for each new change. Reads need neither. A missing key is refused with `400 validation`. Use a new key for each new change, and send the same key again only to retry that same request. A key is remembered for **at least 7 days** (`PENFII_IDEMPOTENCY_RETENTION_DAYS` can lengthen it). If what the first request made or returned has since been erased for good, the retry answers `404 not_found` and runs nothing. After that the same key is a new request and runs again: a create or a message is made a second time, and a write that carries `expectedRevision` or `expectedVersion` answers `409 version_conflict`; the same key with another body runs too, instead of `409 idempotency_conflict`.
 
 A change may also carry `X-Penfii-Write-Id`: a value of your own (1 to 64 letters, digits and `-`; the web app sends a random UUID with each change). The Project socket (`/v1/ws/projects/{id}`) repeats it as `writeId` on the frames of the change that request caused, but only on the frames it sends to sockets opened with the same session as the request. A client that reads what it shows again after its own change can tell the echo of that change from somebody else's and leave alone what it has just read. Every other socket (another person, another session of the same person) gets those frames without `writeId`, as for a change made without the header; a mark reused from another session therefore never reaches the session that first sent it. Any other value is ignored, and a request without a session cookie carries no mark. MCP tools send none: an MCP client has no Project socket.
 
 A caller acts as that person and sees only what they may see. A thing the person may not see answers `404`, not `403`.
+
+## Writing a client that keeps working
+
+A later release can add a field to a response, a value to an `enum` of a response and a new `type` of socket frame. Ignore fields and frame types you do not know, and handle a value you do not know as "something else" instead of failing. A schema in `openapi.json` marked `x-penfii-free-form` has a shape that depends on data (an action's parameters, what an audit action recorded): read only the keys you know.
 
 ## Errors
 
@@ -36,14 +40,18 @@ A failed request answers with a JSON body of at least `{"code": "...", "message"
 |---|---|---|
 | `401` | `unauthenticated` | No session, an expired session, or a wrong email or password at login |
 | `403` | `csrf` | A change was sent without `X-Penfii-Client: 1` |
+| `429` | `rate_limited` | Too many sign-in or other counted attempts, or too many requests of one person at once: 8 are served and the others wait ([Configuration](configuration.md), `PENFII_HTTP_USER_CONCURRENCY`). Every `429` carries `Retry-After`; wait that long before sending again |
+| `507` | `storage_full` | The object storage or the database has no room. Nothing was saved and the server does not retry; tell an administrator |
 | `503` | `db_unavailable` | The database was briefly unavailable; the server does not retry for you, so try again |
-| `503` | `storage_unavailable` | A file you may read could not be fetched from the object storage right now (`retryAfterSeconds` says when to try again). An unknown or unreadable file is `404`. If the file is readable but its stored object is missing, the API returns `500`. A failure after the first bytes ends the download early |
+| `503` | `storage_unavailable` | A file could not be stored, or one you may read could not be fetched, because the object storage does not answer right now (`retryAfterSeconds` says when to try again). An unknown or unreadable file is `404`. If the file is readable but its stored object is missing, the API returns `500`. A failure after the first bytes ends the download early |
 
 Other statuses and codes (`400 validation`, `404`, `409` conflicts and the like) are listed per operation. A path or query parameter that does not fit (an id that is not a UUID, a required parameter left out) is `400 validation` on every route, and the message names the parameter.
 
 **Unknown fields are refused.** A JSON write of a signed-in person (session cookie, under `/v1`) that names a field the route does not know, at the top of the body or in an object inside it, is `400 validation`, the message names the field and nothing is written. Each request schema in the OpenAPI file says `additionalProperties: false` where this holds. A script that sent extra fields, which used to be dropped silently, now gets the error. Maps keyed by your own values are outside this rule: `inputs` of a status change or a rule run refuses a name that was not asked for; `inputs` of a template, `statusMap`, `typeMap`, `labelMap` and `external` take any key (one that matches nothing does nothing, `external` is stored as sent); an Automation rule definition is stored as a draft as sent and checked when it is published. Still lenient: the routes used before signing in (login, password reset, e-mail confirmation, invitations, starting an external sign-in), OAuth and client registration, and query strings.
 
-**Who sees e-mail addresses.** `GET /v1/workspaces/{id}/people` gives every member of a Workspace the display name and e-mail address of every other member. The administrative details (`GET /v1/workspaces/{id}/members`: join date, deactivation) are for Workspace owners and admins.
+**Answers may grow.** An answer declares every field it may carry in the OpenAPI file, and leaves the object open: a later version may add a field, or a new value to a list of values (`enum`). A client ignores a field it does not know and treats an unknown value as a value of its own, not as one of those it knows.
+
+**Who sees e-mail addresses.** Penfii tells the people of a Workspace apart by their e-mail address, so every active member may read the address of every other member where people are listed: `GET /v1/workspaces/{id}/people` (former members too), the members of a Team, the directory search (which also finds a person by address) and an organization's details, and with them everything in the web app that shows people (the person card, the Team filters, mentions, choosing someone for a direct message or a recovery). The list of members (`GET /v1/workspaces/{id}/members`: join date, deactivation), invitations and the audit log, which carry addresses as well, are for Workspace owners and admins (the audit log also for a security auditor), and the preview of an invitation shows its address to whoever holds the link. Other answers (Tickets, Docs, messages, avatars), Web Push and mail to other people carry no one's address; a test calls every read route as an ordinary member and fails when another answer starts to.
 
 ## Markdown
 
@@ -156,7 +164,7 @@ Limits count the UTF-8 bytes of the stored text.
 | `422` | `file_unusable` | A file link the object may not use (`index`) |
 | `422` | `restricted_token_invalid` | A placeholder that was not issued, was repeated, or came with no stored text |
 
-**A NUL character in a field that is not Markdown.** A value that is not a Markdown body (the name of a label, a workflow state or a Team, the title or address of a pin, a time zone) is refused with `400 validation`, and MCP answers `invalid_arguments`, not `body_invalid_character`. Nothing is stored. The two codes are separate on purpose: the Markdown check runs on the text before anything is written, while any other text value is refused by the database when it cannot store it (SQLSTATE 22021, which stays as the safety net for every column), and the server turns that refusal into the validation answer. Only U+0000 is refused in either kind; other control characters are kept.
+**A NUL character in a field that is not Markdown.** A value that is not a Markdown body (the name of a label, a workflow state or a Team, the title or address of a pin, a time zone) is refused with `400 validation`, and MCP answers `invalid_arguments`, not `body_invalid_character`. Nothing is stored. The two codes are separate on purpose: the Markdown check runs on the text before anything is written, while any other text value is refused by the database when it cannot store it (SQLSTATE 22021, or 22P05 inside a value stored as JSON, which stays as the safety net for every column), and the server turns that refusal into the validation answer. Only U+0000 is refused in either kind; other control characters are kept.
 
 ### Converting a local draft
 
@@ -179,11 +187,17 @@ An incoming webhook sends `{"text": "...", "format": "plain" | "markdown"}`; `fo
 
 ## The access version
 
+To a session cookie, `GET /v1/me` also answers `sessionId`, the web session that asks. `POST /v1/session/logout` takes an optional body `{"sessionId": "..."}`: it then ends the cookie's session only if it is that one (still live or already revoked), and otherwise answers `204` without touching the cookie, so that a sign-out sent late cannot end a newer sign-in. Ending a session, by a sign-out or from anywhere else, also removes the Web Push subscriptions it registered; a session that only expires keeps them.
+
+An invitation's `emailStatus` is `PENDING` when the mail server had not answered in time; read the invitation list for the result.
+
 `GET /v1/me` returns the person and `accessVersion`, and the first frame of the user socket (`/v1/ws/user`) is `{"v":1,"type":"user.ready","accessVersion":"..."}`. The version is a digest of what decides who may read or write in every Workspace the person belongs to: roles and memberships of the Workspace, Teams, groups, channels and DMs, the grants and Teams of a Project, the archive of a Project, Team or channel, a channel's visibility, Project, Team and invitation switch (not its name, description or topic; likewise not the name of a Team or group), a Ticket's Project, channel or trash state, the participants and visibility of a Doc, and the account's disabled state. Every Workspace has a counter that goes up by one when a transaction that made such a change commits (one step however many rows it changed, none for a change that was rolled back), and the version is computed from the counters of the person's Workspaces, so a change of another Workspace does not move it. It is opaque and is only compared for equality: the same value at `/v1/me` and at `user.ready` means nothing that decides what the person may read changed between the two. On `user.ready` the web app reads its access-dependent lists again (the Space, Tickets, Docs, My Work, favorites, search) only when the values differ or the frame carries none; the version is read from the database, so it is right behind several instances as well. A change to someone's access also ends their sockets, as before.
 
 **Heartbeats.** Every open socket checks its session every 15 seconds, the first time after a random part of that, and sends a frame: `{"v":1,"type":"user.heartbeat","accessVersion":"...","heartbeatSec":15}` on the user socket, `{"v":1,"type":"heartbeat","heartbeatSec":15}` on the Project, Doc and conversation sockets. `user.ready`, `project.ready` and `doc.ready` carry `heartbeatSec` too. A client that was told the period may take a connection with no frame for twice that and 5 seconds as dead and open it again. `accessVersion` is left out when the server could not read it in time, which says nothing about access. When a heartbeat's version differs from the last one the client acted on, the web app reads what is on screen and depends on access again, after up to 5 seconds (a hidden tab only marks it out of date). That is how changes that end no socket arrive: a Ticket trashed, restored or moved, a change made by `admin-cli` or by another instance. Clients ignore frame types they do not know.
 
 **Unread counts.** The user socket sends `{"v":1,"type":"unread.changed","workspaceId":"...","conversationIds":[...]}` when messages came to conversations the person counts, one frame for each Workspace, at most about once a second. When the server cannot say which conversations changed, a single frame carries neither field, and the client counts everything again.
+
+**Lists that changed.** The user socket also sends `{"v":1,"type":"work.changed","workspaceId":"..."}` when a Ticket in the person's work lists changed and `{"v":1,"type":"docs.changed","workspaceId":"..."}` when the Doc tree they see changed, at most about once a second for each. They name no Ticket or Doc: the client reads its lists again.
 
 A new kind of change that decides who may see something and is not one of the rows above (a new column, such as a trash state) has to call `platform::permission_change_gate` (or `platform::access_changed`) in its transaction; the migration 0009 triggers do it for the rows that the permission gate of migration 0008 already watches and for the Doc access list.
 
@@ -236,6 +250,25 @@ Who may open a Doc page is its visibility and scope (`PUT /v1/docs/{id}/visibili
 - What you read is no longer current: `409 version_conflict`, nothing changes. Read again, and decide again.
 - A change that only takes access away needs no read, so revoking always works. A change that gives more without it is `409 version_conflict`.
 
+## Settings: saying what you read
+
+Six settings writes take the values the caller had read, so that a change somebody else made since is not overwritten. All are optional; without them the write behaves as it did before.
+
+| Write | Field |
+|---|---|
+| `PATCH /v1/workspaces/{id}` | `expected: {name?, timeZone?}` |
+| `PATCH /v1/workspaces/{id}/teams/{team_id}` | `expected: {name?, description?}` |
+| `PATCH /v1/channels/{id}` | `expected: {description?}` |
+| `PATCH /v1/workspaces/{id}/departments/{department_id}` | `expected: {name?, parentId?}` |
+| `PUT /v1/projects/{id}/grants/{user_id}` | `expectedRole` |
+| `PUT /v1/workspaces/{id}/teams/{team_id}/members/{user_id}` | `expectedRole` |
+
+A field named there that is neither the stored value nor the one asked for is `409 version_conflict`: nothing is written and nothing is recorded. So a request sent again after its answer was lost succeeds. `null` means "there was none" (no description, a top-level department, no role). `PATCH` of a department without `parentId` moves it to the top level, as `null` does. The MCP tools of the same names take the same fields.
+
+## Workflow state names
+
+Creating a state, or renaming one, to the name of another live state of the same Project is `409 state_name_taken`, over REST and MCP. Names are compared ignoring case and surrounding spaces; a deleted state's name is free. States that already share a name stay as they are and can be edited in every other way, and a state may change the case of its own name.
+
 ## Label groups
 
 A label belongs to at most one **label group** (PFI-169). A group has a name (1 to 50 characters, unique in the Project ignoring case), a position, and a `selection`: `MULTIPLE` (any number of its labels on a Ticket) or `SINGLE` (at most one). A Project has up to 50 groups. Labels carry `groupId` in `GET /v1/projects/{id}/labels` and on a Ticket's `labels`.
@@ -245,7 +278,22 @@ A label belongs to at most one **label group** (PFI-169). A group has a name (1 
 - A `SINGLE` group is enforced on every write that sets labels (create, update, transitions, automation): two labels of one such group is `422 label_group_single` with `groupId`, `groupName` and `labelIds`, and nothing changes. A bulk **add** of one label of the group replaces the one the Ticket has; a bulk add of two of the group in one request is refused whole.
 - Changing a group to `SINGLE`, or moving a label into one, is refused with `409 label_group_conflict` while a live Ticket (not archived or trashed) would hold two of its labels. `conflicts` lists the Tickets the caller may open and edit (`ticketId`, `key`, `title`, `labelIds`); `blocked` is `true` when there are others the caller cannot open, which are neither named nor counted. Settle the Tickets with ordinary updates (each with its revision) and repeat the request.
 
-### Label groups in saved Views
+### Settings: saying what you read
+
+Six settings writes take the values the caller had read, so that a change somebody else made since is not overwritten. All are optional; without them the write behaves as it did before.
+
+| Write | Field |
+|---|---|
+| `PATCH /v1/workspaces/{id}` | `expected: {name?, timeZone?}` |
+| `PATCH /v1/workspaces/{id}/teams/{team_id}` | `expected: {name?, description?}` |
+| `PATCH /v1/channels/{id}` | `expected: {description?}` |
+| `PATCH /v1/workspaces/{id}/departments/{department_id}` | `expected: {name?, parentId?}` |
+| `PUT /v1/projects/{id}/grants/{user_id}` | `expectedRole` |
+| `PUT /v1/workspaces/{id}/teams/{team_id}/members/{user_id}` | `expectedRole` |
+
+A field named there that is neither the stored value nor the one asked for is `409 version_conflict`: nothing is written and nothing is recorded. So a request sent again after its answer was lost succeeds. `null` means "there was none" (no description, a top-level department, no role). `PATCH` of a department without `parentId` moves it to the top level, as `null` does. The MCP tools of the same names take the same fields.
+
+## Label groups in saved Views
 
 A Project View's `definition` (PFI-169) takes two additive fields; Views saved without them mean what they always did, and a response for such a View does not carry them.
 

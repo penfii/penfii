@@ -100,14 +100,16 @@ describe('editing a message (CA-10)', () => {
     await waitFor(() => expect(api.editMessage).toHaveBeenCalledWith('m1', { expectedVersion: 1, bodyMd: 'half done' }, expect.any(String)))
   })
 
-  it('discarding the kept edit, or cancelling the edit, leaves nothing to offer (C-5)', () => {
+  it('discarding the kept edit, or cancelling the edit, leaves nothing to offer (C-5)', async () => {
     list([{ id: 'm1' }])
     openFromMenu()
     fireEvent.change(editBox()!, { target: { value: 'half done' } })
     cleanup()
     list([{ id: 'm1' }])
     fireEvent.click(screen.getByRole('button', { name: 'Discard the unsaved edit' }))
-    expect(screen.queryByText('You have an edit that was not saved')).toBeNull()
+    // Asked first (PFI-255).
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByText('You have an edit that was not saved')).toBeNull())
     cleanup()
     list([{ id: 'm1' }])
     expect(screen.queryByText('You have an edit that was not saved')).toBeNull()
@@ -117,6 +119,88 @@ describe('editing a message (CA-10)', () => {
     cleanup()
     list([{ id: 'm1' }])
     expect(screen.queryByText('You have an edit that was not saved')).toBeNull()
+  })
+
+  const keptTexts = () => Object.keys(localStorage).filter((key) => key.startsWith('penfii.keptEdit'))
+  const saved = { ...base, id: 'm1', streamSeq: 1, authorId: 'u1', bodyMd: 'sent text', version: 2 }
+  function heldSave() {
+    let answer: (value: unknown) => void = () => undefined
+    let refuse: (error: unknown) => void = () => undefined
+    api.editMessage.mockReturnValue(new Promise((resolve, reject) => { answer = resolve; refuse = reject }))
+    return { answer: (value: unknown) => answer(value), refuse: (error: unknown) => refuse(error) }
+  }
+  async function send(text = 'sent text') {
+    openFromMenu()
+    const box = editBox()!
+    fireEvent.change(box, { target: { value: text } })
+    box.focus()
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(api.editMessage).toHaveBeenCalled())
+    return box
+  }
+  /** A browser takes the focus from a box that is disabled; jsdom leaves it there. */
+  function focusGoesAsInABrowser(box: HTMLElement) {
+    box.removeAttribute('disabled')
+    box.blur()
+    box.setAttribute('disabled', '')
+    expect(document.activeElement).toBe(document.body)
+  }
+
+  it('takes no typing while the save is on its way, and a second Ctrl+Enter sends nothing', async () => {
+    const save = heldSave()
+    const onMessage = list([{ id: 'm1' }])
+    const box = await send()
+    await waitFor(() => expect(box.disabled).toBe(true))
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Cancel edit' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    expect(api.editMessage).toHaveBeenCalledTimes(1)
+    save.answer(saved)
+    await waitFor(() => expect(onMessage).toHaveBeenCalled())
+    expect(editBox()).toBeNull()
+    expect(keptTexts()).toEqual([])
+  })
+
+  // The rule of this box as it is (a comment edit's too): a save drops whatever is kept, not only the text it sent.
+  it('a save that answers after its box is gone drops what is kept for the message by then', async () => {
+    const save = heldSave()
+    list([{ id: 'm1' }])
+    await send()
+    const key = Object.keys(localStorage).find((name) => name.startsWith('penfii.keptEdit'))!
+    cleanup()
+    localStorage.setItem(key, localStorage.getItem(key)!.replace('sent text', 'typed in a later box'))
+    save.answer(saved)
+    await waitFor(() => expect(keptTexts()).toEqual([]))
+  })
+
+  it.each([
+    ['offline', new ApiError(0, 'offline', 'You are offline')],
+    ['refused for a newer version', new ApiError(409, 'version_conflict', 'changed', { version: 2, bodyMd: 'theirs' })],
+  ])('a save that is %s leaves the whole text in the box, with the keyboard, and offers nothing older', async (_why, error) => {
+    const save = heldSave()
+    list([{ id: 'm1' }])
+    const box = await send()
+    await waitFor(() => expect(box.disabled).toBe(true))
+    focusGoesAsInABrowser(box)
+    save.refuse(error)
+    await waitFor(() => expect(editBox()!.disabled).toBe(false))
+    expect(editBox()!.value).toBe('sent text')
+    await waitFor(() => expect(document.activeElement).toBe(editBox()))
+    expect(screen.queryByText('You have an edit that was not saved')).toBeNull()
+    expect(keptTexts()).toHaveLength(1)
+  })
+
+  it('text an input method is still composing when Save is pressed is sent, and stays when the save fails', async () => {
+    const save = heldSave()
+    list([{ id: 'm1' }])
+    openFromMenu()
+    fireEvent.compositionStart(editBox()!)
+    fireEvent.change(editBox()!, { target: { value: 'hello 한' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.editMessage).toHaveBeenCalledWith('m1', { expectedVersion: 1, bodyMd: 'hello 한' }, expect.any(String)))
+    save.refuse(new ApiError(0, 'offline', 'You are offline'))
+    await waitFor(() => expect(editBox()!.disabled).toBe(false))
+    expect(editBox()!.value).toBe('hello 한')
   })
 
   it('Escape leaves an unchanged edit at once and gives the focus back to where it started', async () => {

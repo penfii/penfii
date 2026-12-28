@@ -3,7 +3,7 @@ import { api } from '../../api'
 import { notify } from '../../design/notices'
 import { useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 
 /**
  * "Clear history": one confirmation for the Recent visits page and the personal setting. Resolves true when the history was

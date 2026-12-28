@@ -160,74 +160,99 @@ pub async fn cancel(pool: &PgPool, actor: Uuid, later_id: Uuid) -> Result<(), Co
 }
 
 /// Fires what is due. Returns how many Reminders were handled (fired or canceled).
+///
+/// Each Reminder has its own transaction: one that fails stays `SCHEDULED` for a later pass and is left out of this
+/// one, so it does not hold back the others. The error is returned only when the due Reminders cannot be read.
 pub async fn fire_due(
     pool: &PgPool,
     limit: i64,
     workspace: Option<Uuid>,
 ) -> Result<usize, CoreError> {
-    let mut tx = pool.begin().await?;
-    let rows = sqlx::query(
-        "SELECT r.id, r.user_id, r.workspace_id, r.target_kind, r.target_id, r.later_id, r.due_at, l.state AS later_state
-         FROM penfii.reminders r JOIN penfii.later_items l ON l.id=r.later_id
-         WHERE r.state='SCHEDULED' AND r.due_at <= now() AND ($2::uuid IS NULL OR r.workspace_id=$2)
-         ORDER BY r.due_at, r.id
-         FOR UPDATE OF r SKIP LOCKED
-         LIMIT $1",
-    )
-    .bind(limit)
-    .bind(workspace)
-    .fetch_all(&mut *tx)
-    .await?;
-    for row in &rows {
-        let id: Uuid = row.try_get("id")?;
-        let user: Uuid = row.try_get("user_id")?;
-        let kind: String = row.try_get("target_kind")?;
-        let target: Uuid = row.try_get("target_id")?;
-        let later_active = row.try_get::<String, _>("later_state")? == "ACTIVE";
-        let reason = if !later_active {
-            Some("LATER_CLOSED")
-        } else if !target_visible(&mut tx, user, &kind, target).await? {
-            Some("ACCESS_LOST")
-        } else {
-            None
+    let mut handled = 0;
+    let mut failed: Vec<Uuid> = Vec::new();
+    while i64::try_from(handled).unwrap_or(i64::MAX) < limit {
+        let mut tx = pool.begin().await?;
+        let Some(row) = sqlx::query(
+            "SELECT r.id, r.user_id, r.workspace_id, r.target_kind, r.target_id, r.later_id, r.due_at, l.state AS later_state
+             FROM penfii.reminders r JOIN penfii.later_items l ON l.id=r.later_id
+             WHERE r.state='SCHEDULED' AND r.due_at <= now() AND ($1::uuid IS NULL OR r.workspace_id=$1)
+               AND r.id <> ALL($2)
+             ORDER BY r.due_at, r.id
+             FOR UPDATE OF r SKIP LOCKED
+             LIMIT 1",
+        )
+        .bind(workspace)
+        .bind(&failed)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            break;
         };
-        if let Some(reason) = reason {
-            sqlx::query(
-                "UPDATE penfii.reminders SET state='CANCELED', cancel_reason=$2 WHERE id=$1",
-            )
+        let id: Uuid = row.try_get("id")?;
+        let done = async {
+            fire_one(&mut tx, &row).await?;
+            tx.commit().await?;
+            Ok::<_, CoreError>(())
+        }
+        .await;
+        match done {
+            Ok(()) => handled += 1,
+            Err(error) => {
+                tracing::warn!(reminder = %id, ?error, "a reminder could not be fired");
+                failed.push(id);
+            }
+        }
+    }
+    Ok(handled)
+}
+
+/// Fires or cancels one due Reminder, in the caller's transaction.
+async fn fire_one(tx: &mut PgConnection, row: &sqlx::postgres::PgRow) -> Result<(), CoreError> {
+    let id: Uuid = row.try_get("id")?;
+    let user: Uuid = row.try_get("user_id")?;
+    let kind: String = row.try_get("target_kind")?;
+    let target: Uuid = row.try_get("target_id")?;
+    let later_active = row.try_get::<String, _>("later_state")? == "ACTIVE";
+    let reason = if !later_active {
+        Some("LATER_CLOSED")
+    } else if !target_visible(tx, user, &kind, target).await? {
+        Some("ACCESS_LOST")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        sqlx::query("UPDATE penfii.reminders SET state='CANCELED', cancel_reason=$2 WHERE id=$1")
             .bind(id)
             .bind(reason)
             .execute(&mut *tx)
             .await?;
-            continue;
-        }
-        let due: DateTime<Utc> = row.try_get("due_at")?;
-        let late = (Utc::now() - due).num_seconds().max(0);
-        sqlx::query("UPDATE penfii.reminders SET state='FIRED', fired_at=now() WHERE id=$1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        events::emit(
-            &mut tx,
-            NewEvent {
-                workspace_id: row.try_get("workspace_id")?,
-                target_kind: "REMINDER",
-                target_id: id,
-                target_version: None,
-                kind: "reminder.due",
-                actor_user_id: None,
-                command_id: Uuid::new_v4(),
-                facts: json!({
-                    "userId": user, "reminderId": id, "laterId": row.try_get::<Uuid, _>("later_id")?,
-                    "targetKind": kind, "targetId": target, "lateSeconds": late,
-                }),
-                security_context: json!({}),
-            },
-        )
-        .await?;
+        return Ok(());
     }
-    tx.commit().await?;
-    Ok(rows.len())
+    let due: DateTime<Utc> = row.try_get("due_at")?;
+    let late = (Utc::now() - due).num_seconds().max(0);
+    sqlx::query("UPDATE penfii.reminders SET state='FIRED', fired_at=now() WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    events::emit(
+        tx,
+        NewEvent {
+            workspace_id: row.try_get("workspace_id")?,
+            target_kind: "REMINDER",
+            target_id: id,
+            target_version: None,
+            kind: "reminder.due",
+            actor_user_id: None,
+            command_id: Uuid::new_v4(),
+            facts: json!({
+                "userId": user, "reminderId": id, "laterId": row.try_get::<Uuid, _>("later_id")?,
+                "targetKind": kind, "targetId": target, "lateSeconds": late,
+            }),
+            security_context: json!({}),
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 pub fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {

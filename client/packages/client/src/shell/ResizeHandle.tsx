@@ -21,8 +21,19 @@ const KEY_STEP_LARGE = 64
  * The handle can also take focus: Left and Right move the edge (Shift for larger steps). Taking focus scrolls it
  * into view when the conversation scrolls sideways.
  */
-export function ResizeHandle({ pane, label, resetLabel }: { pane: PaneControls; label: string; resetLabel?: string }) {
+export function ResizeHandle({ pane, label, resetLabel, ends = false }: {
+  pane: PaneControls
+  label: string
+  resetLabel?: string
+  /** Home and End jump to the narrowest and the widest. */
+  ends?: boolean
+}) {
   function onKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (ends && (event.key === 'Home' || event.key === 'End')) {
+      event.preventDefault()
+      pane.nudge((event.key === 'Home' ? pane.min : pane.max) - pane.width)
+      return
+    }
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
     const step = event.shiftKey ? KEY_STEP_LARGE : KEY_STEP

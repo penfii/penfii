@@ -6,7 +6,7 @@ vi.mock('../../api', () => ({ api }))
 
 import { TeamArchiveSection } from './TeamArchiveSection'
 import { renderWithProviders } from '../../test/renderWithProviders'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')

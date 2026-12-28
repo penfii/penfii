@@ -2,9 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { api } from '../../api'
-import { automationKeys } from './keys'
 import type { PickedPerson } from '../spaces/PersonPicker'
+import { automationQueries } from './queries'
 
 /**
  * Finds a rule's owner among the people who may own it (PFI-066 #9): workspace owners and admins, and for a project
@@ -22,8 +21,7 @@ export function OwnerPicker({ workspaceId, projectId, taken, label, onPick }: {
   const [query, setQuery] = useState('')
   const q = query.trim()
   const results = useQuery({
-    queryKey: automationKeys.ownerCandidates(workspaceId, projectId ?? '', q),
-    queryFn: () => api.listAutomationOwnerCandidates(workspaceId, { projectId: projectId ?? undefined, q: q || undefined }),
+    ...automationQueries.ownerCandidates(workspaceId, projectId ?? '', q),
     enabled: workspaceId.length > 0 && q.length > 0,
   })
   const people = (results.data?.people ?? []).filter((person) => !taken.has(person.id))

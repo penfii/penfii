@@ -1,16 +1,16 @@
 import { useEffect } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isNotFound } from '@penfii/api-client'
-import type { DocPage } from '@penfii/contracts'
+import type { DocPage, DocFrame, ReceivedFrame } from '@penfii/contracts'
 import { api } from '../../api'
-import { restartFirstReads } from '../../app/firstReads'
-import { queryKeys } from '../../queryKeys'
-import { openLiveSocket } from '../../realtime/liveSocket'
+import { restartFirstReads } from '../../data/firstReads'
+import { queryKeys } from '../../data/queryKeys'
+import { backoffMs, openLiveSocket } from '../../realtime/liveSocket'
 
 /** Notices of one burst (a Save sends a few) are read once: the page is read this long after the last of them. */
 const SETTLE_MS = 150
 
-type Frame = { type?: string; docId?: string }
+type Frame = ReceivedFrame<DocFrame>
 
 /**
  * Keeps an open Doc page current. The server tells the socket of a page that it changed (a Save, the title, the
@@ -35,6 +35,8 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
   let again = false
   let stopped = false
   let closedByGone = false
+  let failures = 0
+  let retry = 0
 
   const read = async () => {
     if (stopped) return
@@ -52,15 +54,22 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
       // Query cancellation restores the old successful cache state. Schedule a new live read rather than treating that
       // restored snapshot as the answer to this socket notice.
       if (state?.status === 'success' && state.fetchStatus === 'idle' && state.dataUpdatedAt === beforeUpdatedAt) again = true
+      // A read that failed leaves the page as it was, and no second notice comes for the change: it is read again.
+      window.clearTimeout(retry)
+      if (state?.status === 'error' && !isNotFound(state.error)) {
+        failures += 1
+        retry = window.setTimeout(schedule, backoffMs(failures, Math.random))
+      } else failures = 0
       if (state?.status === 'error' && isNotFound(state.error)) {
         // Deleted, or no longer readable by this person: the socket has nothing more to say.
         live.close()
         stopped = true
         return
       }
+      // A page in the trash shows neither its comments nor what points at it, and both answer 404 there.
       // A notice may be about a comment (written, edited or deleted by someone): the comments are read again as well, through
       // their own query, which asks the same API as any other read.
-      if (state?.status === 'success') void queryClient.invalidateQueries({ queryKey: queryKeys.docComments(docId) })
+      if (state?.status === 'success' && !after?.trash) void queryClient.invalidateQueries({ queryKey: queryKeys.docComments(docId) })
       // Or about who is on the page: an open sharing dialog reads the list again and says it changed.
       if (state?.status === 'success') {
         const participants = queryKeys.docParticipants(docId)
@@ -78,7 +87,7 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
         void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) })
         void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTrash(workspaceId) })
         void queryClient.invalidateQueries({ queryKey: queryKeys.docVersions(docId) })
-        void queryClient.invalidateQueries({ queryKey: queryKeys.all.docReferences })
+        if (!after.trash) void queryClient.invalidateQueries({ queryKey: queryKeys.all.docReferences })
       }
     } finally {
       running = false
@@ -118,9 +127,13 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
     onStop: () => schedule(),
   })
   let live = connect()
+  const online = () => { if (failures > 0) schedule() }
+  window.addEventListener('online', online)
   return () => {
     stopped = true
     window.clearTimeout(timer)
+    window.clearTimeout(retry)
+    window.removeEventListener('online', online)
     live.close()
   }
 }

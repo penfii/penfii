@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { ApiError } from '@penfii/api-client'
-import { createQueryClient } from '../app/queryClient'
+import { createQueryClient } from '../data/queryClient'
 import { Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 

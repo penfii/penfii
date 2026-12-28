@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 
 /** How many unread Inbox items the person has, counting only what they can still open. */
 export function useUnread(workspaceId: string) {

@@ -70,7 +70,8 @@ async fn project_private_channels(
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
     let items =
-        penfii_core::conversation::project_private_channels(&state.pool, user_id, id).await?;
+        penfii_core::conversation::queries::project_private_channels(&state.pool, user_id, id)
+            .await?;
     Ok(Json(serde_json::json!({ "items": items })).into_response())
 }
 
@@ -318,16 +319,33 @@ struct RoleBody {
     pub role: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GrantBody {
+    pub role: Option<String>,
+    /// PFI-239: the direct role that was read (`null`: none). Absent compares nothing.
+    #[serde(default, deserialize_with = "crate::extract::present_or_null")]
+    pub expected_role: Option<Option<String>>,
+}
+
 async fn set_project_grant(
     State(state): State<AppState>,
     Path((id, target)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
-    Body(body): Body<RoleBody>,
+    Body(body): Body<GrantBody>,
 ) -> Result<Response, ApiError> {
     let role = body
         .role
         .ok_or_else(|| penfii_core::CoreError::validation("role is required"))?;
-    let notices = project_access::set_grant(&state.pool, user_id, id, target, &role).await?;
+    let notices = project_access::set_grant(
+        &state.pool,
+        user_id,
+        id,
+        target,
+        &role,
+        body.expected_role.as_ref().map(|read| read.as_deref()),
+    )
+    .await?;
     state.publish(notices);
     Ok(StatusCode::NO_CONTENT.into_response())
 }

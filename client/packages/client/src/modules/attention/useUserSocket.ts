@@ -1,19 +1,24 @@
 import { useEffect } from 'react'
-import { partialMatchKey, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
-import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
-import type { Me } from '@penfii/contracts'
-import { restartFirstReads } from '../../app/firstReads'
-import { setNoticesAliveUntil, setNoticesUp } from '../../app/freshness'
+import { partialMatchKey, useQueryClient, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import { queryKeys } from '../../data/queryKeys'
+import type { Me, ReceivedFrame, UserFrame } from '@penfii/contracts'
+import { restartFirstReads } from '../../data/firstReads'
+import { setNoticesAliveUntil, setNoticesUp } from '../../data/freshness'
 import { isApiError } from '@penfii/api-client'
 import { boardsFollowSpace, versionCatchUp } from './versionCatchUp'
 import { announceAccessChanged } from './accessChanged'
-import { SPACE_WAIT_MS, catchUpFor, ofLostProject, ofOneProject, readEarlier, settledOrAfter, trackFetchStarts, type Known } from './accessCatchUp'
+import { SPACE_WAIT_MS, catchUpFor, ofLostProject, ofOneProject, readEarlier, settledOrAfter, trackFetchStarts, type Known } from '../../data/accessCatchUp'
 import { openLiveSocket } from '../../realtime/liveSocket'
+import { connectionDown, connectionReady, watchConnection } from '../../realtime/connectionStatus'
+import { retryFailedReads } from '../../realtime/retryFailed'
+import { wakeReads } from '../../realtime/retryRead'
 import { countOnReturn, unreadChanged } from './spaceCounts'
+import { listReads } from './listNotices'
+import { readMe } from '../../data/pendingLogout'
 
 /**
- * One socket for the signed-in person. It only says "your Inbox changed", "your channels changed" or "your unread counts changed"; the page then asks the
+ * One socket for the signed-in person. It only says "your Inbox changed", "your channels changed", "your unread counts changed",
+ * or that the work lists or a Doc tree of a Workspace changed; the page then asks the
  * API, so nothing private travels on the socket. A missed notice heals on focus or the next poll. Connecting, waiting
  * between attempts, stopping and dropping a connection that fell silent are `openLiveSocket`'s.
  *
@@ -195,6 +200,9 @@ export function useUserSocket() {
     // that answer is read again, and one sent after it is as current as a `user.ready` with the same version says. The
     // cached answer may be minutes old (PFI-201); the failure then is one catch-up read more, never one less.
     const me = queryClient.getQueryData<Me>(queryKeys.me)
+    const stopWatching = watchConnection()
+    const onOnline = () => retryFailedReads(queryClient)
+    window.addEventListener('online', onOnline)
     let known: Known = { version: me?.accessVersion ?? null, at: queryClient.getQueryState(queryKeys.me)?.dataUpdatedAt ?? 0 }
     let first = true
     let heard = false
@@ -213,6 +221,23 @@ export function useUserSocket() {
     }
 
     const reads = versionReads(queryClient, boards, announce)
+    const lists = listReads(queryClient, (queryKey, part) => markOutOfDate(queryClient, () => false, (query) => partialMatchKey(query.queryKey, queryKey) && (part?.predicate(query) ?? true)))
+    // Reads Doc trees. While the Space is being read the tree of one Project waits for its answer and is not read for a
+    // Project it no longer lists: a Project just trashed, or one the person was let out of, would answer "not found".
+    const readTrees = (queryKey: QueryKey, spaceRead: Promise<unknown> | null) => {
+      if (!spaceRead) return lists.read(queryKey)
+      const startedAt = Date.now()
+      lists.read(queryKey, { name: 'of the Workspace', predicate: (query) => !ofOneProject(query) })
+      void settledOrAfter(spaceRead, SPACE_WAIT_MS).then(() => {
+        const lost = (query: Query) => partialMatchKey(query.queryKey, queryKey) && ofLostProject(queryClient, query, startedAt)
+        lists.read(queryKey, { name: 'of a Project', predicate: (query) => ofOneProject(query) && !lost(query) })
+        void queryClient.invalidateQueries({ predicate: lost, refetchType: 'none' })
+      })
+    }
+    /** The read of the Space that is on its way, if one is. */
+    const spaceOnTheWay = () => (queryClient.isFetching({ queryKey: queryKeys.all.space }) > 0
+      ? queryClient.invalidateQueries({ queryKey: queryKeys.all.space }, { cancelRefetch: false })
+      : null)
     const versions = versionCatchUp((version) => {
       known = { version, at: Date.now() }
       return reads.run()
@@ -220,23 +245,30 @@ export function useUserSocket() {
 
     const live = openLiveSocket({
       path: () => '/v1/ws/user',
-      probe: () => api.me(),
-      onDown: () => setNoticesUp(false),
+      probe: () => readMe(),
+      onDown: () => {
+        setNoticesUp(false)
+        connectionDown()
+      },
       onAliveUntil: setNoticesAliveUntil,
       ready: { type: 'user.ready', withinMs: READY_WITHIN_MS },
       onFrame: (data) => {
         try {
-          const frame = JSON.parse(data) as { type?: string; accessVersion?: unknown; conversationIds?: unknown; workspaceId?: unknown }
+          const frame = JSON.parse(data) as ReceivedFrame<UserFrame>
           if (frame.type === 'inbox.changed') {
             void queryClient.invalidateQueries({ queryKey: queryKeys.all.inbox })
             void queryClient.invalidateQueries({ queryKey: queryKeys.all.inboxUnread })
           }
           if (frame.type === 'user.ready') {
+            connectionReady()
+            wakeReads()
+            retryFailedReads(queryClient)
             // Reads can finish before this socket is ready, and a change in that gap has no open socket to deliver its
             // notice (the same after a reconnect). The server says whether access changed: the version it sends now is
             // compared with the last one seen, so an unchanged version needs no read of what depends on access.
             const catchUp = catchUpFor(known, frame.accessVersion, first)
             const startedAt = Date.now()
+            const reconnected = !first
             const seenAt = known.at
             known = { version: typeof frame.accessVersion === 'string' ? frame.accessVersion : null, at: Date.now() }
             first = false
@@ -269,6 +301,14 @@ export function useUserSocket() {
               void queryClient.invalidateQueries({ queryKey: queryKeys.all.inbox })
               void queryClient.invalidateQueries({ queryKey: queryKeys.all.inboxUnread })
             }
+            // Notices sent while there was no socket are lost, and a change of content moves no version. A catch-up of
+            // `everything` reads these lists below. A Project trashed meanwhile moves no version either: the trees wait for
+            // the Space.
+            if (reconnected && catchUp !== 'everything') {
+              lists.read(queryKeys.all.scopeDataset)
+              lists.read(['home-work'])
+              readTrees(['doc-tree'], catchUp === 'earlier-reads' ? spaceOnTheWay() : spaceRead)
+            }
             if (catchUp === 'everything') {
               // An open administration screen of a person who may have lost the role is not left showing what it showed.
               void queryClient.invalidateQueries({ predicate: administration })
@@ -297,7 +337,11 @@ export function useUserSocket() {
             setNoticesUp(true)
             heard = true
           }
-          if (frame.type === 'user.heartbeat') versions.heartbeat(frame.accessVersion)
+          if (frame.type === 'user.heartbeat') {
+            versions.heartbeat(frame.accessVersion)
+            // A version says the server read its database for this beat: it can answer again.
+            if (frame.accessVersion !== undefined) retryFailedReads(queryClient)
+          }
           if (frame.type === 'unread.changed') {
             // A message came to a conversation this person counts unread messages of: the side list and the tab title count
             // again, without reading the Space (PFI-222). The screens do not re-check access for this (that is what
@@ -306,11 +350,19 @@ export function useUserSocket() {
             unreadChanged(queryClient, Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? ids : undefined,
               typeof frame.workspaceId === 'string' ? frame.workspaceId : undefined)
           }
+          if (frame.type === 'work.changed' && typeof frame.workspaceId === 'string') {
+            lists.read([...queryKeys.all.scopeDataset, frame.workspaceId])
+            lists.read(queryKeys.homeWork(frame.workspaceId))
+          }
+          if (frame.type === 'docs.changed' && typeof frame.workspaceId === 'string') readTrees(queryKeys.all.docTree(frame.workspaceId), spaceOnTheWay())
           if (frame.type === 'space.changed') {
             // Put into a private channel or left one, or a place archived, trashed or restored: every Workspace's channel list
             // is read again, and so are the recent visits (a trashed place leaves them, a restored one comes back).
             markOutOfDate(queryClient, (query) => query.queryKey[0] === queryKeys.all.space[0] || PLACE_LISTS.has(String(query.queryKey[0])))
-            void queryClient.invalidateQueries({ queryKey: queryKeys.all.space })
+            const spaceRead = queryClient.invalidateQueries({ queryKey: queryKeys.all.space })
+            lists.read(queryKeys.all.scopeDataset)
+            lists.read(['home-work'])
+            readTrees(['doc-tree'], spaceRead)
             void queryClient.invalidateQueries({ predicate: (query) => PLACE_LISTS.has(String(query.queryKey[0])) })
             announceAccessChanged()
           }
@@ -324,8 +376,11 @@ export function useUserSocket() {
       if (heard) setNoticesUp(false)
       setNoticesAliveUntil(null)
       versions.stop()
+      lists.stop()
       if (announceWhenSeen) document.removeEventListener('visibilitychange', announceWhenSeen)
       live.close()
+      stopWatching()
+      window.removeEventListener('online', onOnline)
     }
   }, [queryClient])
 }

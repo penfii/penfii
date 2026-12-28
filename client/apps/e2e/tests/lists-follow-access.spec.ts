@@ -2,20 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { request as newRequest, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 // A Project role or a Team membership given or taken, while the person has their lists open: the Projects list, My Work,
 // the favourites (Saved) and a search already on screen follow without a reload. The role or Team ends the person's user
 // socket; opening again, the socket makes these lists read again (useUserSocket). Adding a person to a Team tells them too.
-
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 /** The person's pages, each with its user socket ready, so a change reaches them as a notice, not as part of loading. */
 async function openLists(context: BrowserContext, workspaceId: string, word: string, projectsUrl = `/w/${workspaceId}/projects`): Promise<Record<'projects' | 'myWork' | 'saved' | 'search', Page>> {

@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import type { EstimateUnit, HierarchyKind, ScheduleInput, Ticket, TicketEstimate } from '@penfii/contracts'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { formatMinutes, isEstimateText, normalizeEstimateText, unitSuffix } from './planValues'
 import { PropRow } from './fields'
 import { workDayMinutes } from './ganttModel'
@@ -51,6 +51,9 @@ export function EstimateField({
   if (draft === saved && (base.value !== saved || base.revisionNo !== revisionNo)) setBase({ value: saved, revisionNo })
   const changedElsewhere = base.value !== saved
   const began = changedElsewhere ? base.revisionNo : undefined
+  // The text the last commit sent. Leaving the field does not send it again: after Enter the field also loses the focus,
+  // to the banner of a refused save or to a Tab while the answer is on its way. Typing or Enter sends again.
+  const sent = useRef<string | null>(null)
 
   if (kind !== 'TASK') return <small className="hint">{value ? `${value.value} ${unitSuffix(value.unit)}` : t('work.estimate.taskOnly')}</small>
   if (unit === 'NONE') return <small className="hint">{value ? `${value.value} ${unitSuffix(value.unit)} · ` : ''}{t('work.estimate.noUnit')}</small>
@@ -72,11 +75,15 @@ export function EstimateField({
     )
   }
 
-  function commit() {
+  function commit(leaving = false) {
     const text = draft.trim()
+    if (leaving && text === sent.current) return
     if (text === '') {
       setInvalid(false)
-      if (value && !otherUnit) onChange(null, began)
+      if (value && !otherUnit) {
+        sent.current = text
+        onChange(null, began)
+      }
       return
     }
     if (!isEstimateText(text)) {
@@ -87,6 +94,7 @@ export function EstimateField({
     const normal = normalizeEstimateText(text)
     setDraft(normal)
     if (normal !== value?.value || otherUnit) {
+      sent.current = normal
       onChange(normal, began)
       setRetyping(false)
     }
@@ -102,8 +110,8 @@ export function EstimateField({
         placeholder={t('work.estimate.placeholder')}
         value={draft}
         disabled={disabled}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
+        onChange={(event) => { sent.current = null; setDraft(event.target.value) }}
+        onBlur={() => commit(true)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault()
@@ -234,7 +242,7 @@ export function ScheduleSection({
       <p className="hint">{t('work.schedule.lead')}</p>
       {editing ? (
         <form
-          className="schedule-form"
+          className="schedule-form stack"
           onSubmit={(event) => {
             event.preventDefault()
             void commit()
@@ -279,7 +287,7 @@ export function ScheduleSection({
             <p className="hint">{t('work.schedule.none')}</p>
           )}
           {schedule && stored && zone !== browserZone() ? <p className="hint">{t('work.schedule.zoneDiffers', { zone, browser: browserZone() })}</p> : null}
-          {schedule && !stored && calendar.isSuccess ? (
+          {schedule && !stored && calendar.data ? (
             <p className="hint">
               {t('work.schedule.zoneBrowser', { zone })}{' '}
               {canManageProject ? <Link to={`/w/${workspaceId}/projects/${ticket.projectId}/settings`}>{t('work.schedule.createCalendar')}</Link> : null}

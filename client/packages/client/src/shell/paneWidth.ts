@@ -45,7 +45,7 @@ const CLOSE_FLOOR = CLOSE_BUTTON_PX + PANE_HEADER_PAD_PX * 2 + PANE_BORDER_PX
 export const THREAD_MIN = CLOSE_FLOOR
 export const THREAD_DEFAULT = 420
 export const THREAD_WIDTH_KEY = 'penfii.threadWidth'
-/** Narrowest the thread opens at by default: its header, messages, composer (Bold, emoji, attach, Send) and handle still fit. */
+/** Narrowest the thread is shown: its header, messages, composer (Bold, emoji, attach, Send) and handle still fit. */
 export const THREAD_FIT_MIN = 280
 
 /** The Ticket panels (create and detail) resize exactly like the thread: same smallest width, same room rule. @alias */
@@ -75,13 +75,27 @@ export function isSecondPress(previous: number, now: number): boolean {
 }
 
 /**
- * Width a thread opens at while the person has not set one: {@link THREAD_DEFAULT}, or less when the window leaves the
- * main column under {@link MAIN_MIN} beside it, so a narrow desktop does not open with a sideways scroll. Never under
- * {@link THREAD_FIT_MIN}; below that the main column scrolls sideways as for a wide thread.
+ * Width of a thread while the person has not set one (PFI-280): half of the conversation area (the window without the rail,
+ * the sidebar and a Ticket panel), but the main column keeps {@link MAIN_MIN} and the thread never goes under
+ * {@link THREAD_FIT_MIN}. Where the two do not fit, the stylesheet narrows the main column instead of scrolling.
  */
-export function fittedThreadDefault(viewport: number, navWidth: number, detailWidth: number): number {
-  const fit = viewport - RAIL_WIDTH - navWidth - MAIN_MIN - detailWidth
-  return Math.min(THREAD_DEFAULT, Math.max(THREAD_FIT_MIN, fit))
+export function defaultThreadWidth(viewport: number, navWidth: number, detailWidth: number): number {
+  const area = viewport - RAIL_WIDTH - navWidth - detailWidth
+  return Math.max(THREAD_FIT_MIN, Math.min(Math.floor(area / 2), area - MAIN_MIN))
+}
+
+/**
+ * What an open thread counts for when the shell decides whether the sidebar steps aside: the width the person set, or,
+ * while they have set none, at most {@link THREAD_DEFAULT}, so a wide default never folds the sidebar by itself.
+ */
+export function countedThreadWidth(width: number, unset: boolean): number {
+  return unset ? Math.min(width, THREAD_DEFAULT) : Math.max(THREAD_FIT_MIN, width)
+}
+
+/** The stored thread width as {@link countedThreadWidth} counts it. */
+export function storedThreadWidth(): number {
+  const stored = readStoredWidth(THREAD_WIDTH_KEY, THREAD_DEFAULT, THREAD_MIN)
+  return countedThreadWidth(stored, stored === THREAD_DEFAULT)
 }
 
 export function clampWidth(value: number, min: number, max: number): number {

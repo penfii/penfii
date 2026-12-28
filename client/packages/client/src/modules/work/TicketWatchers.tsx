@@ -5,8 +5,8 @@ import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import type { ProjectMember } from '@penfii/contracts'
 
 /**

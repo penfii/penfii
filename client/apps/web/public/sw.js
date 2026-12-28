@@ -8,7 +8,7 @@
  * text and no workspace name; `path` is where the Inbox would open the same item.
  *
  * A subscription belongs to the browser, so it can outlive the person it was made for. The app keeps who uses this
- * browser in Cache Storage (modules/push/pushOwner.ts), and every push is compared with that before anything of it
+ * browser in Cache Storage (data/pushOwner.ts), and every push is compared with that before anything of it
  * is shown: this check needs no network and holds when unsubscribing failed.
  */
 

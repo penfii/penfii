@@ -67,6 +67,8 @@ export function useFollowScroll(scroller: HTMLElement | null, version: number, r
   const reset = useRef(resetKey)
   const [pending, setPending] = useState(0)
 
+  // The message a reader above the end sees first, and where it stands: read while the lines are as they see them.
+  const place = useRef<Place | null>(null)
   // The list geometry the ResizeObserver last looked at (see below).
   const knownSize = useRef({ width: 0, height: 0, contentHeight: 0 })
 
@@ -84,6 +86,7 @@ export function useFollowScroll(scroller: HTMLElement | null, version: number, r
       ) return
       const near = distanceFromBottom(scroller) <= NEAR_BOTTOM
       atBottom.current = near
+      place.current = near ? null : readPlace(scroller, 'starts')
       if (near) setPending(0)
     }
     scroller.addEventListener('scroll', onScroll, { passive: true })
@@ -99,8 +102,15 @@ export function useFollowScroll(scroller: HTMLElement | null, version: number, r
       const height = scroller.clientHeight
       const contentHeight = scroller.scrollHeight
       if (width === knownSize.current.width && height === knownSize.current.height && contentHeight === knownSize.current.contentHeight) return
+      const rewrapped = width !== knownSize.current.width
       knownSize.current = { width, height, contentHeight }
       if (atBottom.current) scroller.scrollTop = scroller.scrollHeight
+      else {
+        // Above the end, the same message stays where it was when the width changes (a thread opens or closes). Chromium
+        // and Firefox anchor the scroll themselves; WebKit does not.
+        if (rewrapped) restorePlace(scroller, place.current)
+        place.current = readPlace(scroller, 'starts')
+      }
     })
     watcher.observe(scroller)
     for (const child of scroller.children) watcher.observe(child)
@@ -167,6 +177,10 @@ export function useFollowScroll(scroller: HTMLElement | null, version: number, r
       hold.current = null
       if (scroller) atBottom.current = distanceFromBottom(scroller) <= NEAR_BOTTOM
     },
+    /** Keeps the end in view as it grows, for a reader who has not left it. */
+    keepEnd() {
+      if (scroller && atBottom.current) scroller.scrollTop = scroller.scrollHeight
+    },
     jump() {
       if (!scroller) return
       scroller.scrollTop = scroller.scrollHeight
@@ -175,6 +189,24 @@ export function useFollowScroll(scroller: HTMLElement | null, version: number, r
       setPending(0)
     },
   }
+}
+
+/**
+ * A send under way is the person's own act, wherever the list stands (at the first unread message, say): its row, at
+ * the end, is brought into view. When it fails, the row grows by the reason and the way to send it again, which follow
+ * it unless the person has scrolled away meanwhile. A failed row that is found there on arrival moves nothing.
+ */
+export function useShowOwnSend(follow: { jump: () => void; keepEnd: () => void }, place: string, phase: 'sending' | 'failed' | undefined) {
+  const seen = useRef({ place, phase })
+  const latest = useRef(follow)
+  latest.current = follow
+  useLayoutEffect(() => {
+    const before = seen.current
+    seen.current = { place, phase }
+    if (before.place !== place || before.phase === phase) return
+    if (phase === 'sending') latest.current.jump()
+    else if (phase === 'failed') latest.current.keepEnd()
+  }, [place, phase])
 }
 
 /**
@@ -187,7 +219,7 @@ export function useKeepPlace(scroller: HTMLElement | null, key: string) {
   const place = useRef<{ id: string; offset: number } | 'end' | null>(null)
   if (seen.current !== key) {
     seen.current = key
-    place.current = scroller ? readPlace(scroller) : null
+    place.current = scroller ? readPlace(scroller, 'covers') : null
   }
   useLayoutEffect(() => {
     const held = place.current
@@ -197,18 +229,31 @@ export function useKeepPlace(scroller: HTMLElement | null, key: string) {
       scroller.scrollTop = scroller.scrollHeight
       return
     }
-    const node = [...scroller.querySelectorAll<HTMLElement>('[data-message-id]')].find((item) => item.dataset.messageId === held.id)
-    if (!node) return
-    scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.offset
+    restorePlace(scroller, held)
   }, [key, scroller])
 }
 
-function readPlace(scroller: HTMLElement): { id: string; offset: number } | 'end' | null {
-  if (distanceFromBottom(scroller) <= NEAR_BOTTOM) return 'end'
+type Place = { id: string; offset: number }
+
+function restorePlace(scroller: HTMLElement, held: Place | null) {
+  const node = held && [...scroller.querySelectorAll<HTMLElement>('[data-message-id]')].find((item) => item.dataset.messageId === held.id)
+  if (node) scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.offset
+}
+
+/** The first message in view; with `starts`, the first that begins in view, where there is one (a tall one above it re-wraps). */
+function readPlace(scroller: HTMLElement, from: 'covers'): Place | 'end' | null
+function readPlace(scroller: HTMLElement, from: 'starts'): Place | null
+function readPlace(scroller: HTMLElement, from: 'covers' | 'starts'): Place | 'end' | null {
+  if (from === 'covers' && distanceFromBottom(scroller) <= NEAR_BOTTOM) return 'end'
   const view = scroller.getBoundingClientRect()
+  let covering: Place | null = null
   for (const node of scroller.querySelectorAll<HTMLElement>('[data-message-id]')) {
     const box = node.getBoundingClientRect()
-    if (box.bottom > view.top + 1 && node.dataset.messageId) return { id: node.dataset.messageId, offset: box.top - view.top }
+    if (box.bottom <= view.top + 1 || !node.dataset.messageId) continue
+    const at = { id: node.dataset.messageId, offset: box.top - view.top }
+    if (from === 'covers' || (at.offset >= 0 && box.top < view.bottom)) return at
+    covering ??= at
+    if (box.top >= view.bottom) break
   }
-  return null
+  return covering
 }

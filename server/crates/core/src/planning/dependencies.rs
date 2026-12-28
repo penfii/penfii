@@ -162,7 +162,9 @@ pub async fn ticket_dependencies(
     actor_id: Uuid,
     ticket_id: Uuid,
 ) -> Result<TicketDependencies, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let ticket = load_readable_ticket(&mut tx, ticket_id).await?;
     let (_, role) = require_project_role(&mut tx, ticket.project_id, actor_id, false).await?;
     if !channel_allowed(&mut tx, ticket.channel_id, actor_id).await? {
@@ -328,11 +330,8 @@ pub async fn add_dependency(
     };
     if predecessor.project_id != successor.project_id {
         // A link to a Ticket of an archived Project is a change to that Project's board too: refused.
-        let archived: bool =
-            sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id = $1")
-                .bind(predecessor.project_id)
-                .fetch_one(&mut *tx)
-                .await?;
+        let archived =
+            crate::project_role::project_is_archived(&mut tx, predecessor.project_id).await?;
         if archived {
             return Err(CoreError::conflict(
                 "project_archived",

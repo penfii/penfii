@@ -1,21 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, signedInContext } from '../support/api'
+import { apiAs, signedInContext, call } from '../support/api'
 import { expect, test } from '../support/test'
 
 // PFI-058: a Mirror card is dragged on its own Board, to another column and within the Mirror cards of a column. A drag
 // is a placement of that card only: the source Ticket's status and the Ticket's Mirror on another Board stay as they
 // were. The List shows the Mirrors apart from the Project's Tickets, and only to someone who reads the source.
-
-const headers = { 'x-penfii-client': '1' }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...headers, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 type Workflow = { states: Array<{ id: string; name: string; isInitial: boolean }> }
 type Placement = { id: string; project: { id: string }; status: { id: string }; version: number }

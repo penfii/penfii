@@ -4,7 +4,7 @@ import type { ArchiveSort } from '@penfii/contracts'
 import { Button } from '../../design/ui'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { LoadMore, useSettledText } from './LoadMore'
 
 const KINDS = ['EPIC', 'TASK', 'SUBTASK'] as const
@@ -57,7 +57,7 @@ export function ArchivedTickets({ projectId, onOpen, onClose }: { projectId: str
                 <option value="key">{t('archive.sort.key')}</option>
               </select>
             </label>
-            <small className="field-hint" role="status">{t('archive.count', { shown: String(first.matched), total: String(first.total) })}</small>
+            <small className="field-hint" role="status">{t('archive.count', { shown: first.matched, total: first.total })}</small>
           </div>
           {/* The list scrolls by itself so its last row is reachable however tall the page around it is. */}
           <div className="lifecycle-scroll" tabIndex={0} role="region" aria-label={t('archive.listLabel')} aria-busy={archive.isFetching}>
@@ -75,7 +75,7 @@ export function ArchivedTickets({ projectId, onOpen, onClose }: { projectId: str
             </ul>
             <LoadMore
               list={archive}
-              labels={{ more: t('archive.more', { loaded: String(rows.length), matched: String(first.matched) }), loading: t('archive.loadingMore'), error: t('archive.moreError'), retry: t('archive.retry') }}
+              labels={{ more: t('archive.more', { loaded: rows.length, matched: first.matched }), loading: t('archive.loadingMore'), error: t('archive.moreError'), retry: t('archive.retry') }}
             />
           </div>
         </>

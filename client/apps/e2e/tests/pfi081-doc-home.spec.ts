@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
 import { accountA, accountB } from '../support/accounts'
-import { Api, apiAs, signedInContext } from '../support/api'
+import { Api, apiAs, signedInContext, call } from '../support/api'
 import { expect, test as watchedTest } from '../support/test'
 
 type Doc = { id: string; title: string; projectId: string | null; parentId: string | null; visibility: string; revisionNo: number }
@@ -10,13 +10,6 @@ type Pins = { pins: Pin[] }
 type Recent = { items: Array<{ docId: string; kinds: Array<{ kind: string }> }> }
 
 const headers = { 'x-penfii-client': '1' }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 async function searchDocIds(request: APIRequestContext, workspace: string, q: string) {
   const params = new URLSearchParams({ q, kind: 'doc' })
@@ -108,7 +101,7 @@ test('doc homes show scoped cards, remember return state and start a scoped sear
   const recent = page.getByRole('region', { name: 'Continue working' })
   const favorites = page.locator('.doc-home').getByRole('region', { name: 'Favorites', exact: true })
   const keys = page.getByRole('region', { name: 'Key docs' })
-  const activity = page.getByRole('region', { name: 'Doc activity in your organization' })
+  const activity = page.getByRole('region', { name: 'Doc activity in this project' })
   for (const card of [recent, favorites, keys, activity]) {
     await expect(card.getByRole('link', { name: doc.title, exact: true })).toBeVisible()
     await expect(card.getByRole('link', { name: outside.title, exact: true })).toHaveCount(0)
@@ -189,7 +182,8 @@ test('project draft continues under its parent, survives a reload and recovers a
 
   await page.goto(root)
   await page.getByRole('navigation', { name: 'Document list' }).getByRole('link', { name: parent.title }).hover()
-  await page.getByRole('button', { name: `Add subpage: ${parent.title}` }).click()
+  await page.getByRole('button', { name: `More actions: ${parent.title}` }).click()
+  await page.getByRole('menuitem', { name: 'Add subpage' }).click()
   await expect(page).toHaveURL(new RegExp(`parent=${parent.id}`))
   await draftTitle.fill(title)
   await page.locator('[data-doc-editor] textarea.md-textarea').fill('A body saved only in this browser.')
@@ -323,8 +317,8 @@ test('moving a subtree previews the project change and links the open document t
 
   await page.goto(`${root}?doc=${parent.id}`)
   await page.getByRole('navigation', { name: 'Document list' }).getByRole('link', { name: parent.title }).hover()
-  const move = page.getByRole('button', { name: `Move: ${parent.title}` })
-  await move.click()
+  await page.getByRole('button', { name: `More actions: ${parent.title}` }).click()
+  await page.getByRole('menuitem', { name: 'Move', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Move document' })
   const destinationProject = dialog.getByRole('combobox', { name: 'Project', exact: true })
   await expect(destinationProject).toBeEnabled()
@@ -336,7 +330,8 @@ test('moving a subtree previews the project change and links the open document t
   expect((await call<Doc>(request, 'GET', `/v1/docs/${parent.id}`)).projectId).toBe(source.id)
 
   await page.getByRole('navigation', { name: 'Document list' }).getByRole('link', { name: parent.title }).hover()
-  await move.click()
+  await page.getByRole('button', { name: `More actions: ${parent.title}` }).click()
+  await page.getByRole('menuitem', { name: 'Move', exact: true }).click()
   await destinationProject.selectOption(target.id)
   await expect(dialog.getByRole('status')).toContainText(`to “${target.name}”`)
   await dialog.getByRole('button', { name: 'Move', exact: true }).click()

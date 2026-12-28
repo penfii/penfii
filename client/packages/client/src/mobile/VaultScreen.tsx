@@ -2,9 +2,11 @@ import { lazy, Suspense } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router'
 import { useI18n } from '../i18n/I18nProvider'
 import { Favorites, Later } from '../modules/personal/SavedPage'
+import { withTexts } from '../i18n/withTexts'
 
 // Loaded on demand, like its own route, so the page keeps its own chunk.
-const DraftsPage = lazy(async () => ({ default: (await import('../modules/personal/DraftsPage')).DraftsPage }))
+const loadDraftsPage = withTexts(() => import('../modules/personal/DraftsPage'), 'DraftsPage')
+const DraftsPage = lazy(async () => ({ default: (await loadDraftsPage()).DraftsPage }))
 
 type Segment = 'favorites' | 'later' | 'drafts'
 

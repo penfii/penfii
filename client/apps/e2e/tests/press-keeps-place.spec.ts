@@ -208,11 +208,16 @@ for (const width of [320, 390]) {
         await expect(meta).toBeVisible()
         // Opening the title's line moves what is below it: the place is measured once the button is in view and at rest.
         await below.tap({ trial: true })
-        await below.evaluate((element) => element.addEventListener('click', () => { element.setAttribute('data-clicked-at', String(element.getBoundingClientRect().y)) }, { once: true }))
-        const before = await box(below)
+        // Measured in the page at the two moments: the tap itself may first scroll by a pixel to bring the button into view
+        // (seen in WebKit at 200 %), so a place measured before the tap is not the place the finger lands on.
+        await below.evaluate((element) => {
+          for (const [type, name] of [['pointerdown', 'data-pressed-at'], ['click', 'data-clicked-at']] as const) {
+            element.addEventListener(type, () => { element.setAttribute(name, String(element.getBoundingClientRect().y)) }, { once: true })
+          }
+        })
         await below.tap()
         await expect(below).toHaveAttribute('aria-expanded', 'true')
-        expect(Number(await below.getAttribute('data-clicked-at'))).toBeCloseTo(before.y, 0)
+        expect(Number(await below.getAttribute('data-clicked-at'))).toBeCloseTo(Number(await below.getAttribute('data-pressed-at')), 0)
         await expect(meta).toHaveCount(0)
       })
     }

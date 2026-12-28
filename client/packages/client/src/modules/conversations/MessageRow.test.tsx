@@ -11,6 +11,8 @@ import { MessageRow } from './MessageRow'
 const api = vi.hoisted(() => ({ me: vi.fn(), serverInfo: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
 beforeEach(() => {
+  // jsdom has no scrollIntoView; the hover menu and the edit form ask for it.
+  Element.prototype.scrollIntoView = vi.fn()
   api.me.mockResolvedValue({ id: 'u0', displayName: 'Me', email: 'me@example.test' })
   api.serverInfo.mockResolvedValue({ features: [], limits: {} })
 })
@@ -94,8 +96,6 @@ describe('a file link while the message is edited', () => {
   const FILE_ID = '0a1b2c3d-0000-4000-8000-00000000f11e'
   const ATTACHMENT_ID = '0a1b2c3d-0000-4000-8000-00000000a77a'
   it('is previewed through the message\'s own attachment', async () => {
-    // jsdom has no scrollIntoView; the hover menu and the edit form ask for it.
-    Element.prototype.scrollIntoView = vi.fn()
     const view = row({
       bodyMd: `see [report](penfii:file/${FILE_ID})`,
       attachments: [{ id: ATTACHMENT_ID, fileId: FILE_ID, filename: 'report.pdf', byteSize: 2048, mime: 'application/pdf', state: 'AVAILABLE' }],
@@ -122,5 +122,17 @@ describe('a message from a webhook (M50)', () => {
     const view = row({}, false)
     expect(view.queryByText('Integration')).toBeNull()
     expect(view.container.querySelector('.integration-avatar')).toBeNull()
+  })
+})
+
+describe('deleting a message (PFI-266)', () => {
+  it.each([
+    ['without files', [], 'Delete this message?'],
+    ['with files', [{ id: 'a1', fileId: 'f1', filename: 'a.txt', byteSize: 1, mime: 'text/plain', state: 'AVAILABLE' }], 'Delete this message and its files? This cannot be undone.'],
+  ])('asks first, %s', async (_name, attachments, question) => {
+    const view = row({ attachments: attachments as Message['attachments'] }, false)
+    fireEvent.click((await view.findAllByRole('button', { name: 'Message actions' }))[0])
+    fireEvent.click(await view.findByRole('menuitem', { name: 'Delete' }))
+    await waitFor(() => expect(document.body.textContent).toContain(question))
   })
 })

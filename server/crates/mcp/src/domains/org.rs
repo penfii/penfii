@@ -6,10 +6,13 @@
 
 use penfii_contracts::TeamMemberInput;
 use penfii_core::oauth::{Principal, RiskClass};
-use penfii_core::{access, admin, conversation, organization, project_access};
+use penfii_core::{admin, conversation, invitations, organization, project_access, teams};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-use super::{Handled, cap_arrays, items_of, page};
+use super::{
+    cap_arrays, expected, expected_property, expected_role, expected_role_property, items_of, page,
+};
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, object_schema,
@@ -50,12 +53,46 @@ fn schema_team() -> Value {
         &["workspaceId", "teamId"],
     )
 }
+
+async fn team_archive_or_restore(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let team = teams::set_team_archived(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        uuid_arg(args, "teamId")?,
+        op.id == "team.archive",
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&team)?, "team"))
+}
 fn schema_offboarding() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(),
                "userId": uuid_property("Person id from member_search or member_list.")}),
         &["workspaceId", "userId"],
     )
+}
+
+async fn member_offboarding_impact(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let (workspace, target) = (uuid_arg(args, "workspaceId")?, uuid_arg(args, "userId")?);
+    let projects = project_access::offboarding_impact(pool, user, workspace, target).await?;
+    let channels =
+        conversation::recovery::offboarding_impact(pool, user, workspace, target).await?;
+    let mut value = json!({"projects": to_value(&projects)?, "channels": to_value(&channels)?,
+        "note": "Forced removal is done in the web app (workspace_web_only)."});
+    cap_arrays(&mut value, 100);
+    Ok(done(value))
 }
 fn schema_workspace_create() -> Value {
     object_schema(
@@ -64,12 +101,52 @@ fn schema_workspace_create() -> Value {
         &["name", "timeZone"],
     )
 }
+
+async fn workspace_create(
+    ctx: &McpContext,
+    principal: &Principal,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let user = principal.user_id;
+    let pool = &ctx.pool;
+    // Not tied to a Workspace yet, so no Workspace policy or restriction applies to the call.
+    // A connection limited to chosen Workspaces may not make new ones.
+    if principal.workspace_filter.is_some() {
+        return Err(Failure::new(
+            "forbidden",
+            "this connection is limited to chosen Workspaces and cannot create one",
+        ));
+    }
+    let workspace = organization::create_workspace(
+        pool,
+        user,
+        string_arg(args, "name").unwrap_or(""),
+        string_arg(args, "timeZone").unwrap_or(""),
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&workspace)?, "workspace"))
+}
 fn schema_workspace_update() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(), "name": {"type": "string"},
-               "timeZone": {"type": "string"}}),
+               "timeZone": {"type": "string"},
+               "expected": expected_property(json!({"name": {"type": "string"}, "timeZone": {"type": "string"}}))}),
         &["workspaceId"],
     )
+}
+
+async fn workspace_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace = organization::update_workspace(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        string_arg(args, "name"),
+        string_arg(args, "timeZone"),
+        expected(args)?.as_ref(),
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&workspace)?, "workspace"))
 }
 fn schema_team_create() -> Value {
     object_schema(
@@ -84,21 +161,81 @@ fn schema_team_create() -> Value {
         &["workspaceId", "name", "members"],
     )
 }
+
+async fn team_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let mut feedback = Feedback::default();
+    let description = feedback.read_short(args, "description")?.flatten();
+    let members: Vec<TeamMemberInput> =
+        serde_json::from_value(args.get("members").cloned().unwrap_or(Value::Null))
+            .map_err(|_| Failure::invalid("members must be a list of {userId, role}"))?;
+    let team = teams::create_team_keyed(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        string_arg(args, "name").unwrap_or(""),
+        description.as_deref(),
+        &members,
+        crate::tools::optional_idempotency(args)?.as_deref(),
+    )
+    .await?;
+    Ok(feedback.apply(Done::about_own(to_value(&team)?, "team")))
+}
 fn schema_team_update() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(), "teamId": team_id_prop(),
                "name": {"type": "string"},
-               "description": short_markdown_input("The Team description, at most 2000 characters. null clears it.", true)}),
+               "description": short_markdown_input("The Team description, at most 2000 characters. null clears it.", true),
+               "expected": expected_property(json!({"name": {"type": "string"}, "description": {"type": ["string", "null"]}}))}),
         &["workspaceId", "teamId"],
     )
+}
+
+async fn team_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let mut feedback = Feedback::default();
+    let description = feedback.read_short(args, "description")?;
+    let team = teams::update_team(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        uuid_arg(args, "teamId")?,
+        string_arg(args, "name"),
+        description.as_ref().map(|text| text.as_deref()),
+        expected(args)?.as_ref(),
+    )
+    .await?;
+    Ok(feedback.apply(Done::about_own(to_value(&team)?, "team")))
 }
 fn schema_team_member_set() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(), "teamId": team_id_prop(),
                "userId": uuid_property("An active Workspace member."),
-               "role": {"type": "string", "enum": ["MANAGER", "MEMBER"]}}),
+               "role": {"type": "string", "enum": ["MANAGER", "MEMBER"]},
+               "expectedRole": expected_role_property(&["MANAGER", "MEMBER"])}),
         &["workspaceId", "teamId", "userId", "role"],
     )
+}
+
+async fn team_member_set(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let team_id = uuid_arg(args, "teamId")?;
+    let (added, notices) = teams::add_team_member(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        team_id,
+        uuid_arg(args, "userId")?,
+        string_arg(args, "role").unwrap_or(""),
+        expected_role(args)?,
+    )
+    .await?;
+    announce(ctx, notices);
+    Ok(Done::about(
+        json!({"added": added, "teamId": team_id}),
+        "team",
+        team_id,
+    ))
 }
 fn schema_team_member() -> Value {
     object_schema(
@@ -106,6 +243,25 @@ fn schema_team_member() -> Value {
                "userId": uuid_property("The Team member.")}),
         &["workspaceId", "teamId", "userId"],
     )
+}
+
+async fn team_member_remove(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let team_id = uuid_arg(args, "teamId")?;
+    let (removed, notices) = teams::remove_team_member_reporting(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        team_id,
+        uuid_arg(args, "userId")?,
+    )
+    .await?;
+    announce(ctx, notices);
+    Ok(Done::about(
+        json!({"removed": removed, "teamId": team_id}),
+        "team",
+        team_id,
+    ))
 }
 fn schema_department_create() -> Value {
     object_schema(
@@ -115,14 +271,52 @@ fn schema_department_create() -> Value {
         &["workspaceId", "name"],
     )
 }
+
+async fn department_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let parent = nullable(args, "parentId", crate::tools::parse_uuid)?.flatten();
+    let department = organization::create_department_keyed(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        string_arg(args, "name").unwrap_or(""),
+        parent,
+        crate::tools::optional_idempotency(args)?.as_deref(),
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&department)?, "department"))
+}
 fn schema_department_update() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(),
                "departmentId": uuid_property("Department id from department_list."),
                "name": {"type": "string", "minLength": 1},
-               "parentId": {"type": ["string", "null"], "format": "uuid"}}),
+               "parentId": {"type": ["string", "null"], "format": "uuid"},
+               "expected": expected_property(json!({"name": {"type": "string"}, "parentId": {"type": ["string", "null"], "format": "uuid"}}))}),
         &["workspaceId", "departmentId", "name"],
     )
+}
+
+async fn department_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let department_id = uuid_arg(args, "departmentId")?;
+    // An absent `parentId` keeps the parent as it is when the update runs (null moves the
+    // department to the top level); core reads it under the department's row lock.
+    let parent = match nullable(args, "parentId", crate::tools::parse_uuid)? {
+        Some(parent) => organization::ParentChange::Set(parent),
+        None => organization::ParentChange::Keep,
+    };
+    let department = organization::update_department_with(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        department_id,
+        string_arg(args, "name").unwrap_or(""),
+        parent,
+        expected(args)?.as_ref(),
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&department)?, "department"))
 }
 fn schema_department() -> Value {
     object_schema(
@@ -138,6 +332,25 @@ fn schema_team_place() -> Value {
         &["workspaceId", "teamId", "departmentId"],
     )
 }
+
+async fn department_place_team(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let department = nullable(args, "departmentId", crate::tools::parse_uuid)?
+        .ok_or_else(|| Failure::invalid("departmentId is required (null removes)"))?;
+    let team = organization::place_team(
+        pool,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        uuid_arg(args, "teamId")?,
+        department,
+    )
+    .await?;
+    Ok(Done::about_own(to_value(&team)?, "team"))
+}
 fn schema_invitation_create() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(),
@@ -146,6 +359,31 @@ fn schema_invitation_create() -> Value {
                "idempotencyKey": idempotency_key_property()}),
         &["workspaceId", "email"],
     )
+}
+
+async fn invitation_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    // Q1/Q2: only MEMBER invitations; the role is not an argument, so an OWNER/ADMIN
+    // invitation cannot be asked for. A role of null is no role, and MEMBER is what the tool makes anyway.
+    match args.get("role") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(role)) if role == "MEMBER" => {}
+        Some(_) => return Err(web_only("Inviting with a role other than MEMBER")),
+    }
+    let invitation = invitations::create_invitation(
+        pool,
+        &ctx.services.limits,
+        ctx.services.mailer.as_deref(),
+        &ctx.services.invite_links,
+        user,
+        uuid_arg(args, "workspaceId")?,
+        string_arg(args, "email").unwrap_or(""),
+        "MEMBER",
+        crate::tools::optional_uuid(args, "teamId")?,
+        optional_key(args)?.as_deref(),
+    )
+    .await?;
+    Ok(Done::about_own(invitation_value(&invitation), "invitation"))
 }
 fn schema_invitation() -> Value {
     object_schema(
@@ -161,6 +399,31 @@ fn schema_invitation_reissue() -> Value {
                "idempotencyKey": idempotency_key_property()}),
         &["workspaceId", "invitationId"],
     )
+}
+
+async fn invitation_reissue(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let (workspace, id) = (
+        uuid_arg(args, "workspaceId")?,
+        uuid_arg(args, "invitationId")?,
+    );
+    // An OWNER/ADMIN invitation is re-issued in the web app.
+    let invited = invitations::invitation_role(pool, user, workspace, id).await?;
+    if invited.is_some_and(|role| role != "MEMBER") {
+        return Err(web_only("Re-issuing an OWNER or ADMIN invitation"));
+    }
+    let invitation = invitations::reissue_invitation(
+        pool,
+        &ctx.services.limits,
+        ctx.services.mailer.as_deref(),
+        &ctx.services.invite_links,
+        user,
+        workspace,
+        id,
+        optional_key(args)?.as_deref(),
+    )
+    .await?;
+    Ok(Done::about_own(invitation_value(&invitation), "invitation"))
 }
 
 pub static OPS: &[Operation] = &[
@@ -257,7 +520,7 @@ pub static OPS: &[Operation] = &[
         "workspace.update",
         "workspace_update",
         "Update Workspace settings",
-        "Change the Workspace name or time zone (owner/admin per Core).",
+        "Change the Workspace name or time zone (owner/admin per Core). Send `expected` with the values you read, so that another person's change is not overwritten (version_conflict).",
         WS_W,
         RiskClass::Write,
         ARG,
@@ -280,7 +543,7 @@ pub static OPS: &[Operation] = &[
         "team.update",
         "team_update",
         "Update a Team",
-        "Rename a Team or change its description.",
+        "Rename a Team or change its description. Send `expected` with the values you read, so that another person's change is not overwritten (version_conflict).",
         TEAM_W,
         RiskClass::Write,
         ARG,
@@ -313,7 +576,7 @@ pub static OPS: &[Operation] = &[
         "team.member_set",
         "team_member_set",
         "Add or change a Team member",
-        "Put an active member in a Team, or change their role. Core refuses adding yourself to a Team that would make you admin of a Project you do not administer (`team_self_promotion`) and removing the last manager.",
+        "Put an active member in a Team, or change their role. Core refuses adding yourself to a Team that would make you admin of a Project you do not administer (`team_self_promotion`) and removing the last manager. Send `expectedRole` with the role you read (null: not a member) so that another person's change is not undone (version_conflict).",
         TEAM_W,
         RiskClass::Write,
         ARG,
@@ -347,7 +610,7 @@ pub static OPS: &[Operation] = &[
         "department.update",
         "department_update",
         "Update a department",
-        "Rename or move a department.",
+        "Rename or move a department. `name` is required: send the current one when you only move it. Send `expected` with the values you read, so that another person's change is not undone (version_conflict).",
         TEAM_W,
         RiskClass::Write,
         ARG,
@@ -380,7 +643,7 @@ pub static OPS: &[Operation] = &[
         "invitation.create",
         "invitation_create",
         "Invite someone as a member",
-        "Invite an e-mail address to join as MEMBER (optionally into a Team). The answer carries `inviteLink`, the link to give to the invited person: it starts with the Workspace's configured service address (PENFII_PUBLIC_URL), not with the address this client is connected through. It is shown only in this answer (invitation_list never shows it); if it is lost or may have leaked, re-issue the invitation (the old link stops working). The server also mails the link when e-mail is set up (`emailStatus` SENT / FAILED / NOT_CONFIGURED); a failed mail leaves a valid invitation. An address that already has a valid open invitation is refused with `invitation_open` and the invitation's id, so a link already handed out is never replaced: use invitation_reissue for a new link. If `inviteLink` is absent, `linkProblem` says what the operator must set up (a reachable https PENFII_PUBLIC_URL). Pass idempotencyKey to retry safely: a retry returns the invitation again without a link (the link is not kept), so keep the first answer. The answer may stay in this client's conversation history and logs, which Penfii cannot control. Inviting as OWNER or ADMIN is web-only.",
+        "Invite an e-mail address to join as MEMBER (optionally into a Team). The answer carries `inviteLink`, the link to give to the invited person: it starts with the Workspace's configured service address (PENFII_PUBLIC_URL), not with the address this client is connected through. It is shown only in this answer (invitation_list never shows it); if it is lost or may have leaked, re-issue the invitation (the old link stops working). The server also mails the link when e-mail is set up (`emailStatus` SENT / FAILED / NOT_CONFIGURED, or PENDING while the mail server has not answered: invitation_list shows the result); a failed mail leaves a valid invitation. An address that already has a valid open invitation is refused with `invitation_open` and the invitation's id, so a link already handed out is never replaced: use invitation_reissue for a new link. If `inviteLink` is absent, `linkProblem` says what the operator must set up (a reachable https PENFII_PUBLIC_URL). Pass idempotencyKey to retry safely: a retry returns the invitation again without a link (the link is not kept), so keep the first answer. The answer may stay in this client's conversation history and logs, which Penfii cannot control. Inviting as OWNER or ADMIN is web-only.",
         MEMBER_W,
         RiskClass::Write,
         ARG,
@@ -463,8 +726,8 @@ pub(super) async fn run(
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
-    Some(run_org(ctx, principal, op, args).await)
+) -> Result<Done, Failure> {
+    run_org(ctx, principal, op, args).await
 }
 
 async fn run_org(
@@ -485,25 +748,14 @@ async fn run_org(
             let people = admin::list_people(pool, user, ws()?).await?;
             Ok(done(page(items_of(&people)?, args)?))
         }
-        "member.offboarding_impact" => {
-            let (workspace, target) = (ws()?, uuid_arg(args, "userId")?);
-            let projects =
-                project_access::offboarding_impact(pool, user, workspace, target).await?;
-            let channels =
-                conversation::recovery::offboarding_impact(pool, user, workspace, target).await?;
-            let mut value = json!({"projects": to_value(&projects)?, "channels": to_value(&channels)?,
-                "note": "Forced removal is done in the web app (workspace_web_only)."});
-            cap_arrays(&mut value, 100);
-            Ok(done(value))
-        }
+        "member.offboarding_impact" => member_offboarding_impact(ctx, user, args).await,
         "team.projects" => {
-            let items =
-                organization::team_projects(pool, user, ws()?, uuid_arg(args, "teamId")?).await?;
+            let items = teams::team_projects(pool, user, ws()?, uuid_arg(args, "teamId")?).await?;
             Ok(done(json!({"items": to_value(&items)?})))
         }
         "team.members" => {
             let items =
-                admin::list_team_members(pool, user, ws()?, uuid_arg(args, "teamId")?).await?;
+                teams::list_team_members(pool, user, ws()?, uuid_arg(args, "teamId")?).await?;
             Ok(done(json!({"items": to_value(&items)?})))
         }
         "department.list" => {
@@ -511,224 +763,31 @@ async fn run_org(
             Ok(done(json!({"items": to_value(&items)?})))
         }
         "invitation.list" => {
-            let items = admin::list_invitations(pool, user, ws()?).await?;
+            let items = invitations::list_invitations(pool, user, ws()?).await?;
             Ok(done(page(items_of(&items)?, args)?))
         }
-        "workspace.create" => {
-            // Not tied to a Workspace yet, so no Workspace policy or restriction applies to the call.
-            // A connection limited to chosen Workspaces may not make new ones.
-            if principal.workspace_filter.is_some() {
-                return Err(Failure::new(
-                    "forbidden",
-                    "this connection is limited to chosen Workspaces and cannot create one",
-                ));
-            }
-            let workspace = organization::create_workspace(
-                pool,
-                user,
-                string_arg(args, "name").unwrap_or(""),
-                string_arg(args, "timeZone").unwrap_or(""),
-            )
-            .await?;
-            Ok(Done::about_own(to_value(&workspace)?, "workspace"))
-        }
-        "workspace.update" => {
-            let workspace = organization::update_workspace(
-                pool,
-                user,
-                ws()?,
-                string_arg(args, "name"),
-                string_arg(args, "timeZone"),
-            )
-            .await?;
-            Ok(Done::about_own(to_value(&workspace)?, "workspace"))
-        }
-        "team.create" => {
-            let mut feedback = Feedback::default();
-            let description = feedback.read_short(args, "description")?.flatten();
-            let members: Vec<TeamMemberInput> =
-                serde_json::from_value(args.get("members").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| Failure::invalid("members must be a list of {userId, role}"))?;
-            let team = organization::create_team_keyed(
-                pool,
-                user,
-                ws()?,
-                string_arg(args, "name").unwrap_or(""),
-                description.as_deref(),
-                &members,
-                crate::tools::optional_idempotency(args)?.as_deref(),
-            )
-            .await?;
-            Ok(feedback.apply(Done::about_own(to_value(&team)?, "team")))
-        }
-        "team.update" => {
-            let mut feedback = Feedback::default();
-            let description = feedback.read_short(args, "description")?;
-            let team = organization::update_team(
-                pool,
-                user,
-                ws()?,
-                uuid_arg(args, "teamId")?,
-                string_arg(args, "name"),
-                description.as_ref().map(|text| text.as_deref()),
-            )
-            .await?;
-            Ok(feedback.apply(Done::about_own(to_value(&team)?, "team")))
-        }
-        "team.archive" | "team.restore" => {
-            let team = organization::set_team_archived(
-                pool,
-                user,
-                ws()?,
-                uuid_arg(args, "teamId")?,
-                op.id == "team.archive",
-            )
-            .await?;
-            Ok(Done::about_own(to_value(&team)?, "team"))
-        }
-        "team.member_set" => {
-            let team_id = uuid_arg(args, "teamId")?;
-            let (added, notices) = admin::add_team_member(
-                pool,
-                user,
-                ws()?,
-                team_id,
-                uuid_arg(args, "userId")?,
-                string_arg(args, "role").unwrap_or(""),
-            )
-            .await?;
-            announce(ctx, notices);
-            Ok(Done::about(
-                json!({"added": added, "teamId": team_id}),
-                "team",
-                team_id,
-            ))
-        }
-        "team.member_remove" => {
-            let team_id = uuid_arg(args, "teamId")?;
-            let (removed, notices) = admin::remove_team_member_reporting(
-                pool,
-                user,
-                ws()?,
-                team_id,
-                uuid_arg(args, "userId")?,
-            )
-            .await?;
-            announce(ctx, notices);
-            Ok(Done::about(
-                json!({"removed": removed, "teamId": team_id}),
-                "team",
-                team_id,
-            ))
-        }
-        "department.create" => {
-            let parent = nullable(args, "parentId", crate::tools::parse_uuid)?.flatten();
-            let department = organization::create_department_keyed(
-                pool,
-                user,
-                ws()?,
-                string_arg(args, "name").unwrap_or(""),
-                parent,
-                crate::tools::optional_idempotency(args)?.as_deref(),
-            )
-            .await?;
-            Ok(Done::about_own(to_value(&department)?, "department"))
-        }
-        "department.update" => {
-            let department_id = uuid_arg(args, "departmentId")?;
-            // An absent `parentId` keeps the parent as it is when the update runs (null moves the
-            // department to the top level); core reads it under the department's row lock.
-            let parent = match nullable(args, "parentId", crate::tools::parse_uuid)? {
-                Some(parent) => organization::ParentChange::Set(parent),
-                None => organization::ParentChange::Keep,
-            };
-            let department = organization::update_department_with(
-                pool,
-                user,
-                ws()?,
-                department_id,
-                string_arg(args, "name").unwrap_or(""),
-                parent,
-            )
-            .await?;
-            Ok(Done::about_own(to_value(&department)?, "department"))
-        }
+        "workspace.create" => workspace_create(ctx, principal, args).await,
+        "workspace.update" => workspace_update(ctx, user, args).await,
+        "team.create" => team_create(ctx, user, args).await,
+        "team.update" => team_update(ctx, user, args).await,
+        "team.archive" | "team.restore" => team_archive_or_restore(ctx, user, op, args).await,
+        "team.member_set" => team_member_set(ctx, user, args).await,
+        "team.member_remove" => team_member_remove(ctx, user, args).await,
+        "department.create" => department_create(ctx, user, args).await,
+        "department.update" => department_update(ctx, user, args).await,
         "department.delete" => {
             let id = uuid_arg(args, "departmentId")?;
             organization::delete_department(pool, user, ws()?, id).await?;
             Ok(Done::about(json!({"deleted": true}), "department", id))
         }
-        "department.place_team" => {
-            let department = nullable(args, "departmentId", crate::tools::parse_uuid)?
-                .ok_or_else(|| Failure::invalid("departmentId is required (null removes)"))?;
-            let team =
-                organization::place_team(pool, user, ws()?, uuid_arg(args, "teamId")?, department)
-                    .await?;
-            Ok(Done::about_own(to_value(&team)?, "team"))
-        }
-        "invitation.create" => {
-            // Q1/Q2: only MEMBER invitations; the role is not an argument, so an OWNER/ADMIN
-            // invitation cannot be asked for. A role of null is no role, and MEMBER is what the tool makes anyway.
-            match args.get("role") {
-                None | Some(Value::Null) => {}
-                Some(Value::String(role)) if role == "MEMBER" => {}
-                Some(_) => return Err(web_only("Inviting with a role other than MEMBER")),
-            }
-            let invitation = organization::create_invitation(
-                pool,
-                &ctx.services.limits,
-                ctx.services.mailer.as_deref(),
-                &ctx.services.invite_links,
-                user,
-                ws()?,
-                string_arg(args, "email").unwrap_or(""),
-                "MEMBER",
-                crate::tools::optional_uuid(args, "teamId")?,
-                optional_key(args)?.as_deref(),
-            )
-            .await?;
-            Ok(Done::about_own(invitation_value(&invitation), "invitation"))
-        }
-        "invitation.reissue" => {
-            let (workspace, id) = (ws()?, uuid_arg(args, "invitationId")?);
-            // An OWNER/ADMIN invitation is re-issued in the web app. The role is looked up only for
-            // someone who is allowed to see invitations at all, so existence is not revealed.
-            let mut conn = pool.acquire().await?;
-            let role = access::require_member(&mut conn, workspace, user).await?;
-            drop(conn);
-            if role == "OWNER" || role == "ADMIN" {
-                let invited: Option<String> = sqlx::query_scalar(
-                    "SELECT role FROM penfii.workspace_invitations WHERE id = $1 AND workspace_id = $2",
-                )
-                .bind(id)
-                .bind(workspace)
-                .fetch_optional(pool)
-                .await?;
-                if invited.is_some_and(|role| role != "MEMBER") {
-                    return Err(web_only("Re-issuing an OWNER or ADMIN invitation"));
-                }
-            }
-            let invitation = organization::reissue_invitation(
-                pool,
-                &ctx.services.limits,
-                ctx.services.mailer.as_deref(),
-                &ctx.services.invite_links,
-                user,
-                workspace,
-                id,
-                optional_key(args)?.as_deref(),
-            )
-            .await?;
-            Ok(Done::about_own(invitation_value(&invitation), "invitation"))
-        }
+        "department.place_team" => department_place_team(ctx, user, args).await,
+        "invitation.create" => invitation_create(ctx, user, args).await,
+        "invitation.reissue" => invitation_reissue(ctx, user, args).await,
         "invitation.revoke" => {
             let id = uuid_arg(args, "invitationId")?;
-            admin::revoke_invitation(pool, user, ws()?, id).await?;
+            invitations::revoke_invitation(pool, user, ws()?, id).await?;
             Ok(Done::about(json!({"revoked": true}), "invitation", id))
         }
-        other => Err(Failure::new(
-            "internal_error",
-            format!("operation {other} has no handler"),
-        )),
+        other => Err(super::no_handler(other)),
     }
 }

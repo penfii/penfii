@@ -26,7 +26,7 @@ afterEach(() => {
 
 describe('Channel description in the settings (PFI-106)', () => {
   it('shows the description for a reader and no Edit', async () => {
-    renderWithProviders(<ChannelDescription channel={channel('Where **ops** talk')} canEdit={false} onChanged={() => undefined} />)
+    renderWithProviders(<ChannelDescription channel={channel('Where **ops** talk')} canEdit={false} onChanged={() => undefined} reread={vi.fn()} />)
     expect((await screen.findByText('ops')).tagName).toBe('STRONG')
     expect(screen.queryByRole('button', { name: 'Edit description' })).toBeNull()
   })
@@ -34,18 +34,18 @@ describe('Channel description in the settings (PFI-106)', () => {
   it('a manager edits it, the Markdown goes to the channel as written, and the list refreshes', async () => {
     api.updateChannel.mockResolvedValue(undefined)
     const changed = vi.fn()
-    renderWithProviders(<ChannelDescription channel={channel(null)} canEdit onChanged={changed} />)
+    renderWithProviders(<ChannelDescription channel={channel(null)} canEdit onChanged={changed} reread={vi.fn()} />)
     expect((await screen.findByText('No description yet.')).tagName).toBe('P')
     fireEvent.click(screen.getByRole('button', { name: 'Edit description' }))
     fireEvent.input(await editor(), { target: { value: 'Alerts:\n- *pager*\n- mail' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.updateChannel).toHaveBeenCalledWith('c1', { description: 'Alerts:\n- *pager*\n- mail' }))
+    await waitFor(() => expect(api.updateChannel).toHaveBeenCalledWith('c1', { description: 'Alerts:\n- *pager*\n- mail', expected: { description: null } }))
     await waitFor(() => expect(changed).toHaveBeenCalled())
   })
 
   it('names the description when the server refuses it and keeps the text', async () => {
     api.updateChannel.mockRejectedValue(new ApiError(422, 'validation', 'description is invalid'))
-    renderWithProviders(<ChannelDescription channel={channel('old')} canEdit onChanged={() => undefined} />)
+    renderWithProviders(<ChannelDescription channel={channel('old')} canEdit onChanged={() => undefined} reread={vi.fn()} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Edit description' }))
     fireEvent.input(await editor(), { target: { value: 'new' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))

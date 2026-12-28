@@ -2,13 +2,13 @@ import { useRecordVisit } from '../recent/useRecordVisit'
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Link, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { isAccessRefusal } from '../../app/accessRefusal'
+import { isAccessRefusal } from '../../ui/accessRefusal'
 import type { Ticket, TicketAttachment } from '@penfii/contracts'
 import { Button, Dialog, Tabs } from '../../design/ui'
 import { ResizeHandle, type PaneControls } from '../../shell/ResizeHandle'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { isArchived } from '../spaces/lifecycle'
 import { ActivityTab } from './ActivityTab'
 import { useTicketScroll } from './useTicketScroll'
@@ -38,14 +38,15 @@ import { useProjectContext } from './useProjectContext'
 import type { ProjectContext } from './projectContext'
 import { formatDue, isPriority, markdownFits } from './ticketModel'
 import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { useShortConflict } from '../markdown-editor/conflict'
-import { noteUnsent, useUnsent } from '../../app/unsent'
-import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase } from '../../app/keptEdit'
+import { noteUnsent, settleUnsent, useUnsent } from '../../app/unsent'
+import { keptEditBase } from '../../app/keptEdit'
 import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
-import { TicketUnsent, ticketTexts } from './TicketUnsent'
+import { useTicketTitle } from './useTicketTitle'
+import { useKeptField } from '../markdown-editor/useKeptField'
+import { TicketEnded, TicketUnsent } from './TicketUnsent'
 import { useSession } from '../identity/useSession'
-import { AccessEnded } from '../../ui/AccessEnded'
 import { TicketMarkdownEditor, TicketMarkdownView, useTicketMarkdownUploads } from './TicketMarkdown'
 import { FileDropZone } from '../files/FileDropZone'
 import { TicketAttachments, type TicketAttachmentHandle } from './TicketAttachments'
@@ -108,7 +109,6 @@ const DESCRIPTION_LEAVE: UnsavedCopy = {
 export function TicketPanel({ ticketId, onClose, onOpenTicket, pane }: { ticketId: string; onClose: () => void; onOpenTicket: (id: string) => void; pane?: PaneControls }) {
   const { t } = useI18n()
   const ticketQuery = useQuery(queries.ticket(ticketId))
-  const session = useSession()
   const projectId = ticketQuery.data?.projectId ?? ''
   // Opening the panel on a Ticket I can read is a visit (PFI-149); a failed read is not.
   useRecordVisit(ticketQuery.data?.workspaceId ?? '', 'TICKET', ticketId, ticketQuery.isSuccess)
@@ -132,9 +132,9 @@ export function TicketPanel({ ticketId, onClose, onOpenTicket, pane }: { ticketI
   } else if (refused || (ticketQuery.isError && !ticketQuery.data)) {
     content = refused
       // M53: what the person typed in this Ticket stays readable and copyable; nothing else of it is shown.
-      ? <AccessEnded title={t('work.panel.notFound')} body={t('work.panel.notFound.next')} texts={ticketTexts(ticketId, session.data?.id)}>
+      ? <TicketEnded ticketId={ticketId}>
           <Button variant="secondary" onClick={onClose}>{t('work.panel.notFound.back')}</Button>
-        </AccessEnded>
+        </TicketEnded>
       : (
         <p className="hint" role="alert">
           {t('work.panel.error')} <Button variant="secondary" onClick={() => void ticketQuery.refetch()}>{t('work.panel.retry')}</Button>
@@ -282,7 +282,6 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
           {titleHidden ? (
             <button type="button" className="compact-title" title={ticket.title} onClick={toTop}>
               <span className="compact-title-text">{ticket.title}</span>
-              {stateName ? <span className="state-chip">{stateName}</span> : null}
             </button>
           ) : null}
         </div>
@@ -348,17 +347,10 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   // A link to a comment (`?comment=`) is read on the comments tab, whichever tab was open.
   const linkedComment = new URLSearchParams(useLocation().search).get('comment')
   useEffect(() => { if (linkedComment) setTab('comments') }, [linkedComment])
-  const [titleDraft, setTitleDraft] = useState(ticket.title)
-  const [titleSaveFailed, setTitleSaveFailed] = useState(false)
-  // Any other save (or a retry) starts by clearing the failure, which also ends the title's own failure note.
-  useEffect(() => { if (!editor.failure) setTitleSaveFailed(false) }, [editor.failure])
-  const lastTitle = useRef(ticket.title)
-  // The ticket as it was when the title field last matched it: a title typed over another person's change is saved against
-  // this revision, so the answer is the conflict (both titles shown) and not a silent replacement of their title.
-  const titleBase = useRef({ title: ticket.title, revisionNo: ticket.revisionNo })
   const [descriptionResets, setDescriptionResets] = useState(0)
   const [propsOpen, setPropsOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const title = useTicketTitle(ticket, rootRef, editor.failure)
   // Opening a ticket, or another one in the same panel, puts the focus on its heading: not in the comment box at the end,
   // and not on the Board behind (KB-PANEL). A mouse user's typing then lands in no field either.
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -382,22 +374,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
     enabled: ticket.parentId !== null,
   })
 
-  useUnsent(`ticket:${ticket.id}`, 'title', titleDraft !== ticket.title ? titleDraft : null)
-
-  // A title changed elsewhere replaces the field only while it has no edit of its own. The title it is compared with is
-  // read here: React may run the updater only at the next render (when the panel already has another update waiting,
-  // such as the comment count of the same re-read), and by then the ref holds the new title (MU-1).
-  useEffect(() => {
-    const previous = lastTitle.current
-    const next = ticket.title
-    lastTitle.current = next
-    setTitleDraft((draft) => (draft === previous ? next : draft))
-  }, [ticket.title])
-  // While the field shows the saved title (nothing typed over it) the base moves with the ticket.
-  useEffect(() => {
-    if (titleDraft === ticket.title) titleBase.current = { title: ticket.title, revisionNo: ticket.revisionNo }
-  }, [titleDraft, ticket.title, ticket.revisionNo])
-
+  const descriptionKept = useKeptField(keptEditBase(useSession().data?.id, 'ticket-description', ticket.id))
   const channel = ticket.channelId ? space.data?.channels.find((item) => item.id === ticket.channelId) : undefined
   const project = space.data?.projects.find((item) => item.id === ticket.projectId)
 
@@ -405,7 +382,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView?.({ block: 'start' })
   const failureText = editor.failure ? t(failureMessageKey(editor.failure)) : ''
   // A failed title save is shown at the title with its own retry and cancel; the panel's general line would repeat it.
-  const titleFailure = titleSaveFailed && editor.failure === 'save'
+  const titleFailure = title.saveFailed && editor.failure === 'save'
 
   return (
     <>
@@ -440,15 +417,20 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
       <div className="ticket-body" ref={rootRef} tabIndex={-1}>
       <div className="ticket-title-block">
       {ticket.archivedAt ? <p className="board-note" role="note">{t('archive.banner')}</p> : projectArchived ? <p className="board-note" role="note">{t('life.banner.project')}</p> : !canEdit ? <p className="board-note" role="note">{t('work.panel.readOnly')}</p> : null}
-      {!canEdit ? <TicketUnsent ticketId={ticket.id} /> : null}
+      {!canEdit ? <TicketUnsent ticketId={ticket.id} commentBox={!ticket.archivedAt && !projectArchived} /> : null}
       <ParentArchivedNote ticket={ticket} parent={parentTicket.data} canManage={ctx.board.canManageWorkflow} onOpenTicket={onOpenTicket} />
       {ticket.hierarchyKind !== 'SUBTASK' && ctx.board.states.find((state) => state.id === ticket.statusId)?.category === 'DONE' ? <OpenChildrenNote summary={ticket.childSummary} /> : null}
       {editor.conflict ? (
         <ConflictBanner conflict={editor.conflict} ticket={ticket} ctx={ctx} busy={editor.busy} onReapply={() => {
-          const description = editor.conflict?.patch.descriptionMd !== undefined
-          void editor.reapply().then((ok) => { if (ok && description) setDescriptionResets((count) => count + 1) })
+          // The banner re-applies no description (its Editor does), and the panel may be closed before the answer.
+          const sent = editor.conflict?.patch.title
+          void editor.reapply().then((ok) => {
+            if (ok && sent !== undefined) title.applied(sent)
+          })
         }} onDiscard={() => {
-          setTitleDraft(ticket.title)
+          // Discarding my change discards what was kept of it; an offer for something else stays.
+          if (editor.conflict?.patch.title !== undefined || title.draft !== ticket.title) title.edit(ticket.title)
+          if (editor.conflict?.patch.descriptionMd !== undefined) descriptionKept.discard()
           setDescriptionResets((count) => count + 1)
           editor.discard()
         }} />
@@ -458,16 +440,27 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
       <TicketTitle
         title={ticket.title}
         canEdit={canEdit}
-        draft={titleDraft}
-        onDraft={setTitleDraft}
-        onSave={(title) => editor.save({ title }, titleBase.current.title !== ticket.title ? titleBase.current.revisionNo : undefined).then((ok) => { setTitleSaveFailed(!ok); return ok })}
+        draft={title.draft}
+        onDraft={title.edit}
+        onSave={(sent) => editor.save({ title: sent }, title.sendRevision()).then((ok) => {
+          if (ok) {
+            settleUnsent(`ticket:${ticket.id}`, 'title', sent)
+            title.kept.settle(sent)
+          }
+          title.setSaveFailed(!ok)
+          return ok
+        })}
+        offered={title.held}
+        inConflict={editor.conflict?.patch.title !== undefined}
+        onChooseOffer={() => title.kept.edit(() => undefined)}
         failed={titleFailure}
         onDismissFailure={editor.clearFailure}
       />
-      {titleDraft !== titleBase.current.title && titleDraft !== ticket.title && titleBase.current.title !== ticket.title ? (
+      {title.draft === ticket.title ? <KeptEditOffer part="title" readOnly={!canEdit} base={title.kept.base} saved={ticket.title} onStanding={title.setOffered} onContinue={title.resume} /> : null}
+      {title.changedElsewhere ? (
         <p className="hint" role="status">
           {t('work.field.changedElsewhere', { value: ticket.title })}{' '}
-          <Button type="button" variant="ghost" onClick={() => setTitleDraft(ticket.title)}>{t('work.field.useTheirs')}</Button>
+          <Button type="button" variant="ghost" onClick={() => title.edit(ticket.title)}>{t('work.field.useTheirs')}</Button>
         </p>
       ) : null}
       </div>
@@ -536,7 +529,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
               }}
             />
             <div className="tab-body" role="tabpanel">
-              {tab === 'comments' ? <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}><CommentList ticketId={ticket.id} workspaceId={ticket.workspaceId} onView={onCommentView} /></Suspense> : null}
+              {tab === 'comments' ? <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}><CommentList ticketId={ticket.id} workspaceId={ticket.workspaceId} onView={onCommentView} projectArchived={projectArchived} /></Suspense> : null}
               {tab === 'activity' ? <ActivityTab ticketId={ticket.id} /> : null}
               {tab === 'history' ? <HistoryTab ticket={ticket} canEdit={canEdit} /> : null}
             </div>
@@ -557,7 +550,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
       {mobile ? <div className="open-in-project-row"><OpenInProject ticket={ticket} workspaceId={ticket.workspaceId} block /></div> : null}
       {scroll.scrolled || (tab === 'comments' && commentView && commentView.shown < commentView.total) ? (
         <div className="scroll-hint">
-          {tab === 'comments' && commentView && commentView.shown < commentView.total ? <span>{t('work.comments.viewing', { total: String(commentView.total), shown: String(commentView.shown) })}</span> : <span />}
+          {tab === 'comments' && commentView && commentView.shown < commentView.total ? <span>{t('work.comments.viewing', { total: commentView.total, shown: commentView.shown })}</span> : <span />}
           {scroll.scrolled ? <button type="button" className="to-top" onClick={scroll.toTop}>↑ {t('work.panel.toTop')}</button> : null}
         </div>
       ) : null}
@@ -596,13 +589,13 @@ export function DescriptionSection({
   useUnsent(`ticket:${ticket.id}`, 'description', draft !== null && draft !== saved ? draft : null)
   const [base, setBase] = useState({ revisionNo: ticket.revisionNo, markdown: saved })
   // C-5: the unsaved description edit, kept per tab with the revision it started from (it ends with the edit, saved or cancelled).
-  const keptBase = keptEditBase(useSession().data?.id, 'ticket-description', ticket.id)
+  const kept = useKeptField(keptEditBase(useSession().data?.id, 'ticket-description', ticket.id))
   useEffect(() => {
-    if (draft !== null) keepEdit(keptBase, { text: draft, initial: base.markdown, version: base.revisionNo })
-  }, [draft, base, keptBase])
+    if (draft !== null) kept.keep({ text: draft, initial: base.markdown, version: base.revisionNo })
+  }, [draft, base, kept])
   /** The edit ends (saved, cancelled or dropped): nothing is kept. Said where it ends, not from an effect: the section can be drawn again by the save. */
   function endEdit() {
-    dropKeptEdit(keptBase)
+    kept.discard()
     setDraft(null)
   }
   const [expanded, setExpanded] = useState(false)
@@ -633,7 +626,11 @@ export function DescriptionSection({
     }
     saving.current = true
     try {
-      if (await save({ descriptionMd: draft }, base.revisionNo)) endEdit()
+      if (await save({ descriptionMd: draft }, base.revisionNo)) {
+        kept.settle(draft)
+        settleUnsent(`ticket:${ticket.id}`, 'description', draft)
+        setDraft(null)
+      }
     } finally {
       saving.current = false
     }
@@ -651,10 +648,10 @@ export function DescriptionSection({
       {/* Edit and More sit on the heading's line, so the text starts right below it (fix2). */}
       <div className="ticket-section-head">
         <h3>{t('work.field.description')}</h3>
-        {!editing && canEdit ? <Button type="button" variant="secondary" disabled={busy} onClick={() => { if (focusKeptEdit(keptBase)) return; setBase({ revisionNo: ticket.revisionNo, markdown: saved }); setDraft(saved) }}>{t('work.description.edit')}</Button> : null}
+        {!editing && canEdit ? <Button type="button" variant="secondary" disabled={busy} onClick={() => { const open = () => { setBase({ revisionNo: ticket.revisionNo, markdown: saved }); setDraft(saved) }; kept.edit(open) }}>{t('work.description.edit')}</Button> : null}
         {!editing && long ? <button type="button" className="more-button" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>{expanded ? t('work.less') : t('work.more')}</button> : null}
       </div>
-      {!editing && canEdit ? <KeptEditOffer base={keptBase} onContinue={(kept) => { setBase({ revisionNo: kept.version, markdown: kept.initial }); setDraft(kept.text) }} /> : null}
+      {!editing ? <KeptEditOffer part="description" readOnly={!canEdit} base={kept.base} onContinue={(found) => { setBase({ revisionNo: found.version, markdown: found.initial }); setDraft(found.text) }} /> : null}
       {editing ? (
         <div
           className="description-edit"
@@ -696,7 +693,7 @@ export function DescriptionSection({
             <Button type="button" disabled={!canSave} onClick={() => void commit()}>{t('work.description.save')}</Button>
           </div>
           {/* Back, Forward or an in-app navigation that closes the panel asks the same question as Esc (PFI-049). */}
-          <UnsavedBlocker active={draft !== base.markdown || files.blocking} copy={DESCRIPTION_LEAVE} leaves={leavesTicketPanel} leaveTone="danger" onLeave={() => { files.discard(); dropKeptEdit(keptBase); noteUnsent(`ticket:${ticket.id}`, 'description', null) }} />
+          <UnsavedBlocker active={draft !== base.markdown || files.blocking} copy={DESCRIPTION_LEAVE} leaves={leavesTicketPanel} leaveTone="danger" onLeave={() => { files.discard(); kept.discard(); noteUnsent(`ticket:${ticket.id}`, 'description', null) }} />
           <Dialog open={leaving} title={t('work.description.leave.title')} onClose={() => setLeaving(false)} closeWithBack={false}>
             <p className="confirm-body">{t('work.description.leave.body')}</p>
             <div className="dialog-actions">

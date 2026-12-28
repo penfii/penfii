@@ -5,7 +5,7 @@ import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { Button, Dialog, Field, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { TEAM_ROLES } from './TeamMembersPanel'
 import { refreshTeamData } from './teamState'
 
@@ -73,7 +73,7 @@ export function BatchAssignDialog({ open, workspaceId, people, teams, onClose, o
   }
 
   return (
-    <Dialog open={open} title={t('batch.title', { count: String(people.length) })} onClose={close} presentation="full">
+    <Dialog open={open} title={t('batch.title', { count: people.length })} onClose={close} presentation="full">
       {teams.length === 0 ? <p className="hint">{t('batch.noTeams')}</p> : (
         <>
           <Field label={t('batch.team')}>
@@ -91,7 +91,7 @@ export function BatchAssignDialog({ open, workspaceId, people, teams, onClose, o
             {projects.isPending ? <p className="hint">{t('loading')}</p> : null}
             {projects.data && withRole.length > 0 ? (
               <>
-                <strong>{t('batch.projectsTitle', { count: String(withRole.length) })}</strong>
+                <strong>{t('batch.projectsTitle', { count: withRole.length })}</strong>
                 <p className="hint">{withRole.map((project) => `${project.name} (${t(`permissions.role.${project.teamRole!}`)})`).join(', ')}. {t('batch.projectsNote')}</p>
               </>
             ) : null}
@@ -119,7 +119,7 @@ export function BatchAssignDialog({ open, workspaceId, people, teams, onClose, o
         {failedIds.length > 0 && !running ? <Button type="button" variant="secondary" onClick={() => void run(failedIds)}>{t('batch.retry')}</Button> : null}
         {!started && teams.length > 0 ? (
           <Button type="button" disabled={running || !team} onClick={() => void run()}>
-            {running ? t('batch.running') : t('batch.run', { count: String(people.filter((person) => !person.teams.some((item) => item.id === team?.id)).length) })}
+            {running ? t('batch.running') : t('batch.run', { count: people.filter((person) => !person.teams.some((item) => item.id === team?.id)).length })}
           </Button>
         ) : null}
       </div>

@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { formatSize } from '../files/AttachmentList'
 import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
 import type { FileProvider, MarkdownEditorHandle, MarkdownEditorProps } from '../markdown-editor/types'

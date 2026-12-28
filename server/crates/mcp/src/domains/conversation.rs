@@ -14,7 +14,6 @@ use penfii_core::oauth::{Principal, RiskClass};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, markdown_input,
@@ -64,15 +63,66 @@ fn schema_channel_create() -> Value {
     )
 }
 
+async fn channel_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let mut feedback = Feedback::default();
+    let description = feedback.read_short(args, "description")?.flatten();
+    let channel = conversation::create_channel(
+        pool,
+        user,
+        workspace_id,
+        string_arg(args, "name").unwrap_or(""),
+        description.as_deref(),
+        string_arg(args, "visibility").unwrap_or(""),
+        optional_uuid(args, "teamId")?,
+        optional_uuid(args, "projectId")?,
+        Some(&idempotency(args)?),
+    )
+    .await?;
+    Ok(feedback.apply(Done::about(to_value(&channel)?, "channel", channel.id)))
+}
+
 fn schema_channel_update() -> Value {
     object_schema(
         json!({
             "channelId": channel_id(),
             "description": short_markdown_input("The channel description, at most 2000 characters. null clears it.", true),
-            "allowMemberInvites": {"type": "boolean", "description": "Whether ordinary members may add people."}
+            "allowMemberInvites": {"type": "boolean", "description": "Whether ordinary members may add people."},
+            "expected": super::expected_property(json!({"description": {"type": ["string", "null"]}}))
         }),
         &["channelId"],
     )
+}
+
+async fn channel_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "channelId")?;
+    let mut feedback = Feedback::default();
+    // Absent leaves it; null or an empty text clears it.
+    let description = feedback
+        .read_short(args, "description")?
+        .map(|text| text.unwrap_or_default());
+    let allow = match args.get("allowMemberInvites") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_bool()
+                .ok_or_else(|| Failure::invalid("allowMemberInvites must be a boolean"))?,
+        ),
+    };
+    let (channel, notices) = conversation::update_channel(
+        pool,
+        user,
+        id,
+        None,
+        description.as_deref(),
+        allow,
+        super::expected(args)?.as_ref(),
+    )
+    .await?;
+    announce(ctx, notices);
+    Ok(feedback.apply(Done::about(to_value(&channel)?, "channel", id)))
 }
 
 fn schema_channel_visibility() -> Value {
@@ -85,8 +135,42 @@ fn schema_channel_visibility() -> Value {
     )
 }
 
+async fn channel_set_visibility(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "channelId")?;
+    let visibility =
+        string_arg(args, "visibility").ok_or_else(|| Failure::invalid("visibility is required"))?;
+    let (channel, notices) =
+        conversation::update_channel(pool, user, id, Some(visibility), None, None, None).await?;
+    announce(ctx, notices);
+    Ok(Done::about(to_value(&channel)?, "channel", id))
+}
+
 fn schema_channel_only() -> Value {
     object_schema(json!({"channelId": channel_id()}), &["channelId"])
+}
+
+async fn channel_members(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "channelId")?;
+    let items = conversation::queries::list_channel_members(pool, user, id).await?;
+    Ok(Done::about(
+        json!({"items": to_value(&items)?}),
+        "channel",
+        id,
+    ))
+}
+
+async fn channel_leave(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "channelId")?;
+    let notices = conversation::leave_channel(pool, user, id, user).await?;
+    announce(ctx, notices);
+    Ok(Done::about(json!({"left": true}), "channel", id))
 }
 
 fn schema_member() -> Value {
@@ -94,6 +178,31 @@ fn schema_member() -> Value {
         json!({"channelId": channel_id(), "userId": uuid_property("Person id from member_search.")}),
         &["channelId", "userId"],
     )
+}
+
+async fn channel_member_add(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "channelId")?;
+    let member_id = uuid_arg(args, "userId")?;
+    let (member, change) = conversation::add_channel_member(pool, user, id, member_id).await?;
+    announce(ctx, change);
+    Ok(Done::about(to_value(&member)?, "channel", id))
+}
+
+async fn channel_member_remove(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "channelId")?;
+    let member_id = uuid_arg(args, "userId")?;
+    if member_id == user {
+        return Err(Failure::invalid("use channel_leave to leave a channel"));
+    }
+    let notices = conversation::leave_channel(pool, user, id, member_id).await?;
+    announce(ctx, notices);
+    Ok(Done::about(json!({"removed": true}), "channel", id))
 }
 
 fn schema_member_role() -> Value {
@@ -107,6 +216,26 @@ fn schema_member_role() -> Value {
     )
 }
 
+async fn channel_member_set_role(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "channelId")?;
+    let member_id = uuid_arg(args, "userId")?;
+    let (member, change) = conversation::set_channel_member_role(
+        pool,
+        user,
+        id,
+        member_id,
+        string_arg(args, "role").unwrap_or(""),
+    )
+    .await?;
+    announce(ctx, change);
+    Ok(Done::about(to_value(&member)?, "channel", id))
+}
+
 fn schema_dm_create() -> Value {
     object_schema(
         json!({
@@ -116,6 +245,29 @@ fn schema_dm_create() -> Value {
         }),
         &["workspaceId", "userIds"],
     )
+}
+
+async fn dm_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let ids = args
+        .get("userIds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Failure::invalid("userIds must be a list of UUIDs"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .and_then(|raw| Uuid::parse_str(raw).ok())
+                .ok_or_else(|| Failure::invalid("userIds must be a list of UUIDs"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dm = conversation::create_dm(pool, user, workspace_id, &ids).await?;
+    let value = to_value(&dm)?;
+    let id = value["id"]
+        .as_str()
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+        .unwrap_or(workspace_id);
+    Ok(Done::about(value, "conversation", id))
 }
 
 fn schema_conversation() -> Value {
@@ -137,6 +289,32 @@ fn schema_message_list() -> Value {
     )
 }
 
+async fn message_list(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "conversationId")?;
+    let limit = limit_arg(args, 30)?;
+    let (before, after) = (
+        optional_seq(args, "beforeSeq")?,
+        optional_seq(args, "afterSeq")?,
+    );
+    let messages = conversation::list_messages(pool, user, id, before, after, Some(limit)).await?;
+    let full = messages.len() as i64 == limit;
+    // The page is newest first either way; the cursor continues in the direction that was asked for.
+    let mut answer = if after.is_some() {
+        let next = full
+            .then(|| messages.iter().map(|m| m.stream_seq).max())
+            .flatten();
+        json!({"messages": to_value(&messages)?, "nextAfterSeq": next})
+    } else {
+        let next = full
+            .then(|| messages.iter().map(|m| m.stream_seq).min())
+            .flatten();
+        json!({"messages": to_value(&messages)?, "nextBeforeSeq": next})
+    };
+    markdown_items(&mut answer["messages"], "bodyMd", "body");
+    Ok(Done::about(answer, "conversation", id))
+}
+
 fn schema_message_locate() -> Value {
     object_schema(
         json!({
@@ -145,6 +323,14 @@ fn schema_message_locate() -> Value {
         }),
         &["conversationId", "messageId"],
     )
+}
+
+async fn message_locate(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "conversationId")?;
+    let location =
+        conversation::locate_message(pool, user, id, uuid_arg(args, "messageId")?).await?;
+    Ok(Done::about(to_value(&location)?, "conversation", id))
 }
 
 fn schema_thread_list() -> Value {
@@ -159,6 +345,32 @@ fn schema_thread_list() -> Value {
     )
 }
 
+async fn thread_list(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "messageId")?;
+    let limit = limit_arg(args, 30)?;
+    let (before, after) = (
+        optional_seq(args, "beforeSeq")?,
+        optional_seq(args, "afterSeq")?,
+    );
+    let messages = conversation::list_thread(pool, user, id, before, after, Some(limit)).await?;
+    let full = messages.len() as i64 == limit;
+    // The page is oldest first either way; the cursor continues in the direction that was asked for.
+    let mut answer = if before.is_some() {
+        let next = full
+            .then(|| messages.iter().map(|m| m.stream_seq).min())
+            .flatten();
+        json!({"messages": to_value(&messages)?, "nextBeforeSeq": next})
+    } else {
+        let next = full
+            .then(|| messages.iter().map(|m| m.stream_seq).max())
+            .flatten();
+        json!({"messages": to_value(&messages)?, "nextAfterSeq": next})
+    };
+    markdown_items(&mut answer["messages"], "bodyMd", "body");
+    Ok(Done::about(answer, "message", id))
+}
+
 fn schema_changes() -> Value {
     object_schema(
         json!({
@@ -170,11 +382,35 @@ fn schema_changes() -> Value {
     )
 }
 
+async fn conversation_changes(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "conversationId")?;
+    let after = optional_seq(args, "afterSeq")?;
+    let changes =
+        conversation::queries::list_changes(pool, user, id, after, Some(limit_arg(args, 30)?))
+            .await?;
+    let next = changes.last().map(|c| c.change_seq).or(after).unwrap_or(0);
+    Ok(Done::about(
+        json!({"changes": to_value(&changes)?, "nextAfterSeq": next}),
+        "conversation",
+        id,
+    ))
+}
+
 fn schema_message_only() -> Value {
     object_schema(
         json!({"messageId": message_id("Message id.")}),
         &["messageId"],
     )
+}
+
+async fn message_history(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "messageId")?;
+    let history = conversation::message_history(pool, user, id).await?;
+    let mut value = to_value(&history)?;
+    markdown_items(&mut value["versions"], "bodyMd", "body");
+    Ok(Done::about(value, "message", id))
 }
 
 fn schema_message_send() -> Value {
@@ -192,6 +428,54 @@ fn schema_message_send() -> Value {
     )
 }
 
+async fn message_send(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let conversation_id = uuid_arg(args, "conversationId")?;
+    let file_ids = match args.get("fileIds") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .and_then(|raw| Uuid::parse_str(raw).ok())
+                    .ok_or_else(|| Failure::invalid("fileIds must be UUIDs"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(Failure::invalid("fileIds must be a list of UUIDs")),
+    };
+    crate::tools::reject_markdown_argument(args, "body")?;
+    let mut feedback = Feedback::default();
+    let body = match feedback.read(
+        args.get("body"),
+        "body",
+        Target::Conversation,
+        crate::tools::message_limits(ctx),
+    )? {
+        Some(body) => body,
+        None if !file_ids.is_empty() => String::new(),
+        None => return Err(Failure::invalid("body is required")),
+    };
+    let mut raw = raw_of(args);
+    raw["body"] = json!(&body);
+    let outcome = conversation::send_message(
+        pool,
+        &ctx.services.limits,
+        conversation::SendMessage {
+            actor_id: user,
+            conversation_id,
+            idempotency_key: idempotency(args)?,
+            body,
+            thread_root_id: optional_uuid(args, "threadRootId")?,
+            reply_to_id: optional_uuid(args, "replyToId")?,
+            file_ids,
+            draft_generation: None,
+            raw,
+        },
+    )
+    .await?;
+    message_done(outcome, ctx, |m| (m.id, Some(m.version))).map(|done| feedback.apply(done))
+}
+
 fn schema_message_edit() -> Value {
     object_schema(
         json!({
@@ -204,11 +488,51 @@ fn schema_message_edit() -> Value {
     )
 }
 
+async fn message_edit(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "messageId")?;
+    let mut feedback = Feedback::default();
+    let body =
+        crate::tools::required_body_within(args, &mut feedback, crate::tools::message_limits(ctx))?;
+    let mut raw = raw_of(args);
+    raw["body"] = json!(&body);
+    let outcome = conversation::edit_message(
+        pool,
+        &ctx.services.limits,
+        conversation::EditMessage {
+            actor_id: user,
+            message_id: id,
+            idempotency_key: idempotency(args)?,
+            expected_version: int_arg(args, "expectedVersion")?,
+            body,
+            raw,
+        },
+    )
+    .await?;
+    message_done(outcome, ctx, |m| (m.id, Some(m.version))).map(|done| feedback.apply(done))
+}
+
 fn schema_message_delete() -> Value {
     object_schema(
         json!({"messageId": message_id("Message id."), "idempotencyKey": idempotency_key_property()}),
         &["messageId"],
     )
+}
+
+async fn message_delete(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "messageId")?;
+    let outcome = conversation::delete_message(
+        pool,
+        conversation::DeleteMessage {
+            actor_id: user,
+            message_id: id,
+            idempotency_key: idempotency(args)?,
+            raw: json!({}),
+        },
+    )
+    .await?;
+    message_done(outcome, ctx, |m| (m.id, Some(m.version)))
 }
 
 fn schema_reaction() -> Value {
@@ -222,6 +546,29 @@ fn schema_reaction() -> Value {
     )
 }
 
+async fn message_react_or_unreact(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let id = uuid_arg(args, "messageId")?;
+    let cmd = conversation::ReactionCommand {
+        actor_id: user,
+        message_id: id,
+        idempotency_key: idempotency(args)?,
+        emoji: string_arg(args, "emoji").unwrap_or("").to_string(),
+        raw: json!({"emoji": string_arg(args, "emoji")}),
+    };
+    let outcome = if op.id == "message.react" {
+        conversation::add_reaction(pool, cmd).await?
+    } else {
+        conversation::remove_reaction(pool, cmd).await?
+    };
+    message_done(outcome, ctx, |r| (r.message_id, None))
+}
+
 fn schema_mark_read() -> Value {
     object_schema(
         json!({
@@ -232,6 +579,46 @@ fn schema_mark_read() -> Value {
         }),
         &["conversationId", "generation", "readThroughSeq"],
     )
+}
+
+async fn conversation_or_thread_mark_read(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let thread = op.id == "thread.mark_read";
+    let target = uuid_arg(
+        args,
+        if thread {
+            "messageId"
+        } else {
+            "conversationId"
+        },
+    )?;
+    let cmd = conversation::UpdateRead {
+        actor_id: user,
+        target_id: target,
+        idempotency_key: idempotency(args)?,
+        generation: int_arg(args, "generation")?,
+        read_through_seq: int_arg(args, "readThroughSeq")?,
+        scope: "explicit".into(),
+        observed: true,
+        raw: raw_of(args),
+    };
+    let outcome = if thread {
+        conversation::update_thread_read(pool, cmd).await?
+    } else {
+        conversation::update_conversation_read(pool, cmd).await?
+    };
+    let value = to_value(&outcome.value)?;
+    announce(ctx, outcome.changes);
+    Ok(Done::about(
+        value,
+        if thread { "message" } else { "conversation" },
+        target,
+    ))
 }
 
 fn schema_thread_mark_read() -> Value {
@@ -255,6 +642,43 @@ fn schema_mark_unread() -> Value {
         }),
         &["conversationId", "fromSeq"],
     )
+}
+
+async fn conversation_or_thread_mark_unread(
+    ctx: &McpContext,
+    user: Uuid,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let thread = op.id == "thread.mark_unread";
+    let target = uuid_arg(
+        args,
+        if thread {
+            "messageId"
+        } else {
+            "conversationId"
+        },
+    )?;
+    let cmd = conversation::ManualUnread {
+        actor_id: user,
+        target_id: target,
+        idempotency_key: idempotency(args)?,
+        from_seq: int_arg(args, "fromSeq")?,
+        raw: raw_of(args),
+    };
+    let outcome = if thread {
+        conversation::manual_thread_unread(pool, cmd).await?
+    } else {
+        conversation::manual_conversation_unread(pool, cmd).await?
+    };
+    let value = to_value(&outcome.value)?;
+    announce(ctx, outcome.changes);
+    Ok(Done::about(
+        value,
+        if thread { "message" } else { "conversation" },
+        target,
+    ))
 }
 
 fn schema_thread_mark_unread() -> Value {
@@ -385,7 +809,7 @@ pub static OPS: &[Operation] = &[
         "channel.update",
         "channel_update",
         "Change channel settings",
-        "Change a channel's description and whether members may invite others (channel managers only). Changing PUBLIC/PRIVATE is channel_set_visibility.",
+        "Change a channel's description and whether members may invite others (channel managers only). Changing PUBLIC/PRIVATE is channel_set_visibility. Send `expected.description` with the text you read, so that another person's change is not overwritten (version_conflict).",
         &["conversation:write"],
         RiskClass::Write,
         CHANNEL,
@@ -497,7 +921,7 @@ pub static OPS: &[Operation] = &[
         "message.delete",
         "message_delete",
         "Delete a message",
-        "Delete a message (the author, or a channel manager). The text disappears from the conversation; earlier versions stay in the history for managers per the product's rules.",
+        "Delete a message (the author, or a channel manager). The text disappears from the conversation; earlier versions stay in the history for managers per the product's rules. Files attached to it that nothing else uses are deleted for good.",
         &["conversation:write"],
         RiskClass::Write,
         resolve::MESSAGE,
@@ -609,11 +1033,8 @@ pub(super) async fn run(
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
-    if !OPS.iter().any(|own| own.id == op.id) {
-        return None;
-    }
-    Some(execute(ctx, principal, op, args).await)
+) -> Result<Done, Failure> {
+    execute(ctx, principal, op, args).await
 }
 
 async fn execute(
@@ -627,94 +1048,15 @@ async fn execute(
     match op.id {
         "conversation.get" => {
             let id = uuid_arg(args, "conversationId")?;
-            let found = conversation::get_conversation(pool, user, id).await?;
+            let found = conversation::queries::get_conversation(pool, user, id).await?;
             Ok(Done::about(to_value(&found)?, "conversation", id))
         }
-        "channel.members" => {
-            let id = uuid_arg(args, "channelId")?;
-            let items = conversation::list_channel_members(pool, user, id).await?;
-            Ok(Done::about(
-                json!({"items": to_value(&items)?}),
-                "channel",
-                id,
-            ))
-        }
-        "message.list" => {
-            let id = uuid_arg(args, "conversationId")?;
-            let limit = limit_arg(args, 30)?;
-            let (before, after) = (
-                optional_seq(args, "beforeSeq")?,
-                optional_seq(args, "afterSeq")?,
-            );
-            let messages =
-                conversation::list_messages(pool, user, id, before, after, Some(limit)).await?;
-            let full = messages.len() as i64 == limit;
-            // The page is newest first either way; the cursor continues in the direction that was asked for.
-            let mut answer = if after.is_some() {
-                let next = full
-                    .then(|| messages.iter().map(|m| m.stream_seq).max())
-                    .flatten();
-                json!({"messages": to_value(&messages)?, "nextAfterSeq": next})
-            } else {
-                let next = full
-                    .then(|| messages.iter().map(|m| m.stream_seq).min())
-                    .flatten();
-                json!({"messages": to_value(&messages)?, "nextBeforeSeq": next})
-            };
-            markdown_items(&mut answer["messages"], "bodyMd", "body");
-            Ok(Done::about(answer, "conversation", id))
-        }
-        "message.locate" => {
-            let id = uuid_arg(args, "conversationId")?;
-            let location =
-                conversation::locate_message(pool, user, id, uuid_arg(args, "messageId")?).await?;
-            Ok(Done::about(to_value(&location)?, "conversation", id))
-        }
-        "thread.list" => {
-            let id = uuid_arg(args, "messageId")?;
-            let limit = limit_arg(args, 30)?;
-            let (before, after) = (
-                optional_seq(args, "beforeSeq")?,
-                optional_seq(args, "afterSeq")?,
-            );
-            let messages =
-                conversation::list_thread(pool, user, id, before, after, Some(limit)).await?;
-            let full = messages.len() as i64 == limit;
-            // The page is oldest first either way; the cursor continues in the direction that was asked for.
-            let mut answer = if before.is_some() {
-                let next = full
-                    .then(|| messages.iter().map(|m| m.stream_seq).min())
-                    .flatten();
-                json!({"messages": to_value(&messages)?, "nextBeforeSeq": next})
-            } else {
-                let next = full
-                    .then(|| messages.iter().map(|m| m.stream_seq).max())
-                    .flatten();
-                json!({"messages": to_value(&messages)?, "nextAfterSeq": next})
-            };
-            markdown_items(&mut answer["messages"], "bodyMd", "body");
-            Ok(Done::about(answer, "message", id))
-        }
-        "message.history" => {
-            let id = uuid_arg(args, "messageId")?;
-            let history = conversation::message_history(pool, user, id).await?;
-            let mut value = to_value(&history)?;
-            markdown_items(&mut value["versions"], "bodyMd", "body");
-            Ok(Done::about(value, "message", id))
-        }
-        "conversation.changes" => {
-            let id = uuid_arg(args, "conversationId")?;
-            let after = optional_seq(args, "afterSeq")?;
-            let changes =
-                conversation::list_changes(pool, user, id, after, Some(limit_arg(args, 30)?))
-                    .await?;
-            let next = changes.last().map(|c| c.change_seq).or(after).unwrap_or(0);
-            Ok(Done::about(
-                json!({"changes": to_value(&changes)?, "nextAfterSeq": next}),
-                "conversation",
-                id,
-            ))
-        }
+        "channel.members" => channel_members(ctx, user, args).await,
+        "message.list" => message_list(ctx, user, args).await,
+        "message.locate" => message_locate(ctx, user, args).await,
+        "thread.list" => thread_list(ctx, user, args).await,
+        "message.history" => message_history(ctx, user, args).await,
+        "conversation.changes" => conversation_changes(ctx, user, args).await,
         "conversation.read_state" => {
             let id = uuid_arg(args, "conversationId")?;
             let state = conversation::get_conversation_read(pool, user, id).await?;
@@ -725,285 +1067,29 @@ async fn execute(
             let state = conversation::get_thread_read(pool, user, id).await?;
             Ok(Done::about(to_value(&state)?, "message", id))
         }
-        "channel.create" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let mut feedback = Feedback::default();
-            let description = feedback.read_short(args, "description")?.flatten();
-            let channel = conversation::create_channel(
-                pool,
-                user,
-                workspace_id,
-                string_arg(args, "name").unwrap_or(""),
-                description.as_deref(),
-                string_arg(args, "visibility").unwrap_or(""),
-                optional_uuid(args, "teamId")?,
-                optional_uuid(args, "projectId")?,
-                Some(&idempotency(args)?),
-            )
-            .await?;
-            Ok(feedback.apply(Done::about(to_value(&channel)?, "channel", channel.id)))
-        }
-        "channel.update" => {
-            let id = uuid_arg(args, "channelId")?;
-            let mut feedback = Feedback::default();
-            // Absent leaves it; null or an empty text clears it.
-            let description = feedback
-                .read_short(args, "description")?
-                .map(|text| text.unwrap_or_default());
-            let allow = match args.get("allowMemberInvites") {
-                None | Some(Value::Null) => None,
-                Some(value) => Some(
-                    value
-                        .as_bool()
-                        .ok_or_else(|| Failure::invalid("allowMemberInvites must be a boolean"))?,
-                ),
-            };
-            let (channel, notices) =
-                conversation::update_channel(pool, user, id, None, description.as_deref(), allow)
-                    .await?;
-            announce(ctx, notices);
-            Ok(feedback.apply(Done::about(to_value(&channel)?, "channel", id)))
-        }
-        "channel.set_visibility" => {
-            let id = uuid_arg(args, "channelId")?;
-            let visibility = string_arg(args, "visibility")
-                .ok_or_else(|| Failure::invalid("visibility is required"))?;
-            let (channel, notices) =
-                conversation::update_channel(pool, user, id, Some(visibility), None, None).await?;
-            announce(ctx, notices);
-            Ok(Done::about(to_value(&channel)?, "channel", id))
-        }
+        "channel.create" => channel_create(ctx, user, args).await,
+        "channel.update" => channel_update(ctx, user, args).await,
+        "channel.set_visibility" => channel_set_visibility(ctx, user, args).await,
         "channel.join" => {
             let id = uuid_arg(args, "channelId")?;
             let joined = conversation::join_channel(pool, user, id).await?;
             Ok(Done::about(to_value(&joined)?, "channel", id))
         }
-        "channel.leave" => {
-            let id = uuid_arg(args, "channelId")?;
-            let notices = conversation::leave_channel(pool, user, id, user).await?;
-            announce(ctx, notices);
-            Ok(Done::about(json!({"left": true}), "channel", id))
-        }
-        "channel.member_add" => {
-            let id = uuid_arg(args, "channelId")?;
-            let member_id = uuid_arg(args, "userId")?;
-            let (member, change) =
-                conversation::add_channel_member(pool, user, id, member_id).await?;
-            announce(ctx, change);
-            Ok(Done::about(to_value(&member)?, "channel", id))
-        }
-        "channel.member_set_role" => {
-            let id = uuid_arg(args, "channelId")?;
-            let member_id = uuid_arg(args, "userId")?;
-            let (member, change) = conversation::set_channel_member_role(
-                pool,
-                user,
-                id,
-                member_id,
-                string_arg(args, "role").unwrap_or(""),
-            )
-            .await?;
-            announce(ctx, change);
-            Ok(Done::about(to_value(&member)?, "channel", id))
-        }
-        "channel.member_remove" => {
-            let id = uuid_arg(args, "channelId")?;
-            let member_id = uuid_arg(args, "userId")?;
-            if member_id == user {
-                return Err(Failure::invalid("use channel_leave to leave a channel"));
-            }
-            let notices = conversation::leave_channel(pool, user, id, member_id).await?;
-            announce(ctx, notices);
-            Ok(Done::about(json!({"removed": true}), "channel", id))
-        }
-        "dm.create" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let ids = args
-                .get("userIds")
-                .and_then(Value::as_array)
-                .ok_or_else(|| Failure::invalid("userIds must be a list of UUIDs"))?
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .and_then(|raw| Uuid::parse_str(raw).ok())
-                        .ok_or_else(|| Failure::invalid("userIds must be a list of UUIDs"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let dm = conversation::create_dm(pool, user, workspace_id, &ids).await?;
-            let value = to_value(&dm)?;
-            let id = value["id"]
-                .as_str()
-                .and_then(|raw| Uuid::parse_str(raw).ok())
-                .unwrap_or(workspace_id);
-            Ok(Done::about(value, "conversation", id))
-        }
-        "message.send" => {
-            let conversation_id = uuid_arg(args, "conversationId")?;
-            let file_ids = match args.get("fileIds") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .map(|v| {
-                        v.as_str()
-                            .and_then(|raw| Uuid::parse_str(raw).ok())
-                            .ok_or_else(|| Failure::invalid("fileIds must be UUIDs"))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                Some(_) => return Err(Failure::invalid("fileIds must be a list of UUIDs")),
-            };
-            crate::tools::reject_markdown_argument(args, "body")?;
-            let mut feedback = Feedback::default();
-            let body = match feedback.read(
-                args.get("body"),
-                "body",
-                Target::Conversation,
-                crate::tools::message_limits(ctx),
-            )? {
-                Some(body) => body,
-                None if !file_ids.is_empty() => String::new(),
-                None => return Err(Failure::invalid("body is required")),
-            };
-            let mut raw = raw_of(args);
-            raw["body"] = json!(&body);
-            let outcome = conversation::send_message(
-                pool,
-                &ctx.services.limits,
-                conversation::SendMessage {
-                    actor_id: user,
-                    conversation_id,
-                    idempotency_key: idempotency(args)?,
-                    body,
-                    thread_root_id: optional_uuid(args, "threadRootId")?,
-                    reply_to_id: optional_uuid(args, "replyToId")?,
-                    file_ids,
-                    draft_generation: None,
-                    raw,
-                },
-            )
-            .await?;
-            message_done(outcome, ctx, |m| (m.id, Some(m.version))).map(|done| feedback.apply(done))
-        }
-        "message.edit" => {
-            let id = uuid_arg(args, "messageId")?;
-            let mut feedback = Feedback::default();
-            let body = crate::tools::required_body_within(
-                args,
-                &mut feedback,
-                crate::tools::message_limits(ctx),
-            )?;
-            let mut raw = raw_of(args);
-            raw["body"] = json!(&body);
-            let outcome = conversation::edit_message(
-                pool,
-                &ctx.services.limits,
-                conversation::EditMessage {
-                    actor_id: user,
-                    message_id: id,
-                    idempotency_key: idempotency(args)?,
-                    expected_version: int_arg(args, "expectedVersion")?,
-                    body,
-                    raw,
-                },
-            )
-            .await?;
-            message_done(outcome, ctx, |m| (m.id, Some(m.version))).map(|done| feedback.apply(done))
-        }
-        "message.delete" => {
-            let id = uuid_arg(args, "messageId")?;
-            let outcome = conversation::delete_message(
-                pool,
-                conversation::DeleteMessage {
-                    actor_id: user,
-                    message_id: id,
-                    idempotency_key: idempotency(args)?,
-                    raw: json!({}),
-                },
-            )
-            .await?;
-            message_done(outcome, ctx, |m| (m.id, Some(m.version)))
-        }
-        "message.react" | "message.unreact" => {
-            let id = uuid_arg(args, "messageId")?;
-            let cmd = conversation::ReactionCommand {
-                actor_id: user,
-                message_id: id,
-                idempotency_key: idempotency(args)?,
-                emoji: string_arg(args, "emoji").unwrap_or("").to_string(),
-                raw: json!({"emoji": string_arg(args, "emoji")}),
-            };
-            let outcome = if op.id == "message.react" {
-                conversation::add_reaction(pool, cmd).await?
-            } else {
-                conversation::remove_reaction(pool, cmd).await?
-            };
-            message_done(outcome, ctx, |r| (r.message_id, None))
-        }
+        "channel.leave" => channel_leave(ctx, user, args).await,
+        "channel.member_add" => channel_member_add(ctx, user, args).await,
+        "channel.member_set_role" => channel_member_set_role(ctx, user, args).await,
+        "channel.member_remove" => channel_member_remove(ctx, user, args).await,
+        "dm.create" => dm_create(ctx, user, args).await,
+        "message.send" => message_send(ctx, user, args).await,
+        "message.edit" => message_edit(ctx, user, args).await,
+        "message.delete" => message_delete(ctx, user, args).await,
+        "message.react" | "message.unreact" => message_react_or_unreact(ctx, user, op, args).await,
         "conversation.mark_read" | "thread.mark_read" => {
-            let thread = op.id == "thread.mark_read";
-            let target = uuid_arg(
-                args,
-                if thread {
-                    "messageId"
-                } else {
-                    "conversationId"
-                },
-            )?;
-            let cmd = conversation::UpdateRead {
-                actor_id: user,
-                target_id: target,
-                idempotency_key: idempotency(args)?,
-                generation: int_arg(args, "generation")?,
-                read_through_seq: int_arg(args, "readThroughSeq")?,
-                scope: "explicit".into(),
-                observed: true,
-                raw: raw_of(args),
-            };
-            let outcome = if thread {
-                conversation::update_thread_read(pool, cmd).await?
-            } else {
-                conversation::update_conversation_read(pool, cmd).await?
-            };
-            let value = to_value(&outcome.value)?;
-            announce(ctx, outcome.changes);
-            Ok(Done::about(
-                value,
-                if thread { "message" } else { "conversation" },
-                target,
-            ))
+            conversation_or_thread_mark_read(ctx, user, op, args).await
         }
         "conversation.mark_unread" | "thread.mark_unread" => {
-            let thread = op.id == "thread.mark_unread";
-            let target = uuid_arg(
-                args,
-                if thread {
-                    "messageId"
-                } else {
-                    "conversationId"
-                },
-            )?;
-            let cmd = conversation::ManualUnread {
-                actor_id: user,
-                target_id: target,
-                idempotency_key: idempotency(args)?,
-                from_seq: int_arg(args, "fromSeq")?,
-                raw: raw_of(args),
-            };
-            let outcome = if thread {
-                conversation::manual_thread_unread(pool, cmd).await?
-            } else {
-                conversation::manual_conversation_unread(pool, cmd).await?
-            };
-            let value = to_value(&outcome.value)?;
-            announce(ctx, outcome.changes);
-            Ok(Done::about(
-                value,
-                if thread { "message" } else { "conversation" },
-                target,
-            ))
+            conversation_or_thread_mark_unread(ctx, user, op, args).await
         }
-        other => Err(Failure::new(
-            "internal_error",
-            format!("operation {other} has no handler"),
-        )),
+        other => Err(super::no_handler(other)),
     }
 }

@@ -8,9 +8,10 @@ import { Avatar, Button } from '../../design/ui'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useSheetBack } from '../../design/sheetHistory'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { useSession } from '../identity'
+import { lostRead } from '../../ui/QueryError'
 import './lifecycle.css'
 
 /**
@@ -103,7 +104,7 @@ export function JoinGuideContacts({ workspaceId, projectId, projectName, guide }
         {guide.contacts.map((contact) => (
           <li key={contact.userId} className="life-guide-row">
             <span className="life-guide-person">
-              <Avatar name={contact.displayName} userId={contact.userId} hasAvatar={contact.hasAvatar} />
+              <Avatar name={contact.displayName} userId={contact.userId} hasAvatar={contact.hasAvatar} revision={contact.avatarRevision} initial />
               <span>
                 <strong>{contact.displayName}</strong>
                 {fallback && contact.role ? <small>{t(`guide.role.${contact.role}`)}</small> : null}
@@ -165,7 +166,7 @@ export function JoinGuideBody({ workspaceId, projectId, projectName, enabled = t
       </p>
     )
   }
-  if (guide.isError || !guide.data) {
+  if (lostRead(guide) || !guide.data) {
     return (
       <p className="board-error" role="alert">
         {t('guide.loadError')} <Button type="button" variant="secondary" onClick={() => void guide.refetch()}>{t('guide.retry')}</Button>
@@ -190,7 +191,7 @@ export function JoinContactStack({ project }: { project: Pick<Project, 'joinCont
       <ul className="life-guide-stack-list" aria-label={t('guide.stackLabel')}>
         {contacts.map((contact) => (
           <li key={contact.userId}>
-            <Avatar name={contact.displayName} userId={contact.userId} hasAvatar={contact.hasAvatar} initial />
+            <Avatar name={contact.displayName} userId={contact.userId} hasAvatar={contact.hasAvatar} revision={contact.avatarRevision} initial />
             <span className="visually-hidden">{contact.displayName}</span>
           </li>
         ))}

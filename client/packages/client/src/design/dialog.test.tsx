@@ -118,11 +118,39 @@ describe('Dialog initial focus', () => {
     expect(active().getAttribute('aria-label')).toBe('s')
   })
 
+  // UI-2 R-9: Settings opened at Audit log had its focus ring on "Profile", the first link of the sidebar.
+  it('without fields focuses the link of what is shown, not the first one', () => {
+    render(<Open><a href="#a">Profile</a><a href="#b" aria-current="page">Audit log</a></Open>)
+    expect(active().textContent).toBe('Audit log')
+  })
+
   it('without fields focuses the first focusable of the body, then the close button', () => {
     const first = render(<Open><a href="#x">link</a><button type="button">b</button></Open>)
     expect(active().textContent).toBe('link')
     first.unmount()
     render(<Open><p>text only</p></Open>)
     expect(active().getAttribute('aria-label')).toMatch(/close|닫기/i)
+  })
+})
+
+// UI-2 C-2: WebKit scrolls to a focused element only later, so what is out of sight is never focused at all.
+describe('a confirmation in a window lower than itself', () => {
+  it('opens at its top, with the focus on the dialog and never on the button below', () => {
+    const height = { scrollHeight: 600, clientHeight: 200 }
+    for (const [name, value] of Object.entries(height)) Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, get: () => value })
+    const real = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function box() { return { bottom: this.textContent === 'Cancel' ? 600 : 200 } as DOMRect }
+    const focused: string[] = []
+    const onFocus = (event: Event) => focused.push((event.target as HTMLElement).tagName)
+    document.addEventListener('focusin', onFocus)
+    try {
+      render(<I18nProvider><Dialog open title="T" onClose={() => {}}><p>read me</p><button type="button" data-autofocus>Cancel</button></Dialog></I18nProvider>)
+      expect(document.activeElement).toBe(screen.getByRole('dialog'))
+      expect(focused).toEqual(['DIALOG'])
+    } finally {
+      document.removeEventListener('focusin', onFocus)
+      HTMLElement.prototype.getBoundingClientRect = real
+      for (const name of Object.keys(height)) delete (HTMLDialogElement.prototype as unknown as Record<string, unknown>)[name]
+    }
   })
 })

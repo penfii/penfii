@@ -439,10 +439,11 @@ pub async fn get_calendar(
 }
 
 fn version_conflict(current: i64) -> CoreError {
-    CoreError::conflict_extra(
+    CoreError::stale(
         "calendar_version_conflict",
         "calendar version conflict",
-        serde_json::from_value(json!({"currentVersion": current})).unwrap_or_default(),
+        "currentVersion",
+        current,
     )
 }
 
@@ -509,7 +510,7 @@ pub async fn put_calendar(
             .bind(project_id)
             .fetch_one(&mut *tx)
             .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor_id),

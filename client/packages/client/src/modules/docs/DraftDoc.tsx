@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
-import { newIdempotencyKey } from '@penfii/api-client'
+import { isApiError, newIdempotencyKey } from '@penfii/api-client'
 import { Button, Dialog, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useSession } from '../identity/useSession'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { UnsavedBlocker } from '../../ui/UnsavedBlocker'
 import { ShareScopePicker, startScope, type ShareScope } from './ShareScopePicker'
 import { DocPlaceField, useDocPlace } from './DocPlaceField'
@@ -14,10 +14,15 @@ import { discardNewDocDraft, legacyDraftText, oldNewDocKey, readNewDocDraft, set
 import { useDocTree } from './useDocs'
 import { CountedInput } from '../../ui/countedInput'
 import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
-import { shortLength } from '../markdown-editor/shortCount'
+import { shortLength } from '../../ui/shortCount'
 
 const DocEditor = lazy(() => import('./DocEditor'))
 
+/** The sharing a draft that lost its parent page is offered with: nothing wider than the person then chooses (UI-2-A-10). */
+const NARROWEST: ShareScope = { visibility: 'RESTRICTED', projectId: null, teamId: null }
+
+/** An answer that says the server did not do it. No answer, a server error, an ended session or a limit do not say that. */
+const isRefusal = (cause: unknown) => isApiError(cause) && cause.status >= 400 && cause.status < 500 && ![401, 408, 429].includes(cause.status)
 
 /**
  * A new page is edited before it exists. The first save asks who it is shared with, then creates it.
@@ -41,6 +46,9 @@ export function DraftDoc({
   const queryClient = useQueryClient()
   const session = useSession()
   const userId = session.data?.id
+  /** The draft was started under a page it is no longer saved under. */
+  const [detached, setDetached] = useState(false)
+  const under = detached ? null : parentId
   const [ready, setReady] = useState(false)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -51,7 +59,7 @@ export function DraftDoc({
   const [askScope, setAskScope] = useState(false)
   const [scope, setScope] = useState<ShareScope>(() => startScope(projectId))
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'docs.new.error' | 'docs.draft.parentGone'>(false)
   /** A page an earlier save already made that this one could not be applied to without overwriting or re-sharing it. */
   const [earlier, setEarlier] = useState<string | null>(null)
   const [legacyAttempt, setLegacyAttempt] = useState(false)
@@ -66,9 +74,9 @@ export function DraftDoc({
   const tree = useDocTree(workspaceId, projectId)
   /** The question about sharing opens with the place's sharing chosen (M42); the person may still change it. */
   // The place, as in the new-page dialog: chosen here when the draft was opened from neither a Project nor a page.
-  const place = useDocPlace(workspaceId, { projectId, underParent: parentId !== null }, true)
+  const place = useDocPlace(workspaceId, { projectId, underParent: under !== null }, true)
   const openShareQuestion = () => {
-    const start = startScope(projectId, parentId ? tree.data?.find((node) => node.id === parentId) : null)
+    const start = detached ? NARROWEST : startScope(projectId, under ? tree.data?.find((node) => node.id === under) : null)
     setScope(start)
     place.reset(start)
     setAskScope(true)
@@ -88,6 +96,14 @@ export function DraftDoc({
     setOldFormat(saved?.oldFormat === true)
     setReady(true)
   }, [userId, workspaceId])
+
+  // Also a draft that is opened without the parent it had ("Continue here" when that place is not available). Apart from
+  // the loading above, so that a change of the address never reads the text from storage again.
+  useEffect(() => {
+    if (!userId) return
+    const context = readNewDocDraft(userId, workspaceId)?.context
+    setDetached(context?.detached === true || (Boolean(context?.parentId) && parentId === null))
+  }, [userId, workspaceId, parentId])
 
   // A write to the old key after its draft was moved here: a tab of the earlier version is writing the same document.
   useEffect(() => {
@@ -127,10 +143,11 @@ export function DraftDoc({
     return () => { active = false }
   }, [legacy, userId, workspaceId, conversionTry])
 
-  function persist(nextTitle: string, markdown: string) {
+  function persist(nextTitle: string, markdown: string, cut = detached) {
     // The parent's sharing is kept with the place, so a later resume can tell when it changed (PFI-078 #9).
-    const parentVisibility = parentId ? tree.data?.find((node) => node.id === parentId)?.visibility : undefined
-    const context = { projectId, parentId, ...(parentVisibility ? { parentVisibility } : {}) }
+    const parent = cut ? null : parentId
+    const parentVisibility = parent ? tree.data?.find((node) => node.id === parent)?.visibility : undefined
+    const context = { projectId, parentId: parent, ...(parentVisibility ? { parentVisibility } : {}), ...(cut ? { detached: true } : {}) }
     if (userId && !legacy) setStored(writeNewDocDraft(userId, workspaceId, { title: nextTitle, markdown, context, attempt: attempt.current, oldFormat }))
   }
 
@@ -152,6 +169,15 @@ export function DraftDoc({
     onDiscard()
   }
 
+  /** The second way out of "the page above cannot be used": the same question, now with a place to choose. */
+  function saveWithoutParent() {
+    setDetached(true)
+    setFailed(false)
+    setScope(NARROWEST)
+    place.reset(NARROWEST)
+    persist(title, body, true)
+  }
+
   async function create(separate = false) {
     const trimmed = title.trim()
     if (!trimmed || shortLength(trimmed) > DOC_TITLE_MAX || busyNow.current || legacy) return
@@ -162,18 +188,26 @@ export function DraftDoc({
     try {
       const request = {
         title: trimmed,
-        parentId,
+        parentId: under,
         // A sub-page takes its parent's Project on the server; only a top-level page names one. A place changed between
         // two tries is a different request: the comparison below then offers the earlier page instead of moving it.
-        projectId: parentId ? null : place.projectId,
+        projectId: under ? null : place.projectId,
         visibility: scope.visibility,
         scopeProjectId: scope.projectId,
         scopeTeamId: scope.teamId,
         contentMd: body,
       }
       const sent = JSON.stringify(request)
-      const before = separate ? null : attempt.current
-      let page: { id: string }
+      let before = separate ? null : attempt.current
+      let page: { id: string } | null = null
+      // A refused request made no page: it is not kept, so it is never sent again (and could not make its page later).
+      const send = (input: typeof request, key: string) => api.createDoc(workspaceId, input, key).catch((cause: unknown) => {
+        if (isRefusal(cause)) {
+          attempt.current = null
+          persist(title, body)
+        }
+        throw cause
+      })
       if (before && before.request !== sent) {
         // An earlier save may have made its page without its answer reaching us. Learn that first: the same key answers
         // the page it made (or makes it now), so this save never makes a second page for the same intent.
@@ -183,24 +217,32 @@ export function DraftDoc({
           setLegacyAttempt(true)
           return
         }
-        const made = await api.createDoc(workspaceId, previous, before.key)
-        const same = previous.parentId === request.parentId && previous.projectId === request.projectId
-          && previous.visibility === request.visibility && previous.scopeProjectId === request.scopeProjectId
-          && previous.scopeTeamId === request.scopeTeamId
-        if (before.unverified || !same || made.createdRevisionNo === undefined || made.createdRevisionNo !== made.revisionNo) {
-          // Keep the earlier intent until the person explicitly asks to create a separate page.
-          setEarlier(made.id)
-          return
+        const made = await send(previous, before.key).catch((cause: unknown) => {
+          if (!isRefusal(cause)) throw cause
+          return null
+        })
+        if (made) {
+          const same = previous.parentId === request.parentId && previous.projectId === request.projectId
+            && previous.visibility === request.visibility && previous.scopeProjectId === request.scopeProjectId
+            && previous.scopeTeamId === request.scopeTeamId
+          if (before.unverified || !same || made.createdRevisionNo === undefined || made.createdRevisionNo !== made.revisionNo) {
+            // Keep the earlier intent until the person explicitly asks to create a separate page.
+            setEarlier(made.id)
+            return
+          }
+          await api.saveDoc(made.id, { expectedRevisionNo: made.revisionNo, title: trimmed, contentMd: body })
+          page = made
+        } else {
+          before = null
         }
-        await api.saveDoc(made.id, { expectedRevisionNo: made.revisionNo, title: trimmed, contentMd: body })
-        page = made
-      } else {
+      }
+      if (!page) {
         // The page and its text are made by one request. Sending the same request again after a failure keeps its key.
         const next = before ?? { key: newIdempotencyKey(), request: sent }
         attempt.current = next
         // Kept with the text before it is sent: without storage it is only held while this screen is open.
         persist(title, body)
-        page = await api.createDoc(workspaceId, request, next.key)
+        page = await send(request, next.key)
       }
       attempt.current = null
       if (userId) settleNewDocDraft(userId, workspaceId)
@@ -208,8 +250,8 @@ export function DraftDoc({
       await queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) })
       setAskScope(false)
       onCreated(page.id)
-    } catch {
-      setFailed(true)
+    } catch (cause) {
+      setFailed(isApiError(cause) && cause.code === 'doc_parent_invalid' ? 'docs.draft.parentGone' : 'docs.new.error')
     } finally {
       busyNow.current = false
       setBusy(false)
@@ -235,7 +277,7 @@ export function DraftDoc({
       {confirmDialog}
       <label className="field">
         <span>{t('docs.draft.title')}</span>
-        <CountedInput value={title} limit={DOC_TITLE_MAX} aria-label={t('docs.draft.title')} placeholder={t('docs.draft.title')} readOnly={legacy !== null} onChange={(event) => { setTitle(event.target.value); persist(event.target.value, body) }} />
+        <CountedInput value={title} limit={DOC_TITLE_MAX} autoFocus aria-label={t('docs.draft.title')} placeholder={t('docs.draft.title')} readOnly={legacy !== null || busy} onChange={(event) => { setTitle(event.target.value); persist(event.target.value, body) }} />
       </label>
       {legacy ? (
         <>
@@ -258,7 +300,8 @@ export function DraftDoc({
         <ShareScopePicker workspaceId={workspaceId} name="draft-scope" value={scope} onChange={changeScope} suggestedProjectId={projectId} placeBeside />
         <DocPlaceField state={place} />
         <p className="hint">{t('docs.draft.willShare', { scope: shared })}</p>
-        {failed ? <p className="board-error" role="alert">{t('docs.new.error')}</p> : null}
+        {failed ? <p className="board-error" role="alert">{t(failed)}</p> : null}
+        {failed === 'docs.draft.parentGone' && under ? <p><Button type="button" variant="secondary" onClick={saveWithoutParent}>{t('docs.draft.withoutParent')}</Button></p> : null}
         {legacyAttempt ? <p role="alert">{t('docs.draft.legacyAttempt')}</p> : null}
         {earlier ? (
           <p className="board-error" role="alert">

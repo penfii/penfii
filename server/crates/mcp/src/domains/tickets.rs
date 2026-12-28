@@ -1,27 +1,30 @@
 //! MCP operations: Ticket lists, comments, history, lifecycle and bulk changes (FEA-164).
 //!
-//! Create, update, status and comment-create stay in `crate::tools`/`crate::catalog` (the first
-//! operations of the gateway). Everything here is a port of the matching route: the same `core`
+//! Reading one Ticket and its comments and workflow, create, update, status and comment-create are declared in
+//! `crate::catalog` (the first operations of the gateway), not in `OPS`. Everything here is a port of the matching route: the same `core`
 //! function, the same notices. Permanent delete (`purge`) is web-only: it needs a recent sign-in, which
 //! only the HTTP layer checks.
 
 use penfii_core::oauth::{Principal, RiskClass, scopes};
 use penfii_core::planning::Placement;
 use penfii_core::scope::{self, BulkChange};
-use penfii_core::{references, ticket_lifecycle, ticket_watchers, work};
+use penfii_core::work::{TicketInput, TicketUpdate};
+use penfii_core::{references, work, work::ticket_lifecycle, work::ticket_watchers};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Handled, page};
+use super::page;
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, IDEMPOTENT_WRITE, Operation, Toolset, WorkspaceResolver, idempotency_key_property,
     markdown_input, object_schema, uuid_property,
 };
-use crate::content_input::Feedback;
+use crate::content_input::{Feedback, TEXT_LIMITS, Target};
 use crate::tools::{
-    Done, Failure, announce, idempotency, limit_arg, markdown_output, required_body, string_arg,
-    to_value, uuid_arg, uuid_list,
+    Done, Failure, announce, idempotency, limit_arg, markdown_items, markdown_output, nullable,
+    parse_date, parse_derived_from, parse_estimate, parse_schedule, parse_uuid,
+    reject_markdown_argument, required_body, revision_arg, string_arg, ticket_done, to_value,
+    transition_request, uuid_arg, uuid_list,
 };
 
 fn ticket_id_schema() -> Value {
@@ -29,6 +32,48 @@ fn ticket_id_schema() -> Value {
         json!({"ticketId": uuid_property("Ticket id (from search, ticket_list or a board), not the display key.")}),
         &["ticketId"],
     )
+}
+
+async fn ticket_children(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let children = work::children(&ctx.pool, user, ticket_id).await?;
+    let items = children
+        .iter()
+        .map(|t| to_value(t).map(|v| summary(&v)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Done::about(json!({"items": items}), "ticket", ticket_id))
+}
+
+async fn ticket_archive(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let (_, change) = ticket_lifecycle::archive_ticket(&ctx.pool, user, ticket_id).await?;
+    announce(ctx, change);
+    Ok(Done::about(json!({"archived": true}), "ticket", ticket_id))
+}
+
+async fn ticket_unarchive(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let change = ticket_lifecycle::unarchive_ticket(&ctx.pool, user, ticket_id).await?;
+    announce(ctx, Some(change));
+    Ok(Done::about(json!({"archived": false}), "ticket", ticket_id))
+}
+
+async fn ticket_trash(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let change = ticket_lifecycle::trash_ticket(&ctx.pool, user, ticket_id).await?;
+    announce(ctx, Some(change));
+    Ok(Done::about(json!({"trashed": true}), "ticket", ticket_id))
+}
+
+async fn ticket_restore_from_trash(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let change = ticket_lifecycle::restore_from_trash(&ctx.pool, user, ticket_id).await?;
+    announce(ctx, Some(change));
+    Ok(Done::about(json!({"trashed": false}), "ticket", ticket_id))
 }
 
 fn schema_ticket_list() -> Value {
@@ -49,6 +94,42 @@ fn schema_ticket_list() -> Value {
     )
 }
 
+async fn ticket_list(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let project_id = uuid_arg(args, "projectId")?;
+    let board = work::board(&ctx.pool, project_id, user).await?;
+    let filter_id = |name: &str| -> Result<Option<Uuid>, Failure> {
+        match args.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => uuid_arg(args, name).map(Some),
+        }
+    };
+    let status = filter_id("statusId")?;
+    let assignee = filter_id("assigneeId")?;
+    let parent = filter_id("parentId")?;
+    let label = filter_id("labelId")?;
+    let priority = string_arg(args, "priority");
+    let kind = string_arg(args, "hierarchyKind");
+    let text = string_arg(args, "text").map(str::to_lowercase);
+    let tickets = board
+        .columns
+        .into_iter()
+        .flat_map(|column| column.tickets)
+        .filter(|t| status.is_none_or(|s| t.status_id == s))
+        .filter(|t| assignee.is_none_or(|a| t.assignee_id == Some(a)))
+        .filter(|t| parent.is_none_or(|p| t.parent_id == Some(p)))
+        .filter(|t| label.is_none_or(|l| t.labels.iter().any(|x| x.id == l)))
+        .filter(|t| priority.is_none_or(|p| t.priority.as_deref() == Some(p)))
+        .filter(|t| kind.is_none_or(|k| t.hierarchy_kind == k))
+        .filter(|t| {
+            text.as_deref().is_none_or(|needle| {
+                t.title.to_lowercase().contains(needle) || t.key.to_lowercase().contains(needle)
+            })
+        })
+        .map(|t| to_value(&t).map(|v| summary(&v)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Done::about(page(tickets, args)?, "project", project_id))
+}
+
 fn schema_paged(extra: Value, required: &[&str]) -> Value {
     let mut properties = extra;
     properties["limit"] =
@@ -65,11 +146,63 @@ fn schema_revisions_paged() -> Value {
     schema
 }
 
+async fn ticket_revisions(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let before = match args.get("before") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(
+            number
+                .as_i64()
+                .ok_or_else(|| Failure::invalid("before is not valid"))?,
+        ),
+        Some(Value::String(raw)) => Some(
+            raw.parse::<i64>()
+                .map_err(|_| Failure::invalid("before is not valid"))?,
+        ),
+        Some(_) => return Err(Failure::invalid("before is not valid")),
+    };
+    let page = work::revisions(
+        &ctx.pool,
+        user,
+        ticket_id,
+        Some(limit_arg(args, 20)?),
+        before,
+    )
+    .await?;
+    Ok(Done::about(to_value(&page)?, "ticket", ticket_id))
+}
+
 fn schema_ticket_paged() -> Value {
     schema_paged(
         json!({"ticketId": uuid_property("Ticket id.")}),
         &["ticketId"],
     )
+}
+
+async fn ticket_activity(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let page = work::ticket_activity(
+        &ctx.pool,
+        user,
+        ticket_id,
+        Some(limit_arg(args, 20)?),
+        string_arg(args, "before"),
+    )
+    .await?;
+    Ok(Done::about(to_value(&page)?, "ticket", ticket_id))
+}
+
+async fn ticket_references(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let found = references::for_ticket(
+        &ctx.pool,
+        user,
+        ticket_id,
+        string_arg(args, "before").map(str::to_string),
+        Some(limit_arg(args, 20)?),
+    )
+    .await?;
+    Ok(Done::about(found, "ticket", ticket_id))
 }
 
 fn schema_revision_get() -> Value {
@@ -78,6 +211,16 @@ fn schema_revision_get() -> Value {
                "revisionNo": {"type": "integer", "minimum": 1}}),
         &["ticketId", "revisionNo"],
     )
+}
+
+async fn ticket_revision(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let revision = args
+        .get("revisionNo")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Failure::invalid("revisionNo must be an integer"))?;
+    let detail = work::revision_detail(&ctx.pool, user, ticket_id, revision).await?;
+    Ok(Done::about(to_value(&detail)?, "ticket", ticket_id))
 }
 
 fn schema_comment_edit() -> Value {
@@ -91,6 +234,35 @@ fn schema_comment_edit() -> Value {
     )
 }
 
+async fn ticket_comment_edit(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let comment_id = uuid_arg(args, "commentId")?;
+    let mut feedback = Feedback::default();
+    let body = required_body(args, &mut feedback)?;
+    let expected_version = args
+        .get("expectedVersion")
+        .map(|value| {
+            value
+                .as_i64()
+                .ok_or_else(|| Failure::invalid("expectedVersion must be an integer"))
+        })
+        .transpose()?;
+    let (comment, change) = work::edit_comment_versioned(
+        &ctx.pool,
+        user,
+        ticket_id,
+        comment_id,
+        body,
+        expected_version,
+        &crate::tools::uuid_list(args, "fileIds")?.unwrap_or_default(),
+    )
+    .await?;
+    announce(ctx, Some(change));
+    let mut value = to_value(&comment)?;
+    markdown_output(&mut value, "bodyMd", "body");
+    Ok(feedback.apply(Done::about(value, "ticket_comment", comment_id)))
+}
+
 fn schema_comment_delete() -> Value {
     object_schema(
         json!({"ticketId": uuid_property("Ticket id."),
@@ -99,17 +271,72 @@ fn schema_comment_delete() -> Value {
     )
 }
 
+async fn ticket_comment_delete(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let comment_id = uuid_arg(args, "commentId")?;
+    let (change, files) =
+        work::delete_comment_reporting(&ctx.pool, user, ticket_id, comment_id).await?;
+    announce(ctx, Some(change));
+    Ok(Done::about(
+        json!({"deleted": true, "commentId": comment_id, "attachmentsRemoved": files,
+               "note": "The comment text was erased and its files were removed; this cannot be undone."}),
+        "ticket_comment",
+        comment_id,
+    ))
+}
+
 fn schema_restore() -> Value {
     object_schema(
         json!({"ticketId": uuid_property("Ticket id."),
                "expectedRevision": {"type": "integer", "description": "Current revisionNo from ticket_get."},
                "sourceRevision": {"type": "integer", "minimum": 1, "description": "Revision to copy values from (ticket_revisions_list)."},
                "fields": {"type": "array", "minItems": 1, "items": {"type": "string",
-                          "enum": penfii_core::work_history::RESTORABLE_FIELDS},
+                          "enum": penfii_core::work::work_history::RESTORABLE_FIELDS},
                           "description": "Which fields to bring back; the result is a new revision, the old one stays."},
                "idempotencyKey": idempotency_key_property()}),
         &["ticketId", "expectedRevision", "sourceRevision", "fields"],
     )
+}
+
+async fn ticket_restore_revision(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let expected = crate::tools::revision_arg(args)?;
+    let source = args
+        .get("sourceRevision")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Failure::invalid("sourceRevision must be an integer"))?;
+    let fields = args
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+        })
+        .and_then(|v| v)
+        .ok_or_else(|| Failure::invalid("fields must be an array of names"))?;
+    let (ticket, change) = work::restore_ticket(
+        &ctx.pool,
+        user,
+        ticket_id,
+        expected,
+        work::RestoreInput {
+            source_revision: source,
+            fields,
+        },
+        &idempotency(args)?,
+    )
+    .await?;
+    crate::tools::ticket_done(ctx, ticket, change)
 }
 
 fn schema_move() -> Value {
@@ -129,12 +356,71 @@ fn schema_move() -> Value {
     )
 }
 
+async fn ticket_move(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let expected = match args.get("expectedRevision") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(crate::tools::revision_arg(args)?),
+    };
+    let opt_id = |name: &str| -> Result<Option<Uuid>, Failure> {
+        match args.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => uuid_arg(args, name).map(Some),
+        }
+    };
+    let placement = match (
+        opt_id("afterId")?,
+        opt_id("beforeId")?,
+        string_arg(args, "position"),
+    ) {
+        (None, None, None) => Placement::Keep,
+        (Some(id), None, None) => Placement::After(id),
+        (None, Some(id), None) => Placement::Before(id),
+        (None, None, Some("first")) => Placement::First,
+        (None, None, Some("last")) => Placement::Last,
+        _ => {
+            return Err(Failure::invalid(
+                "give one of afterId, beforeId or position (first, last)",
+            ));
+        }
+    };
+    let mut feedback = Feedback::default();
+    let (ticket, change) = work::move_ticket_with(
+        &ctx.pool,
+        user,
+        ticket_id,
+        expected,
+        opt_id("statusId")?,
+        placement,
+        &crate::tools::transition_request(args, &mut feedback)?,
+        &idempotency(args)?,
+    )
+    .await?;
+    crate::tools::ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
+}
+
 fn schema_transition_options() -> Value {
     object_schema(
         json!({"ticketId": uuid_property("Ticket id."),
                "toStatusId": uuid_property("Only the paths to this workflow state.")}),
         &["ticketId"],
     )
+}
+
+async fn ticket_transition_options(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let options = work::transition_options(
+        &ctx.pool,
+        user,
+        ticket_id,
+        crate::tools::optional_uuid(args, "toStatusId")?,
+    )
+    .await?;
+    Ok(Done::about(to_value(&options)?, "ticket", ticket_id))
 }
 
 fn schema_child_candidates() -> Value {
@@ -144,6 +430,31 @@ fn schema_child_candidates() -> Value {
                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "At most this many (default 20)."}}),
         &["ticketId"],
     )
+}
+
+async fn ticket_child_candidates(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .ok_or_else(|| Failure::invalid("limit must be a whole number"))?,
+        ),
+    };
+    let found = work::child_candidates::child_candidates(
+        &ctx.pool,
+        user,
+        ticket_id,
+        string_arg(args, "q"),
+        limit,
+    )
+    .await?;
+    Ok(Done::about(to_value(&found)?, "ticket", ticket_id))
 }
 
 fn schema_bulk() -> Value {
@@ -157,6 +468,29 @@ fn schema_bulk() -> Value {
                "idempotencyKey": idempotency_key_property()}),
         &["workspaceId", "ticketIds", "change"],
     )
+}
+
+async fn ticket_bulk(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let ticket_ids =
+        uuid_list(args, "ticketIds")?.ok_or_else(|| Failure::invalid("ticketIds is required"))?;
+    let change = bulk_change_from(
+        args.get("change")
+            .ok_or_else(|| Failure::invalid("change is required"))?,
+    )?;
+    let (result, changes) = scope::bulk_change(
+        &ctx.pool,
+        user,
+        workspace_id,
+        ticket_ids,
+        change,
+        &idempotency(args)?,
+    )
+    .await?;
+    for change in changes {
+        announce(ctx, Some(change));
+    }
+    Ok(Done::about(to_value(&result)?, "workspace", workspace_id))
 }
 
 pub static OPS: &[Operation] = &[
@@ -485,6 +819,24 @@ fn schema_watcher() -> Value {
     )
 }
 
+async fn ticket_watcher_add(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let watchers =
+        ticket_watchers::add(&ctx.pool, user, ticket_id, uuid_arg(args, "userId")?).await?;
+    Ok(Done::about(to_value(&watchers)?, "ticket", ticket_id))
+}
+
+async fn ticket_watcher_remove(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let watchers =
+        ticket_watchers::remove(&ctx.pool, user, ticket_id, uuid_arg(args, "userId")?).await?;
+    Ok(Done::about(to_value(&watchers)?, "ticket", ticket_id))
+}
+
 fn mirror_placement_properties() -> Value {
     json!({
         "afterId": uuid_property("Place right after this Ticket's card in the column."),
@@ -509,6 +861,24 @@ fn schema_mirror_add() -> Value {
     object_schema(props, &["ticketId", "projectId", "statusId"])
 }
 
+async fn ticket_mirror_add(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let (mirror, change) = work::mirror::add_mirror(
+        &ctx.pool,
+        user,
+        ticket_id,
+        work::mirror::MirrorAdd {
+            project_id: uuid_arg(args, "projectId")?,
+            status_id: uuid_arg(args, "statusId")?,
+            placement: mirror_placement(args)?,
+        },
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(ctx, change);
+    Ok(Done::about(to_value(&mirror)?, "ticket", ticket_id))
+}
+
 fn schema_mirror_place() -> Value {
     let mut props = mirror_placement_properties();
     let map = props.as_object_mut().expect("object");
@@ -529,12 +899,50 @@ fn schema_mirror_place() -> Value {
     object_schema(props, &["ticketId", "mirrorId"])
 }
 
+async fn ticket_mirror_place(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let status = match args.get("statusId") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(uuid_arg(args, "statusId")?),
+    };
+    let expected = args.get("expectedVersion").and_then(Value::as_i64);
+    let (mirror, change) = work::mirror::place_mirror(
+        &ctx.pool,
+        user,
+        ticket_id,
+        uuid_arg(args, "mirrorId")?,
+        work::mirror::MirrorPlace {
+            status_id: status,
+            placement: mirror_placement(args)?,
+            expected_version: expected,
+        },
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(ctx, change);
+    Ok(Done::about(to_value(&mirror)?, "ticket", ticket_id))
+}
+
 fn schema_mirror_remove() -> Value {
     object_schema(
         json!({"ticketId": uuid_property("The mirrored Ticket."), "mirrorId": uuid_property("From ticket_mirrors_list."),
                "idempotencyKey": idempotency_key_property()}),
         &["ticketId", "mirrorId"],
     )
+}
+
+async fn ticket_mirror_remove(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let change = work::mirror::remove_mirror(
+        &ctx.pool,
+        user,
+        ticket_id,
+        uuid_arg(args, "mirrorId")?,
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(ctx, change);
+    Ok(Done::about(json!({"removed": true}), "ticket", ticket_id))
 }
 
 fn mirror_placement(args: &Value) -> Result<Placement, Failure> {
@@ -567,6 +975,18 @@ fn schema_ticket_by_key() -> Value {
     )
 }
 
+async fn ticket_by_key(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let key = string_arg(args, "key").ok_or_else(|| Failure::invalid("key is required"))?;
+    let (ticket, matched_by) = work::resolve_key(&ctx.pool, user, workspace_id, key).await?;
+    let id = ticket.id;
+    Ok(Done::about(
+        json!({"ticket": to_value(&ticket)?, "matchedBy": matched_by}),
+        "ticket",
+        id,
+    ))
+}
+
 fn schema_ticket_move_to_project() -> Value {
     let map =
         |what: &str| json!({"type": "object", "description": what, "additionalProperties": true});
@@ -589,6 +1009,22 @@ fn schema_ticket_move_to_project() -> Value {
     )
 }
 
+async fn ticket_move_to_project(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let input: work::MoveInput = serde_json::from_value(args.clone())
+        .map_err(|e| Failure::invalid(format!("the move request is not valid: {e}")))?;
+    let (result, notices) =
+        work::move_to_project(&ctx.pool, user, ticket_id, input, &idempotency(args)?).await?;
+    for notice in notices {
+        announce(ctx, Some(notice));
+    }
+    Ok(Done::about(to_value(&result)?, "ticket", ticket_id))
+}
+
 fn schema_ticket_copy() -> Value {
     object_schema(
         json!({
@@ -608,6 +1044,50 @@ fn schema_ticket_copy() -> Value {
     )
 }
 
+async fn ticket_copy(
+    ctx: &McpContext,
+    principal: &Principal,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let user = principal.user_id;
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let include: work::CopyInclude = match args.get("include") {
+        None | Some(Value::Null) => work::CopyInclude::default(),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|_| Failure::invalid("include is not valid"))?,
+    };
+    // Copying the attachments writes new files (and reads the old ones): the scopes of the file tools,
+    // as `ticket_attachment_add` and `_list` need them, so a connection without them cannot do it here.
+    if include.attachments {
+        let missing: Vec<String> = ["file:read", "file:write"]
+            .into_iter()
+            .filter(|needed| !scopes::grants(&principal.scopes, needed))
+            .map(str::to_string)
+            .collect();
+        if !missing.is_empty() {
+            return Err(Failure::insufficient_scope(missing));
+        }
+    }
+    let (result, change) = work::copy_ticket(
+        &ctx.pool,
+        ctx.services.objects.as_ref(),
+        user,
+        ticket_id,
+        work::CopyInput {
+            target_project_id: uuid_arg(args, "targetProjectId")?,
+            title: string_arg(args, "title").map(str::to_string),
+            include,
+            status_id: crate::tools::optional_uuid(args, "statusId")?,
+        },
+        &idempotency(args)?,
+    )
+    .await?;
+    announce(ctx, change);
+    let mut value = to_value(&result)?;
+    markdown_output(&mut value["ticket"], "descriptionMd", "description");
+    Ok(Done::about(value, "ticket", result.ticket.id))
+}
+
 fn summary(ticket: &Value) -> Value {
     let pick = |name: &str| ticket.get(name).cloned().unwrap_or(Value::Null);
     json!({
@@ -621,452 +1101,226 @@ fn summary(ticket: &Value) -> Value {
     })
 }
 
+async fn ticket_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let ticket = work::get_ticket(&ctx.pool, user, ticket_id).await?;
+    let mut value = to_value(&ticket)?;
+    markdown_output(&mut value, "descriptionMd", "description");
+    Ok(Done {
+        value,
+        resource_type: Some("ticket"),
+        resource_id: Some(ticket_id.to_string()),
+        resource_revision: None,
+    })
+}
+
+async fn ticket_comments(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let comments = work::comments(&ctx.pool, user, ticket_id).await?;
+    let mut comments = to_value(&comments)?;
+    markdown_items(&mut comments, "bodyMd", "body");
+    Ok(Done {
+        value: json!({"comments": comments}),
+        resource_type: Some("ticket"),
+        resource_id: Some(ticket_id.to_string()),
+        resource_revision: None,
+    })
+}
+
+async fn workflow_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let project_id = uuid_arg(args, "projectId")?;
+    let definition = work::workflow_definition::definition(&ctx.pool, project_id, user).await?;
+    Ok(Done {
+        value: to_value(&definition)?,
+        resource_type: Some("project"),
+        resource_id: Some(project_id.to_string()),
+        resource_revision: None,
+    })
+}
+
+async fn ticket_comment(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    let mut feedback = Feedback::default();
+    let body = required_body(args, &mut feedback)?;
+    let key = match args.get("idempotencyKey") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(idempotency(args)?),
+    };
+    let (comment, change) = work::create_comment(
+        &ctx.pool,
+        user,
+        ticket_id,
+        body,
+        &uuid_list(args, "fileIds")?.unwrap_or_default(),
+        key.as_deref(),
+    )
+    .await?;
+    // A retry that found its comment already made has no change: the first call announced it.
+    announce(ctx, change);
+    let mut value = to_value(&comment)?;
+    markdown_output(&mut value, "bodyMd", "body");
+    Ok(feedback.apply(Done::about(value, "ticket_comment", comment.id)))
+}
+
 pub(super) async fn run(
     ctx: &McpContext,
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
+) -> Result<Done, Failure> {
     let user = principal.user_id;
-    if !OPS.iter().any(|own| own.id == op.id) {
-        return None;
-    }
-    let result: Result<Done, Failure> = async {
-        match op.id {
-            "ticket.list" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let board = work::board(&ctx.pool, project_id, user).await?;
-                let filter_id = |name: &str| -> Result<Option<Uuid>, Failure> {
-                    match args.get(name) {
-                        None | Some(Value::Null) => Ok(None),
-                        Some(_) => uuid_arg(args, name).map(Some),
-                    }
-                };
-                let status = filter_id("statusId")?;
-                let assignee = filter_id("assigneeId")?;
-                let parent = filter_id("parentId")?;
-                let label = filter_id("labelId")?;
-                let priority = string_arg(args, "priority");
-                let kind = string_arg(args, "hierarchyKind");
-                let text = string_arg(args, "text").map(str::to_lowercase);
-                let tickets = board
-                    .columns
-                    .into_iter()
-                    .flat_map(|column| column.tickets)
-                    .filter(|t| status.is_none_or(|s| t.status_id == s))
-                    .filter(|t| assignee.is_none_or(|a| t.assignee_id == Some(a)))
-                    .filter(|t| parent.is_none_or(|p| t.parent_id == Some(p)))
-                    .filter(|t| label.is_none_or(|l| t.labels.iter().any(|x| x.id == l)))
-                    .filter(|t| priority.is_none_or(|p| t.priority.as_deref() == Some(p)))
-                    .filter(|t| kind.is_none_or(|k| t.hierarchy_kind == k))
-                    .filter(|t| {
-                        text.as_deref().is_none_or(|needle| {
-                            t.title.to_lowercase().contains(needle)
-                                || t.key.to_lowercase().contains(needle)
-                        })
-                    })
-                    .map(|t| to_value(&t).map(|v| summary(&v)))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Done::about(page(tickets, args)?, "project", project_id))
-            }
-            "ticket.copy" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let include: work::CopyInclude = match args.get("include") {
-                    None | Some(Value::Null) => work::CopyInclude::default(),
-                    Some(value) => serde_json::from_value(value.clone())
-                        .map_err(|_| Failure::invalid("include is not valid"))?,
-                };
-                // Copying the attachments writes new files (and reads the old ones): the scopes of the file tools,
-                // as `ticket_attachment_add` and `_list` need them, so a connection without them cannot do it here.
-                if include.attachments {
-                    let missing: Vec<String> = ["file:read", "file:write"]
-                        .into_iter()
-                        .filter(|needed| !scopes::grants(&principal.scopes, needed))
-                        .map(str::to_string)
-                        .collect();
-                    if !missing.is_empty() {
-                        return Err(Failure::insufficient_scope(missing));
-                    }
-                }
-                let (result, change) = work::copy_ticket(
-                    &ctx.pool,
-                    ctx.services.objects.as_ref(),
-                    user,
-                    ticket_id,
-                    work::CopyInput {
-                        target_project_id: uuid_arg(args, "targetProjectId")?,
-                        title: string_arg(args, "title").map(str::to_string),
-                        include,
-                        status_id: crate::tools::optional_uuid(args, "statusId")?,
-                    },
-                    &idempotency(args)?,
-                )
-                .await?;
-                announce(ctx, change);
-                let mut value = to_value(&result)?;
-                markdown_output(&mut value["ticket"], "descriptionMd", "description");
-                Ok(Done::about(value, "ticket", result.ticket.id))
-            }
-            "ticket.mirrors" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let items = work::mirror::list_mirrors(&ctx.pool, user, ticket_id).await?;
-                Ok(Done::about(json!({"items": items}), "ticket", ticket_id))
-            }
-            "ticket.mirror_add" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let (mirror, change) = work::mirror::add_mirror(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    work::mirror::MirrorAdd {
-                        project_id: uuid_arg(args, "projectId")?,
-                        status_id: uuid_arg(args, "statusId")?,
-                        placement: mirror_placement(args)?,
-                    },
-                    &idempotency(args)?,
-                )
-                .await?;
-                announce(ctx, change);
-                Ok(Done::about(to_value(&mirror)?, "ticket", ticket_id))
-            }
-            "ticket.mirror_place" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let status = match args.get("statusId") {
-                    None | Some(Value::Null) => None,
-                    Some(_) => Some(uuid_arg(args, "statusId")?),
-                };
-                let expected = args.get("expectedVersion").and_then(Value::as_i64);
-                let (mirror, change) = work::mirror::place_mirror(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    uuid_arg(args, "mirrorId")?,
-                    work::mirror::MirrorPlace {
-                        status_id: status,
-                        placement: mirror_placement(args)?,
-                        expected_version: expected,
-                    },
-                    &idempotency(args)?,
-                )
-                .await?;
-                announce(ctx, change);
-                Ok(Done::about(to_value(&mirror)?, "ticket", ticket_id))
-            }
-            "ticket.mirror_remove" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let change = work::mirror::remove_mirror(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    uuid_arg(args, "mirrorId")?,
-                    &idempotency(args)?,
-                )
-                .await?;
-                announce(ctx, change);
-                Ok(Done::about(json!({"removed": true}), "ticket", ticket_id))
-            }
-            "ticket.move_to_project" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let input: work::MoveInput = serde_json::from_value(args.clone())
-                    .map_err(|e| Failure::invalid(format!("the move request is not valid: {e}")))?;
-                let (result, notices) =
-                    work::move_to_project(&ctx.pool, user, ticket_id, input, &idempotency(args)?)
-                        .await?;
-                for notice in notices {
-                    announce(ctx, Some(notice));
-                }
-                Ok(Done::about(to_value(&result)?, "ticket", ticket_id))
-            }
-            "ticket.by_key" => {
-                let workspace_id = uuid_arg(args, "workspaceId")?;
-                let key = string_arg(args, "key").ok_or_else(|| Failure::invalid("key is required"))?;
-                let (ticket, matched_by) = work::resolve_key(&ctx.pool, user, workspace_id, key).await?;
-                let id = ticket.id;
-                Ok(Done::about(json!({"ticket": to_value(&ticket)?, "matchedBy": matched_by}), "ticket", id))
-            }
-            "ticket.watchers" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let watchers = ticket_watchers::list(&ctx.pool, user, ticket_id).await?;
-                Ok(Done::about(to_value(&watchers)?, "ticket", ticket_id))
-            }
-            "ticket.watcher_add" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let watchers =
-                    ticket_watchers::add(&ctx.pool, user, ticket_id, uuid_arg(args, "userId")?)
-                        .await?;
-                Ok(Done::about(to_value(&watchers)?, "ticket", ticket_id))
-            }
-            "ticket.watcher_remove" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let watchers =
-                    ticket_watchers::remove(&ctx.pool, user, ticket_id, uuid_arg(args, "userId")?)
-                        .await?;
-                Ok(Done::about(to_value(&watchers)?, "ticket", ticket_id))
-            }
-            "ticket.children" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let children = work::children(&ctx.pool, user, ticket_id).await?;
-                let items = children
-                    .iter()
-                    .map(|t| to_value(t).map(|v| summary(&v)))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Done::about(json!({"items": items}), "ticket", ticket_id))
-            }
-            "ticket.child_candidates" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let limit = match args.get("limit") {
-                    None | Some(Value::Null) => None,
-                    Some(value) => Some(
-                        value
-                            .as_i64()
-                            .ok_or_else(|| Failure::invalid("limit must be a whole number"))?,
-                    ),
-                };
-                let found = work::child_candidates::child_candidates(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    string_arg(args, "q"),
-                    limit,
-                )
-                .await?;
-                Ok(Done::about(to_value(&found)?, "ticket", ticket_id))
-            }
-            "ticket.transition_options" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let options = work::transition_options(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    crate::tools::optional_uuid(args, "toStatusId")?,
-                )
-                .await?;
-                Ok(Done::about(to_value(&options)?, "ticket", ticket_id))
-            }
-            "ticket.activity" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let page = work::ticket_activity(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    Some(limit_arg(args, 20)?),
-                    string_arg(args, "before"),
-                )
-                .await?;
-                Ok(Done::about(to_value(&page)?, "ticket", ticket_id))
-            }
-            "ticket.revisions" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let before = match args.get("before") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::Number(number)) => Some(
-                        number
-                            .as_i64()
-                            .ok_or_else(|| Failure::invalid("before is not valid"))?,
-                    ),
-                    Some(Value::String(raw)) => Some(
-                        raw.parse::<i64>()
-                            .map_err(|_| Failure::invalid("before is not valid"))?,
-                    ),
-                    Some(_) => return Err(Failure::invalid("before is not valid")),
-                };
-                let page = work::revisions(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    Some(limit_arg(args, 20)?),
-                    before,
-                )
-                .await?;
-                Ok(Done::about(to_value(&page)?, "ticket", ticket_id))
-            }
-            "ticket.revision" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let revision = args
-                    .get("revisionNo")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| Failure::invalid("revisionNo must be an integer"))?;
-                let detail = work::revision_detail(&ctx.pool, user, ticket_id, revision).await?;
-                Ok(Done::about(to_value(&detail)?, "ticket", ticket_id))
-            }
-            "ticket.references" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let found = references::for_ticket(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    string_arg(args, "before").map(str::to_string),
-                    Some(limit_arg(args, 20)?),
-                )
-                .await?;
-                Ok(Done::about(found, "ticket", ticket_id))
-            }
-            "ticket.comment_edit" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let comment_id = uuid_arg(args, "commentId")?;
-                let mut feedback = Feedback::default();
-                let body = required_body(args, &mut feedback)?;
-                let expected_version = args.get("expectedVersion").map(|value| {
-                    value.as_i64().ok_or_else(|| Failure::invalid("expectedVersion must be an integer"))
-                }).transpose()?;
-                let (comment, change) = work::edit_comment_versioned(&ctx.pool, user, ticket_id, comment_id, body, expected_version, &crate::tools::uuid_list(args, "fileIds")?.unwrap_or_default()).await?;
-                announce(ctx, Some(change));
-                let mut value = to_value(&comment)?;
-                markdown_output(&mut value, "bodyMd", "body");
-                Ok(feedback.apply(Done::about(value, "ticket_comment", comment_id)))
-            }
-            "ticket.comment_delete" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let comment_id = uuid_arg(args, "commentId")?;
-                // What goes with the comment, counted before Core removes it (reported only on success).
-                let files: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM penfii.ticket_attachments WHERE comment_id = $1",
-                )
-                .bind(comment_id)
-                .fetch_one(&ctx.pool)
-                .await?;
-                let change = work::delete_comment(
-                    &ctx.pool,
-                    ctx.services.objects.as_ref(),
-                    user,
-                    ticket_id,
-                    comment_id,
-                )
-                .await?;
-                announce(ctx, Some(change));
-                Ok(Done::about(json!({"deleted": true, "commentId": comment_id, "attachmentsRemoved": files,
-                           "note": "The comment text was erased and its files were removed; this cannot be undone."}), "ticket_comment", comment_id))
-            }
-            "ticket.restore_revision" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let expected = crate::tools::revision_arg(args)?;
-                let source = args
-                    .get("sourceRevision")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| Failure::invalid("sourceRevision must be an integer"))?;
-                let fields = args
-                    .get("fields")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .map(|v| v.as_str().map(str::to_string))
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .and_then(|v| v)
-                    .ok_or_else(|| Failure::invalid("fields must be an array of names"))?;
-                let (ticket, change) = work::restore_ticket(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    expected,
-                    work::RestoreInput {
-                        source_revision: source,
-                        fields,
-                    },
-                    &idempotency(args)?,
-                )
-                .await?;
-                crate::tools::ticket_done(ctx, ticket, change)
-            }
-            "ticket.move" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let expected = match args.get("expectedRevision") {
-                    None | Some(Value::Null) => None,
-                    Some(_) => Some(crate::tools::revision_arg(args)?),
-                };
-                let opt_id = |name: &str| -> Result<Option<Uuid>, Failure> {
-                    match args.get(name) {
-                        None | Some(Value::Null) => Ok(None),
-                        Some(_) => uuid_arg(args, name).map(Some),
-                    }
-                };
-                let placement = match (
-                    opt_id("afterId")?,
-                    opt_id("beforeId")?,
-                    string_arg(args, "position"),
-                ) {
-                    (None, None, None) => Placement::Keep,
-                    (Some(id), None, None) => Placement::After(id),
-                    (None, Some(id), None) => Placement::Before(id),
-                    (None, None, Some("first")) => Placement::First,
-                    (None, None, Some("last")) => Placement::Last,
-                    _ => {
-                        return Err(Failure::invalid(
-                            "give one of afterId, beforeId or position (first, last)",
-                        ));
-                    }
-                };
-                let mut feedback = Feedback::default();
-                let (ticket, change) = work::move_ticket_with(
-                    &ctx.pool,
-                    user,
-                    ticket_id,
-                    expected,
-                    opt_id("statusId")?,
-                    placement,
-                    &crate::tools::transition_request(args, &mut feedback)?,
-                    &idempotency(args)?,
-                )
-                .await?;
-                crate::tools::ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
-            }
-            "ticket.archive" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let (_, change) =
-                    ticket_lifecycle::archive_ticket(&ctx.pool, user, ticket_id).await?;
-                announce(ctx, change);
-                Ok(Done::about(json!({"archived": true}), "ticket", ticket_id))
-            }
-            "ticket.unarchive" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let change = ticket_lifecycle::unarchive_ticket(&ctx.pool, user, ticket_id).await?;
-                announce(ctx, Some(change));
-                Ok(Done::about(json!({"archived": false}), "ticket", ticket_id))
-            }
-            "ticket.trash" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let change = ticket_lifecycle::trash_ticket(&ctx.pool, user, ticket_id).await?;
-                announce(ctx, Some(change));
-                Ok(Done::about(json!({"trashed": true}), "ticket", ticket_id))
-            }
-            "ticket.restore_from_trash" => {
-                let ticket_id = uuid_arg(args, "ticketId")?;
-                let change =
-                    ticket_lifecycle::restore_from_trash(&ctx.pool, user, ticket_id).await?;
-                announce(ctx, Some(change));
-                Ok(Done::about(json!({"trashed": false}), "ticket", ticket_id))
-            }
-            "ticket.bulk" => {
-                let workspace_id = uuid_arg(args, "workspaceId")?;
-                let ticket_ids = uuid_list(args, "ticketIds")?
-                    .ok_or_else(|| Failure::invalid("ticketIds is required"))?;
-                let change = bulk_change_from(
-                    args.get("change")
-                        .ok_or_else(|| Failure::invalid("change is required"))?,
-                )?;
-                let (result, changes) = scope::bulk_change(
-                    &ctx.pool,
-                    user,
-                    workspace_id,
-                    ticket_ids,
-                    change,
-                    &idempotency(args)?,
-                )
-                .await?;
-                for change in changes {
-                    announce(ctx, Some(change));
-                }
-                Ok(Done::about(to_value(&result)?, "workspace", workspace_id))
-            }
-            other => Err(Failure::new(
-                "internal_error",
-                format!("operation {other} has no handler"),
-            )),
+    match op.id {
+        "ticket.list" => ticket_list(ctx, user, args).await,
+        "ticket.copy" => ticket_copy(ctx, principal, args).await,
+        "ticket.mirrors" => {
+            let ticket_id = uuid_arg(args, "ticketId")?;
+            let items = work::mirror::list_mirrors(&ctx.pool, user, ticket_id).await?;
+            Ok(Done::about(json!({"items": items}), "ticket", ticket_id))
         }
+        "ticket.mirror_add" => ticket_mirror_add(ctx, user, args).await,
+        "ticket.mirror_place" => ticket_mirror_place(ctx, user, args).await,
+        "ticket.mirror_remove" => ticket_mirror_remove(ctx, user, args).await,
+        "ticket.move_to_project" => ticket_move_to_project(ctx, user, args).await,
+        "ticket.by_key" => ticket_by_key(ctx, user, args).await,
+        "ticket.watchers" => {
+            let ticket_id = uuid_arg(args, "ticketId")?;
+            let watchers = ticket_watchers::list(&ctx.pool, user, ticket_id).await?;
+            Ok(Done::about(to_value(&watchers)?, "ticket", ticket_id))
+        }
+        "ticket.watcher_add" => ticket_watcher_add(ctx, user, args).await,
+        "ticket.watcher_remove" => ticket_watcher_remove(ctx, user, args).await,
+        "ticket.children" => ticket_children(ctx, user, args).await,
+        "ticket.child_candidates" => ticket_child_candidates(ctx, user, args).await,
+        "ticket.transition_options" => ticket_transition_options(ctx, user, args).await,
+        "ticket.activity" => ticket_activity(ctx, user, args).await,
+        "ticket.revisions" => ticket_revisions(ctx, user, args).await,
+        "ticket.revision" => ticket_revision(ctx, user, args).await,
+        "ticket.references" => ticket_references(ctx, user, args).await,
+        "ticket.comment_edit" => ticket_comment_edit(ctx, user, args).await,
+        "ticket.comment_delete" => ticket_comment_delete(ctx, user, args).await,
+        "ticket.restore_revision" => ticket_restore_revision(ctx, user, args).await,
+        "ticket.move" => ticket_move(ctx, user, args).await,
+        "ticket.archive" => ticket_archive(ctx, user, args).await,
+        "ticket.unarchive" => ticket_unarchive(ctx, user, args).await,
+        "ticket.trash" => ticket_trash(ctx, user, args).await,
+        "ticket.restore_from_trash" => ticket_restore_from_trash(ctx, user, args).await,
+        "ticket.bulk" => ticket_bulk(ctx, user, args).await,
+        "ticket.get" => ticket_get(ctx, user, args).await,
+        "ticket.comments" => ticket_comments(ctx, user, args).await,
+        "workflow.get" => workflow_get(ctx, user, args).await,
+        "ticket.create" => ticket_create(ctx, principal, args).await,
+        "ticket.update" => ticket_update(ctx, principal, args).await,
+        "ticket.change_status" => ticket_change_status(ctx, principal, args).await,
+        "ticket.comment" => ticket_comment(ctx, user, args).await,
+        other => Err(super::no_handler(other)),
     }
-    .await;
-    Some(result)
+}
+
+async fn ticket_create(
+    ctx: &McpContext,
+    principal: &Principal,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let project_id = uuid_arg(args, "projectId")?;
+    reject_markdown_argument(args, "description")?;
+    let title = string_arg(args, "title").ok_or_else(|| Failure::invalid("title is required"))?;
+    let mut feedback = Feedback::default();
+    let input = TicketInput {
+        title: title.to_string(),
+        description: feedback
+            .read(
+                args.get("description"),
+                "description",
+                Target::Conversation,
+                TEXT_LIMITS,
+            )?
+            .unwrap_or_default(),
+        hierarchy_kind: string_arg(args, "hierarchyKind")
+            .unwrap_or("TASK")
+            .to_string(),
+        parent_id: nullable(args, "parentId", parse_uuid)?.flatten(),
+        channel_id: nullable(args, "channelId", parse_uuid)?.flatten(),
+        status_id: nullable(args, "statusId", parse_uuid)?.flatten(),
+        assignee_id: nullable(args, "assigneeId", parse_uuid)?.flatten(),
+        requester_id: nullable(args, "requesterId", parse_uuid)?.flatten(),
+        priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?.flatten(),
+        due_on: nullable(args, "dueOn", parse_date)?.flatten(),
+        label_ids: uuid_list(args, "labelIds")?.unwrap_or_default(),
+        type_id: nullable(args, "typeId", parse_uuid)?.flatten(),
+        estimate: nullable(args, "estimate", parse_estimate)?.flatten(),
+        schedule: nullable(args, "schedule", parse_schedule)?.flatten(),
+        file_ids: uuid_list(args, "fileIds")?.unwrap_or_default(),
+        origin_message_id: nullable(args, "originMessageId", parse_uuid)?.flatten(),
+        derived_from: nullable(args, "derivedFrom", parse_derived_from)?.flatten(),
+    };
+    let (ticket, change) = work::create_ticket(
+        &ctx.pool,
+        principal.user_id,
+        project_id,
+        input,
+        &idempotency(args)?,
+    )
+    .await?;
+    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
+}
+
+async fn ticket_update(
+    ctx: &McpContext,
+    principal: &Principal,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let ticket_id = uuid_arg(args, "ticketId")?;
+    reject_markdown_argument(args, "description")?;
+    let mut feedback = Feedback::default();
+    let update = TicketUpdate {
+        title: string_arg(args, "title").map(str::to_string),
+        description: feedback.read(
+            args.get("description"),
+            "description",
+            Target::Conversation,
+            TEXT_LIMITS,
+        )?,
+        assignee_id: nullable(args, "assigneeId", parse_uuid)?,
+        requester_id: nullable(args, "requesterId", parse_uuid)?.flatten(),
+        priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?,
+        due_on: nullable(args, "dueOn", parse_date)?,
+        label_ids: uuid_list(args, "labelIds")?,
+        parent_id: nullable(args, "parentId", parse_uuid)?,
+        type_id: nullable(args, "typeId", parse_uuid)?,
+        estimate: nullable(args, "estimate", parse_estimate)?,
+        schedule: nullable(args, "schedule", parse_schedule)?,
+    };
+    let expected = revision_arg(args)?;
+    let (ticket, change) = work::update_ticket(
+        &ctx.pool,
+        principal.user_id,
+        ticket_id,
+        expected,
+        update,
+        &idempotency(args)?,
+    )
+    .await?;
+    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
+}
+
+async fn ticket_change_status(
+    ctx: &McpContext,
+    principal: &Principal,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let expected = revision_arg(args)?;
+    let mut feedback = Feedback::default();
+    let (ticket, change) = work::transition_ticket(
+        &ctx.pool,
+        principal.user_id,
+        uuid_arg(args, "ticketId")?,
+        expected,
+        uuid_arg(args, "statusId")?,
+        &transition_request(args, &mut feedback)?,
+        &idempotency(args)?,
+    )
+    .await?;
+    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
 }
 
 fn bulk_change_from(value: &Value) -> Result<BulkChange, Failure> {

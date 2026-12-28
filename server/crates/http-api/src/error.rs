@@ -1,5 +1,10 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
 use axum::Json;
-use axum::http::StatusCode;
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use penfii_core::CoreError;
 use serde_json::{Map, Value, json};
@@ -18,6 +23,41 @@ const STORAGE_RETRY_AFTER_SECONDS: u64 = 5;
 pub struct ApiError {
     status: StatusCode,
     body: Value,
+    /// Set on the refusal of a write the database had no room for; the response carries it on.
+    database_full: bool,
+}
+
+/// When the database last refused a write of this process for lack of space (Unix seconds; 0 is never).
+/// `doctor` only reads, so this is how a full database shows there. Shared by the router and `/status`.
+#[derive(Debug, Clone, Default)]
+pub struct DatabaseFullMark(Arc<AtomicI64>);
+
+impl DatabaseFullMark {
+    pub fn seconds_since(&self) -> Option<u64> {
+        let at = self.0.load(Ordering::SeqCst);
+        (at > 0).then(|| u64::try_from(chrono::Utc::now().timestamp() - at).unwrap_or(0))
+    }
+}
+
+/// The response extension of such a refusal.
+#[derive(Clone, Copy)]
+struct RefusedByFullDatabase;
+
+pub(crate) async fn mark_database_full(
+    State(mark): State<DatabaseFullMark>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let response = next.run(request).await;
+    if response
+        .extensions()
+        .get::<RefusedByFullDatabase>()
+        .is_some()
+    {
+        mark.0
+            .store(chrono::Utc::now().timestamp(), Ordering::SeqCst);
+    }
+    response
 }
 
 impl ApiError {
@@ -39,7 +79,11 @@ impl ApiError {
         if let (Some(map), Value::Object(extra)) = (body.as_object_mut(), extra) {
             map.extend(extra);
         }
-        Self { status, body }
+        Self {
+            status,
+            body,
+            database_full: false,
+        }
     }
 
     pub fn coded(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
@@ -49,6 +93,7 @@ impl ApiError {
                 "code": code,
                 "message": message.into(),
             }),
+            database_full: false,
         }
     }
 
@@ -68,7 +113,17 @@ impl ApiError {
         Self {
             status,
             body: Value::Object(body),
+            database_full: false,
         }
+    }
+
+    fn full(cause: &str) -> Self {
+        tracing::error!(%cause, "no space left to store what was sent");
+        Self::coded(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "storage_full",
+            "there is no space left to save this; ask your administrator",
+        )
     }
 
     pub fn from_core(error: CoreError) -> Self {
@@ -99,6 +154,7 @@ impl ApiError {
                 Self {
                     status: StatusCode::CONFLICT,
                     body: Value::Object(body),
+                    database_full: false,
                 }
             }
             CoreError::Rule {
@@ -154,6 +210,12 @@ impl ApiError {
                     json!({"retryAfterSeconds": STORAGE_RETRY_AFTER_SECONDS}),
                 )
             }
+            CoreError::StorageFull(cause) => Self::full(&cause),
+            CoreError::DatabaseFull(cause) => {
+                let mut error = Self::full(&cause);
+                error.database_full = true;
+                error
+            }
             CoreError::Internal(message) => {
                 tracing::error!("{message}");
                 Self::coded(
@@ -174,6 +236,20 @@ impl From<CoreError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(self.body)).into_response()
+        // Every 429 says when to come back (PFI-230): the body's seconds, at least one.
+        let wait = (self.status == StatusCode::TOO_MANY_REQUESTS).then(|| {
+            let seconds = self.body.get("retryAfterSeconds").and_then(Value::as_u64);
+            seconds.unwrap_or(1).max(1)
+        });
+        let mut response = (self.status, Json(self.body)).into_response();
+        if let Some(seconds) = wait {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        }
+        if self.database_full {
+            response.extensions_mut().insert(RefusedByFullDatabase);
+        }
+        response
     }
 }

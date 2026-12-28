@@ -63,6 +63,8 @@ describe.each([
     await act(() => router.navigate('/elsewhere'))
     fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/elsewhere'))
+    // Answering the question is not saving the form it sits in.
+    expect(api.updateTeam).not.toHaveBeenCalled()
   })
 
   it('does not ask while the text is unchanged', async () => {

@@ -8,18 +8,19 @@ import { api } from '../../api'
 import { Button, EmptyState } from '../../design/ui'
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { InboxChips, InboxRows, InboxViewOptionsMenu } from './InboxParts'
 import { DEFAULT_VIEW_OPTIONS, collapseConversations, emptyKind, inboxSearch, parseInboxLocation, readState, type InboxLocation } from './inboxModel'
 import { useInboxViewOptions } from './useInboxViewOptions'
 import { messageHref } from '../conversations/messageHref'
+import { QueryError } from '../../ui/QueryError'
 
 /** Where an Inbox item leads. */
 export function inboxHref(workspaceId: string, link: InboxLink): string | null {
   const base = `/w/${workspaceId}`
   if (link.type === 'ticket') return link.projectId ? `${base}/projects/${link.projectId}/work?panel=ticket:${link.ticketId}${link.commentId ? `&comment=${link.commentId}` : ''}` : null
   if (link.type === 'project') return `${base}/projects/${link.projectId}`
-  if (link.type === 'doc') return `${base}/docs?doc=${link.docId}`
+  if (link.type === 'doc') return `${base}/docs?doc=${link.docId}${link.commentId ? `&comment=${link.commentId}` : ''}`
   if (!link.conversationId) return null
   return messageHref(workspaceId, { conversationId: link.conversationId, threadRootId: link.threadRootId, messageId: link.messageId })
 }
@@ -199,7 +200,7 @@ export function InboxPage() {
       )}
       {notice ? <p className="board-note" role="status">{notice}</p> : null}
       {inbox.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {inbox.isError ? <p className="board-error" role="alert">{t('inbox.error')}</p> : null}
+      {inbox.isError ? <QueryError query={inbox} message={t('inbox.error')} compact /> : null}
       {nothingAtAll ? <EmptyState title={heading} body={archive ? t('inbox.archiveEmpty') : t('empty.inbox')} /> : null}
       {empty && !nothingAtAll ? (
         <EmptyState

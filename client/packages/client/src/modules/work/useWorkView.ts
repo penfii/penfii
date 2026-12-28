@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { newIdempotencyKey } from '@penfii/api-client'
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
+import { newIdempotencyKey, withSignal } from '@penfii/api-client'
 import type { ProjectView, TableColumn, ViewDefinition, ViewLayout, ViewTargetKind } from '@penfii/contracts'
 import { api } from '../../api'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { useSession } from '../identity'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { errorCode } from './ticketModel'
 import type { ViewSaveError } from './ViewBar'
 import { defaultDefinition, definitionFromParams, fitLayout, layoutFromParams, layoutOf, layoutsFor, paramsWithDraft, resolveLabelGroups, sameDefinition, startsCompact } from './viewModel'
@@ -99,6 +99,18 @@ export function viewsQueryKey(target: WorkTarget): readonly unknown[] {
   return target.kind === 'PROJECT' ? queryKeys.projectViews(target.projectId) : queryKeys.wideViews(target.kind, targetKey(target))
 }
 
+export function viewsQuery(target: WorkTarget) {
+  return queryOptions({
+    queryKey: viewsQueryKey(target),
+    queryFn: ({ signal }) => withSignal(signal, () =>
+      target.kind === 'PROJECT'
+        ? api.getProjectViews(target.projectId)
+        : target.kind === 'TEAM'
+          ? api.getWideViews(target.workspaceId, { kind: 'TEAM', teamId: target.teamId })
+          : api.getWideViews(target.workspaceId, { kind: 'WORKSPACE' })),
+  })
+}
+
 /**
  * The state of a View in one place: the saved Views, which one is open, and the unsaved draft.
  * The draft lives in the URL (definition and layout), so a refresh and a shared link keep it, and
@@ -111,15 +123,7 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
   const [params, setParams] = useSearchParams()
   const kind: ViewTargetKind = target.kind
   const key = targetKey(target)
-  const views = useQuery({
-    queryKey: viewsQueryKey(target),
-    queryFn: () =>
-      target.kind === 'PROJECT'
-        ? api.getProjectViews(target.projectId)
-        : target.kind === 'TEAM'
-          ? api.getWideViews(target.workspaceId, { kind: 'TEAM', teamId: target.teamId })
-          : api.getWideViews(target.workspaceId, { kind: 'WORKSPACE' }),
-  })
+  const views = useQuery(viewsQuery(target))
   const viewList: ProjectView[] = views.data ?? []
   const activeParam = params.get('v')
   const active = viewList.find((view) => view.id === activeParam)

@@ -1,28 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { useInRouterContext, useLocation, useSearchParams } from 'react-router'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useInRouterContext } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TicketComment } from '@penfii/contracts'
 import { isApiError, isVersionConflict, newIdempotencyKey } from '@penfii/api-client'
 import { isArchived, readOnlyRefusal } from '../spaces/lifecycle'
 import { api } from '../../api'
-import { Avatar, Button, useConfirm } from '../../design/ui'
+import { Button, useConfirm } from '../../design/ui'
 import { AuthorCard } from '../people/AuthorCard'
 import { formatDate, formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
-import { hasFreshQueryResult } from '../../queryRead'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
+import { hasFreshQueryResult } from '../../data/queryRead'
 import { useSession } from '../identity'
 import { isOfflineRefusal, useClearWhenOnline } from '../../app/offlineWrites'
-import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase } from '../../app/keptEdit'
+import { dropKeptEdit, focusKeptEdit, hasKeptEdit, keepEdit, keptEditBase, settleKeptEdit } from '../../app/keptEdit'
 import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
 import { commentDraftBase, useKeptDraft } from '../../app/useKeptDraft'
-import { useUnsent } from '../../app/unsent'
+import { settleUnsent, useUnsent } from '../../app/unsent'
 import { AttachButton } from '../files/AttachButton'
 import { AttachmentList, UploadCards } from '../files/AttachmentList'
 import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
 import { focusEditButton } from '../comments/focusEditButton'
+import { useKeepRowFocus } from './useKeepRowFocus'
 import { fileMarkdown } from '../markdown-editor/references'
 import { useShortConflict } from '../markdown-editor/conflict'
 import type { MarkdownEditorHandle } from '../markdown-editor/types'
@@ -31,6 +32,9 @@ import { TicketMarkdownEditor, TicketMarkdownView, useTicketMarkdownUploads } fr
 import { UnsavedBlocker, type UnsavedCopy } from '../../ui/UnsavedBlocker'
 import { leavesTicketPanel } from './panelParam'
 import { markWorded } from '../../ui/errorText'
+import { LinkedComment } from '../comments/LinkedComment'
+import { PersonAvatar } from '../people/faces'
+import { QueryError } from '../../ui/QueryError'
 
 type EditResult = 'saved' | 'failed' | TicketComment
 
@@ -54,45 +58,17 @@ function writeSeen(ticketId: string, stamp: string) {
 }
 
 /**
- * `?comment=` (a mention's Inbox row or push): shows that comment, older ones unfolded, then drops the parameter.
- */
-function LinkedComment({ list, comments, shownFrom, settled, onUnfold }: {
-  list: RefObject<HTMLDivElement | null>
-  comments: TicketComment[]
-  shownFrom: number
-  /** The list is up to date: a comment that is not in it was deleted, or belongs to another Ticket. */
-  settled: boolean
-  onUnfold: () => void
-}) {
-  const [search, setSearch] = useSearchParams()
-  const location = useLocation()
-  const target = search.get('comment')
-  const at = target === null ? -1 : comments.findIndex((comment) => comment.id === target)
-  const folded = at >= 0 && at < shownFrom
-  useEffect(() => {
-    if (target === null || (at < 0 && !settled)) return
-    if (folded) {
-      onUnfold()
-      return
-    }
-    // After the panel has placed its own focus.
-    const frame = window.requestAnimationFrame(() => {
-      const item = [...(list.current?.querySelectorAll<HTMLElement>('[data-comment-id]') ?? [])].find((node) => node.dataset.commentId === target)
-      item?.scrollIntoView?.({ block: 'center' })
-      item?.focus({ preventScroll: true })
-      setSearch((current) => { const next = new URLSearchParams(current); next.delete('comment'); return next }, { replace: true, state: location.state })
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [target, at, folded, settled, onUnfold, list, setSearch, location.state])
-  return null
-}
-
-/**
  * Comments are a flat list apart from the system's change records. Anyone who can read may comment.
  * The list shows the newest first-seen comments and folds older ones behind "earlier comments"; a divider
  * marks where comments the viewer has not seen begin (the last-seen stamp lives in this browser only).
  */
-export function CommentList({ ticketId, workspaceId, onView }: { ticketId: string; workspaceId: string; onView?: (view: { total: number; shown: number }) => void }) {
+export function CommentList({ ticketId, workspaceId, onView, projectArchived = false }: {
+  ticketId: string
+  workspaceId: string
+  onView?: (view: { total: number; shown: number }) => void
+  /** The server's `canEdit` of a comment does not say this: nothing is saved in an archived Project. */
+  projectArchived?: boolean
+}) {
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
   const comments = useQuery(queries.ticketComments(ticketId))
@@ -103,7 +79,11 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
   const [resumed, setResumed] = useState<string | null>(null)
   const keptBase = (commentId: string) => keptEditBase(meId, 'ticket-comment', commentId)
   const listRef = useRef<HTMLDivElement>(null)
-  const [actionFailed, setActionFailed] = useState(false)
+  const [actionFailed, setActionFailed] = useState<false | 'error' | 'archived'>(false)
+  // The line about an archived Project goes with the archiving.
+  useEffect(() => { if (!projectArchived) setActionFailed((now) => (now === 'archived' ? false : now)) }, [projectArchived])
+  // Edit and Delete are taken away when the Project is archived; the keyboard stays on their comment.
+  useKeepRowFocus('[data-comment-id]')
   const [showAll, setShowAll] = useState(false)
   const unfold = useCallback(() => setShowAll(true), [])
   const inRouter = useInRouterContext()
@@ -117,12 +97,20 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
   const isNew = (comment: { createdAt: string; authorId: string }) => since !== null && comment.createdAt > since && comment.authorId !== meId
   const newCount = all.filter(isNew).length
   const visibleCount = showAll ? all.length : Math.min(all.length, Math.max(INITIAL_VISIBLE, newCount))
-  const shown = all.slice(all.length - visibleCount)
+  // A folded comment with an unsaved edit is listed too: the sign-out counts that edit, so it has to be reachable. So is the
+  // one being edited, whose kept text goes when it is typed back to its start or saved while its box is still open.
+  const shown = all.filter((comment, at) => at >= all.length - visibleCount || comment.id === editing?.id || hasKeptEdit(keptBase(comment.id)))
+  /** A linked comment among the folded older ones is unfolded before it is shown. */
+  const showLinked = useCallback((at: number) => {
+    if (at >= all.length - visibleCount) return true
+    unfold()
+    return false
+  }, [all.length, visibleCount, unfold])
   const firstNewId = shown.find(isNew)?.id
 
   useEffect(() => {
-    onView?.({ total: all.length, shown: visibleCount })
-  }, [all.length, visibleCount, onView])
+    onView?.({ total: all.length, shown: shown.length })
+  }, [all.length, shown.length, onView])
 
   useEffect(() => {
     const latest = all.reduce<string | null>((max, comment) => (max === null || comment.createdAt > max ? comment.createdAt : max), null)
@@ -134,6 +122,13 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
       queryClient.invalidateQueries({ queryKey: queryKeys.ticketComments(ticketId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.ticketActivity(ticketId) }),
     ])
+  }
+
+  /** A write the Project's archiving refused: said so, and the Project list is read again so that the actions follow. */
+  function refused(cause: unknown) {
+    const archived = readOnlyRefusal(cause) === 'project'
+    setActionFailed(archived ? 'archived' : 'error')
+    if (archived) void queryClient.invalidateQueries({ queryKey: queries.space(workspaceId).queryKey })
   }
 
   /** Back from the editor: the keyboard returns to the comment's Edit link, where it was. */
@@ -149,6 +144,7 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
     setActionFailed(false)
     try {
       await api.editTicketComment(ticketId, commentId, bodyMd, expectedVersion, fileIds)
+      settleKeptEdit(keptBase(commentId))
       // The edit closes itself once its files are the comment's (TicketCommentEdit), so closing never removes them.
       void refresh()
       return 'saved'
@@ -157,14 +153,14 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
         const previousUpdatedAt = comments.dataUpdatedAt
         const refreshed = await comments.refetch({ cancelRefetch: false })
         if (!hasFreshQueryResult(refreshed, previousUpdatedAt) || !refreshed.isSuccess) {
-          setActionFailed(true)
+          setActionFailed('error')
           return 'failed'
         }
         const latest = refreshed.data.find((comment) => comment.id === commentId)
         if (latest && latest.version !== expectedVersion) return latest
       }
       // The box stays, with what was typed in it.
-      setActionFailed(true)
+      refused(cause)
       return 'failed'
     }
   }
@@ -176,31 +172,29 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
     try {
       await api.deleteTicketComment(ticketId, commentId)
       await refresh()
-    } catch {
-      setActionFailed(true)
+    } catch (cause) {
+      refused(cause)
     }
   }
 
   return (
     <div className="comments" ref={listRef}>
+      {inRouter ? <LinkedComment list={listRef} ids={all.map((comment) => comment.id)} query={comments} scope={ticketId} prepare={showLinked} message={t('work.comments.gone')} /> : null}
       {comments.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {comments.isError ? <p className="hint" role="alert">{t('work.comments.loadError')}</p> : null}
-      {comments.isSuccess && all.length === 0 ? <p className="hint">{t('work.comments.empty')}</p> : null}
-      {comments.isSuccess && all.length > visibleCount ? (
+      {comments.isError ? <QueryError query={comments} message={t('work.comments.loadError')} compact /> : null}
+      {comments.data && all.length === 0 ? <p className="hint">{t('work.comments.empty')}</p> : null}
+      {comments.data && all.length > shown.length ? (
         <button type="button" className="more-button" onClick={() => setShowAll(true)}>
-          {t('work.comments.earlier', { count: String(all.length - visibleCount) })}
+          {t('work.comments.earlier', { count: all.length - shown.length })}
         </button>
       ) : null}
-      {inRouter ? (
-        <LinkedComment list={listRef} comments={all} shownFrom={all.length - visibleCount} settled={comments.isSuccess && !comments.isFetching} onUnfold={unfold} />
-      ) : null}
-      {comments.isSuccess ? (
+      {comments.data ? (
         <ol className="comment-list">
           {shown.map((comment) => (
             <li key={comment.id} className="comment-item-wrap" data-comment-id={comment.id} tabIndex={-1}>
-              {comment.id === firstNewId ? <div className="new-divider" role="separator">{t('work.comments.newFromHere', { count: String(newCount) })}</div> : null}
+              {comment.id === firstNewId ? <div className="new-divider" role="separator">{t('work.comments.newFromHere', { count: newCount })}</div> : null}
               <div className="comment-item">
-              <Avatar name={comment.authorName ?? '?'} />
+              <PersonAvatar userId={comment.authorId} name={comment.authorName ?? '?'} initial />
               <div>
                 <div className="comment-head">
                   <AuthorCard workspaceId={workspaceId} userId={comment.authorId} name={comment.authorName ?? t('work.actor.unknown')} />
@@ -223,18 +217,18 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
                   <div className="comment-text"><TicketMarkdownView source={comment.bodyMd} attachments={comment.attachments} /></div>
                 )}
                 <AttachmentList items={comment.attachments} />
-                {editing?.id !== comment.id && comment.canEdit ? (
-                  <KeptEditOffer base={keptBase(comment.id)} onContinue={(kept) => { setResumed(kept.text); setEditing({ ...comment, bodyMd: kept.initial, version: kept.version }) }} />
+                {editing?.id !== comment.id ? (
+                  <KeptEditOffer part="comment" readOnly={projectArchived || !comment.canEdit} base={keptBase(comment.id)} onContinue={(kept) => { setResumed(kept.text); setEditing({ ...comment, bodyMd: kept.initial, version: kept.version }) }} />
                 ) : null}
-                {editing?.id !== comment.id && (comment.canEdit || comment.canDelete) ? (
-                  <p className="comment-actions">
+                {editing?.id !== comment.id && !projectArchived && (comment.canEdit || comment.canDelete) ? (
+                  <div className="comment-actions">
                     {comment.canEdit ? (
-                      <button type="button" className="link-button" data-edit-comment={comment.id} onClick={() => { if (focusKeptEdit(keptBase(comment.id))) return; setResumed(null); setEditing(comment) }}>{t('work.comments.edit')}</button>
+                      <button type="button" className="link-button" data-edit-comment={comment.id} onClick={() => { const open = () => { setResumed(null); setEditing(comment) }; if (!focusKeptEdit(keptBase(comment.id), open)) open() }}>{t('work.comments.edit')}</button>
                     ) : null}
                     {comment.canDelete ? (
                       <button type="button" className="link-button" onClick={() => void removeComment(comment.id)}>{t('work.comments.delete')}</button>
                     ) : null}
-                  </p>
+                  </div>
                 ) : null}
               </div>
               </div>
@@ -242,7 +236,7 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
           ))}
         </ol>
       ) : null}
-      {actionFailed ? <p className="board-error" role="alert">{t('work.comments.actionError')}</p> : null}
+      {actionFailed ? <p className="board-error" role="alert">{t(actionFailed === 'archived' ? 'life.refused.project' : 'work.comments.actionError')}</p> : null}
       {confirmDialog}
     </div>
   )
@@ -280,7 +274,7 @@ function TicketCommentEdit({ comment, initialDraft, keptBase, workspaceId, onSav
   // Files added while editing, as in the comment box: attached ones (cards) and ones written into the text. They are
   // sent with the edit and bound by it; unsent ones are deleted when the edit closes.
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
-  const inlineFiles = useTicketMarkdownUploads(workspaceId)
+  const inlineFiles = useTicketMarkdownUploads(workspaceId, undefined, busy)
   const added = uploads.length > 0 || inlineFiles.uploads.length > 0
   const blank = draft.trim() === ''
   const uploading = blocking || inlineFiles.blocking
@@ -403,7 +397,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
     if (failed === 'archived' && projectActive && space.dataUpdatedAt > archivedAt.current) setFailed(false)
   }, [failed, projectActive, space.dataUpdatedAt])
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
-  const inlineFiles = useTicketMarkdownUploads(workspaceId)
+  const inlineFiles = useTicketMarkdownUploads(workspaceId, undefined, busy)
   const running = useRef(false)
   const key = useRef<{ signature: string; key: string } | null>(null)
   // The box never takes the focus when the ticket opens: the panel's heading does (KB-PANEL). It is kept for the attach
@@ -432,6 +426,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
       await api.createTicketComment(ticketId, bodyMd, fileIds, key.current.key)
       key.current = null
       clearDraft()
+      settleUnsent(`ticket:${ticketId}`, 'comment', draft)
       settle()
       inlineFiles.settle()
       await Promise.all([

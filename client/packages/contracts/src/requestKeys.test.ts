@@ -25,16 +25,22 @@ const openapi = JSON.parse(fs.readFileSync(path.join(here, '..', 'openapi.json')
   paths: Record<string, Record<string, { requestBody?: { content?: { 'application/json'?: { schema?: Schema } } } }>>
 }
 
-const clientFile = path.join(here, '..', '..', 'api-client', 'src', 'index.ts')
+const clientDir = path.join(here, '..', '..', 'api-client', 'src')
+const clientFiles = fs.readdirSync(clientDir, { recursive: true, encoding: 'utf8' })
+  .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
+  .map((file) => path.join(clientDir, file))
 const config = ts.getParsedCommandLineOfConfigFile(path.join(here, '..', '..', 'api-client', 'tsconfig.json'), {}, {
   ...ts.sys,
   onUnRecoverableConfigFileDiagnostic: (diagnostic) => { throw new Error(String(diagnostic.messageText)) },
 })
 if (!config) throw new Error('no tsconfig')
-const program = ts.createProgram([clientFile], config.options)
+const program = ts.createProgram(clientFiles, config.options)
 const checker = program.getTypeChecker()
-const source = program.getSourceFile(clientFile)
-if (!source) throw new Error('no api client source')
+const sources = clientFiles.map((file) => {
+  const source = program.getSourceFile(file)
+  if (!source) throw new Error(`no api client source: ${file}`)
+  return source
+})
 
 const generic = (route: string) => route.replace(/\$\{[^}]+\}|\{[^}]+\}/g, '{}').split('?')[0]!
 
@@ -59,7 +65,7 @@ function extras(type: ts.Type, schema: Schema, at: string, depth = 0): string[] 
   if (named.length === 0) return []
   return checker.getPropertiesOfType(type).flatMap((property) => {
     // `field?: never` sends nothing.
-    const value = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(property, source!))
+    const value = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(property, property.valueDeclaration ?? property.declarations![0]!))
     if (value.flags & ts.TypeFlags.Never) return []
     const found = named.find((option) => property.name in option.properties!)?.properties![property.name]
     if (!found) return [`${at}${property.name}`]
@@ -72,6 +78,7 @@ type Sent = { method: string; route: string; type: ts.Type }
 function sentBodies(): Sent[] {
   const sent: Sent[] = []
   const visit = (node: ts.Node) => {
+    const source = node.getSourceFile()
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && /^request/.test(node.expression.text)) {
       const [target, options] = node.arguments
       if (target && options && ts.isObjectLiteralExpression(options)) {
@@ -85,7 +92,7 @@ function sentBodies(): Sent[] {
     }
     ts.forEachChild(node, visit)
   }
-  visit(source!)
+  sources.forEach(visit)
   return sent
 }
 

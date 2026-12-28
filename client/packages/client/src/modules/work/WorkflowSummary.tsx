@@ -4,7 +4,7 @@ import type { ProjectBoard } from '@penfii/contracts'
 import { Badge } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { ticketCounts } from './workflowStates'
 
 /**
@@ -25,7 +25,7 @@ export function WorkflowSummary({ projectId, board, onNavigate }: { projectId: s
       {definition.data ? (
         <p className="workflow-summary-facts">
           <span>{t('wfe.summary.mode')}: <strong>{t(`wfe.mode.${definition.data.mode}`)}</strong></span>
-          <span> · {t('wfe.summary.transitions', { count: String(definition.data.transitions.length) })}</span>
+          <span> · {t('wfe.summary.transitions', { count: definition.data.transitions.length })}</span>
         </p>
       ) : null}
       <ul className="planning-list workflow-list" aria-label={t('wfe.summary.states')}>
@@ -34,7 +34,7 @@ export function WorkflowSummary({ projectId, board, onNavigate }: { projectId: s
             <div className="planning-item-main">
               <strong>{state.name}</strong>
               <Badge tone="neutral">{t(`workflow.category.${state.category}` as MessageKey)}</Badge>
-              <small>{t('workflow.count', { count: String(counts.get(state.id) ?? 0) })}</small>
+              <small>{t('workflow.count', { count: counts.get(state.id) ?? 0 })}</small>
               {state.isInitial ? <Badge tone="accent">{t('workflow.initial')}</Badge> : null}
             </div>
           </li>

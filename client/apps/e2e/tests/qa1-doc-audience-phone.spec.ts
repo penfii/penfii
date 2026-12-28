@@ -1,17 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import type { APIRequestContext } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 // S15 (phone pass): a Doc that is made private while a person has it open with an unsaved edit on a phone. The page of the
 // person who lost it says so at once (no reload), keeps their own text, and shows nothing of the page afterwards, not even
 // what the owner saves next. The server side of every cause is `doc_audience.rs`; this is what a touch screen shows.
-
-async function call(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<void> {
-  const response = await request.fetch(path, { method, headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() }, data })
-  expect(response.status(), `${method} ${path}: ${await response.text()}`).toBeLessThan(300)
-}
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 test.skip(({ browserName }) => browserName === 'firefox', 'Playwright does not emulate a mobile device in Firefox')

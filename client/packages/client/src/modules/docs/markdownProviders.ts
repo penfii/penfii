@@ -7,7 +7,7 @@ import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
 import { objectRows, withWriter, type RowLabels, type Writer } from '../references/mentionRows'
 import { useQuery } from '@tanstack/react-query'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { previewKind } from '../files/kind'
 import { putFile } from '../files/upload'
 import { failureOf } from '../files/useFileUploads'
@@ -88,7 +88,10 @@ export function pageFileProvider(workspaceId: string, docId: string, limit: numb
       } catch (error) {
         cleanup()
         if (control.signal.aborted) throw error
-        throw new Error(failureOf(error) === 'tooLarge' && limit !== null ? tooLarge(limit) : failed)
+        if (failureOf(error) === 'tooLarge' && limit !== null) throw new Error(tooLarge(limit))
+        // Without an answer the words are ours; an answered failure keeps its status, which the editor words.
+        if (failureOf(error) === 'transfer') throw new Error(failed)
+        throw error
       } finally {
         control.signal.removeEventListener('abort', abort)
       }

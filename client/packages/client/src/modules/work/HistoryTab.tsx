@@ -6,13 +6,14 @@ import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { ChangeLine, fieldLabelKey } from './ChangeLine'
 import { refreshTicket } from './refresh'
 import { errorCode, errorDetails, sortFields } from './ticketModel'
+import { QueryError, lostRead } from '../../ui/QueryError'
+import { workQueries } from './queries'
 
-const PAGE = 20
 
 /**
  * History lists the saved versions (revisions), newest first. A version's values are opened
@@ -21,17 +22,12 @@ const PAGE = 20
 export function HistoryTab({ ticket, canEdit }: { ticket: Ticket; canEdit: boolean }) {
   const { t, locale } = useI18n()
   const [openRevision, setOpenRevision] = useState<number | null>(null)
-  const history = useInfiniteQuery({
-    queryKey: queryKeys.ticketHistory(ticket.id),
-    queryFn: ({ pageParam }) => api.getTicketRevisions(ticket.id, { limit: PAGE, before: pageParam }),
-    initialPageParam: null as number | null,
-    getNextPageParam: (last) => last.nextBefore ?? undefined,
-  })
+  const history = useInfiniteQuery(workQueries.history(ticket.id))
   if (history.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (history.isError) {
+  if (lostRead(history) || !history.data) {
     return (
       <p className="hint" role="alert">
-        {t('work.history.loadError')} <Button variant="ghost" onClick={() => void history.refetch()}>{t('message.retry')}</Button>
+        {t('work.history.loadError')} <Button variant="ghost" onClick={() => void history.refetch()}>{t('query.retry')}</Button>
       </p>
     )
   }
@@ -148,7 +144,7 @@ function RevisionView({ ticket, revisionNo, canEdit }: { ticket: Ticket; revisio
   const busy = restoring.isPending
 
   if (detail.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (detail.isError) return <p className="hint" role="alert">{t('work.history.detailError')}</p>
+  if (lostRead(detail) || !detail.data) return <QueryError query={detail} message={t('work.history.detailError')} compact />
   const data = detail.data
   const restorable = new Map(data.restorable.map((item) => [item.field, item]))
 

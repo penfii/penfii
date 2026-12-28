@@ -17,4 +17,5 @@ pub mod runner;
 pub mod schedule;
 pub mod templates;
 pub mod text;
+pub mod texts;
 pub mod views;

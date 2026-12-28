@@ -92,7 +92,7 @@ export function useReauth(options: ReauthOptions = {}): { run: <T>(action: () =>
     <Dialog open={pending !== null} title={t('reauth.title')} onClose={() => pending?.cancel()}>
       <p>{options.lead ?? t('reauth.lead')}</p>
       {pending?.methods.includes('password') ? (
-        <form onSubmit={(event) => void submit(event)}>
+        <form className="stack" onSubmit={(event) => void submit(event)}>
           {options.passwordNote ? <div className="reauth-note">{options.passwordNote}</div> : null}
           <label>
             {t('login.password')}

@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { request as newRequest, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { request as newRequest, type Locator, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 /**
  * L25: every text on the main screens, panels, dialogs and menus reads against what is behind it, in the light and in the
@@ -16,14 +16,6 @@ import { apiAs, logIn } from '../support/api'
  * phone's sheets.
  */
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080'
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : {}) as T
-}
 
 type Seed = { workspaceId: string; projectId: string; overdueKey: string; channelId: string; channelName: string; dmId: string; docId: string; docTitle: string; tag: string }
 let seed: Seed

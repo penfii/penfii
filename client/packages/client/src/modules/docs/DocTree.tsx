@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { isApiError } from '@penfii/api-client'
+import { api } from '../../api'
+import { useKeepRowFocus } from '../work/useKeepRowFocus'
 import { Link } from 'react-router'
 import type { DocNode } from '@penfii/contracts'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { DeleteDocDialog, type Deleted } from './DeleteDocDialog'
 import { MoveDocDialog } from './MoveDocDialog'
 import { NewDocDialog } from './NewDocDialog'
@@ -10,16 +13,18 @@ import './knowledge.css'
 import { startScope, type ShareScope } from './ShareScopePicker'
 import { useI18n } from '../../i18n/I18nProvider'
 import { ancestorIds, buildTree, emptyDropProjects, expandAll, findInForest, flatten, forestHas, groupByProject, matchingDocs, type TreeNode } from './treeModel'
+import { SEARCH_LIST, TREE_STEP, hiddenPages } from './treeCap'
 import { ruleCode, useDocTree, useDocTreeCommands } from './useDocs'
 import { useMoveDoc, type MoveHow } from './useMoveDoc'
 import { useSession } from '../identity/useSession'
-import { CloseIcon } from '../../design/icons'
+import { ActionMenu } from '../../design/ActionMenu'
 import { FavoriteButton } from '../personal/SavedButtons'
 import { SidebarSection } from '../../shell/nav/SidebarSection'
 import { navFoldKey } from '../../shell/layoutPrefs'
 import { CountedInput } from '../../ui/countedInput'
 import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
-import { shortLength } from '../markdown-editor/shortCount'
+import { shortLength } from '../../ui/shortCount'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 /**
  * Shortcuts to the starred pages of this tree, in the person's Saved order. Only pages this very tree
@@ -86,6 +91,15 @@ function writeExpanded(workspaceId: string, projectId: string | null | undefined
     sessionStorage.setItem(expandedKey(workspaceId, projectId), JSON.stringify([...ids]))
   } catch {
     // Storage full or blocked: the tree still works, it only forgets.
+  }
+}
+
+function readCaps(key: string): Record<string, number> {
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+    return value !== null && typeof value === 'object' ? (value as Record<string, number>) : {}
+  } catch {
+    return {}
   }
 }
 
@@ -169,11 +183,31 @@ export function DocTree({
    */
   sidebar?: { fold: string; title: string; homeCurrent: boolean }
 }) {
-  const { t } = useI18n()
+  const { t, locale, num } = useI18n()
   const tree = useDocTree(workspaceId, projectId)
   const commands = useDocTreeCommands(workspaceId)
   const move = useMoveDoc(workspaceId)
-  const nodes = useMemo<DocNode[]>(() => tree.data ?? [], [tree.data])
+  // A list read again while someone uses it (PFI-276): a drag keeps the tree it started in until it is dropped or let go,
+  // and a row whose name is being typed stays until it is saved or given up, unless the page is no longer the person's.
+  const [atDrag, setAtDrag] = useState<DocNode[] | null>(null)
+  const [renamed, setRenamed] = useState<DocNode | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null)
+  // The Doc being dragged: while it is, the empty Projects it may go into are shown as drop targets.
+  const [dragging, setDragging] = useState<DocNode | null>(null)
+  const closed = isApiError(tree.error) && (tree.error.status === 403 || tree.error.status === 404)
+  const read = useMemo<DocNode[]>(() => (closed ? [] : tree.data ?? []), [closed, tree.data])
+  const leftWhileRenaming = renaming !== null && renamed?.id === renaming && tree.data !== undefined && !read.some((node) => node.id === renaming)
+  const nodes = useMemo<DocNode[]>(() => {
+    if (dragging && atDrag) return atDrag
+    return leftWhileRenaming && renamed ? [...read, renamed] : read
+  }, [atDrag, dragging, leftWhileRenaming, read, renamed])
+  useEffect(() => {
+    if (!leftWhileRenaming || renaming === null) return
+    api.getDoc(renaming).catch((error: unknown) => {
+      if (isApiError(error) && (error.status === 403 || error.status === 404)) setRenaming(null)
+    })
+  }, [leftWhileRenaming, renaming])
+  useKeepRowFocus('[id^="doc-row-"]')
   const [query, setQuery] = useState('')
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => readCollapsedGroups(workspaceId))
   const shown = useMemo(() => matchingDocs(nodes, query), [nodes, query])
@@ -181,15 +215,20 @@ export function DocTree({
   const space = useQuery({ ...queries.space(workspaceId), enabled: !projectId })
   const searching = query.trim().length > 0
   // A page that was just created or opened from elsewhere may be out of sight in a long list.
+  // Once for each page opened: a read again must not pull someone who is looking elsewhere in the list back to it.
+  const scrolledTo = useRef<string | null>(null)
   useEffect(() => {
-    if (selectedId) document.querySelector('.doc-tree a[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' })
-  }, [selectedId, tree.data])
+    if (!selectedId) return
+    const link = document.querySelector('.doc-tree a[aria-current="page"]')
+    if (!link || scrolledTo.current === selectedId) return
+    scrolledTo.current = selectedId
+    link.scrollIntoView?.({ block: 'nearest' })
+  })
   // The page being looked at (a new one, say) may not match the search: say so and let the person choose to clear it; the search is never cleared for them.
   const hiddenOpen = searching && selectedId ? nodes.find((node) => node.id === selectedId && !shown.some((item) => item.id === node.id)) : undefined
   // The pages opened in the tree stay open when the tree comes back (another screen, a reload of the tab) (PR-24).
   const [expanded, setExpanded] = useState<Set<string>>(() => readExpanded(workspaceId, projectId))
   useEffect(() => { writeExpanded(workspaceId, projectId, expanded) }, [workspaceId, projectId, expanded])
-  const [renaming, setRenaming] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
   const [confirm, setConfirm] = useState<DocNode | null>(null)
   // Where the rows were when Delete was asked: after the delete, focus goes to the next row that is still there (else the one before, else New).
@@ -199,8 +238,6 @@ export function DocTree({
   const searchRef = useRef<HTMLInputElement>(null)
   const [moving, setMoving] = useState<DocNode | null>(null)
   const [dropOn, setDropOn] = useState<string | null>(null)
-  // The Doc being dragged: while it is, the empty Projects it may go into are shown as drop targets.
-  const [dragging, setDragging] = useState<DocNode | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
   // A new page asks for its title first: `parent` is where it will go.
@@ -230,7 +267,7 @@ export function DocTree({
     () => (groups && dragging ? emptyDropProjects(space.data?.projects ?? [], groups) : null),
     [dragging, groups, space.data],
   )
-  const rows = useMemo(() => {
+  const allRows = useMemo(() => {
     if (!groups) return flatten(roots, expanded)
     const openIds = searching ? expandAll(roots) : expanded
     return groups.flatMap((group) => {
@@ -242,6 +279,19 @@ export function DocTree({
       return [{ node, depth: 0, hasChildren: node.children.length > 0, expanded: false }]
     })
   }, [collapsedGroups, expanded, groups, roots, searching, selectedId])
+  // How many pages of each list are drawn (PFI-228), kept like the open branches.
+  const capsKey = `penfii.docTree.caps.${workspaceId}.${projectId ?? 'all'}`
+  const [caps, setCaps] = useState<Record<string, number>>(() => readCaps(capsKey))
+  useEffect(() => { try { sessionStorage.setItem(capsKey, JSON.stringify(caps)) } catch { /* shows the first pages again */ } }, [capsKey, caps])
+  const limitOf = useCallback((key: string) => caps[key] ?? TREE_STEP, [caps])
+  const hidden = useMemo(() => {
+    const must = new Set<string>(selectedId ? [selectedId, ...ancestorIds(nodes, selectedId)] : [])
+    if (focused) must.add(focused)
+    if (renaming) must.add(renaming)
+    const lists = groups ? groups.map((group) => ({ key: `group:${group.key}`, nodes: group.roots })) : [{ key: 'root', nodes: roots }]
+    return hiddenPages(lists, searching ? expandAll(roots) : expanded, limitOf, must, searching)
+  }, [expanded, focused, groups, limitOf, nodes, renaming, roots, searching, selectedId])
+  const rows = useMemo(() => allRows.filter((row) => !hidden.has(row.node.id)), [allRows, hidden])
   useEffect(() => {
     localStorage.setItem(`penfii.docGroups.collapsed.${workspaceId}`, JSON.stringify([...collapsedGroups]))
   }, [collapsedGroups, workspaceId])
@@ -336,6 +386,7 @@ export function DocTree({
         event.preventDefault()
         if (!row.node.rights.edit) break
         setRenaming(row.node.id)
+        setRenamed(row.node)
         setRenameText(row.node.title)
         break
       case 'Delete':
@@ -348,7 +399,7 @@ export function DocTree({
 
   // In the sidebar the section says it itself (loading, or the failure with a retry), and the other sections keep working.
   if (!sidebar && tree.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (!sidebar && tree.isError) return <p className="board-error" role="alert">{t('docs.tree.loadError')}</p>
+  if (!sidebar && lostRead(tree)) return <QueryError query={tree} message={t('docs.tree.loadError')} compact />
 
   /** The pages whose children are shown: all of them while searching a grouped list, else the ones that were opened. */
   const openIds = groups && searching ? expandAll(roots) : expanded
@@ -366,7 +417,10 @@ export function DocTree({
         onDragStart={(event) => {
           event.dataTransfer.setData('text/x-penfii-doc', node.id)
           // After the drag has started: changing the list inside dragstart can cancel the drag in some browsers.
-          window.setTimeout(() => setDragging(node), 0)
+          window.setTimeout(() => {
+            setAtDrag(nodes)
+            setDragging(node)
+          }, 0)
         }}
         onDragEnd={() => {
           setDragging(null)
@@ -443,6 +497,7 @@ export function DocTree({
             onDoubleClick={() => {
               if (!node.rights.edit) return
               setRenaming(node.id)
+              setRenamed(node)
               setRenameText(node.title)
             }}
           >
@@ -452,42 +507,72 @@ export function DocTree({
           </a>
         )}
         <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={node.id} label={node.title || t('docs.untitled')} className="doc-tree-favorite" />
+        {/* One button for the row's actions: several lay over the name, and a click on it could start a subpage. */}
         <span className="doc-tree-actions">
-          {node.rights.edit ? (
-            <>
-              <button type="button" aria-label={`${t('docs.tree.addChild')}: ${node.title || t('docs.untitled')}`} onClick={() => (onDraft ? onDraft(node.id) : setCreating({ parentId: node.id }))}>＋</button>
-              <button
-                type="button"
-                aria-label={`${t('docs.tree.move')}: ${node.title || t('docs.untitled')}`}
-                onClick={() => {
-                  setMoving(node)
-                }}
-              >
-                ⇄
-              </button>
-            </>
-          ) : null}
-          {node.rights.manage ? (
-            <button type="button" aria-label={`${t('docs.del.treeLabel')}: ${node.title || t('docs.untitled')}`} onClick={() => askDelete(node)}><CloseIcon /></button>
-          ) : null}
+          <ActionMenu
+            label={`${t('docs.more')}: ${node.title || t('docs.untitled')}`}
+            items={[
+              ...(node.rights.edit
+                ? [
+                    { key: 'add', label: t('docs.tree.addChild'), onSelect: () => (onDraft ? onDraft(node.id) : setCreating({ parentId: node.id })) },
+                    { key: 'move', label: t('docs.tree.move'), onSelect: () => setMoving(node) },
+                  ]
+                : []),
+              ...(node.rights.manage ? [{ key: 'trash', label: t('docs.del.treeLabel'), danger: true, onSelect: () => askDelete(node) }] : []),
+            ]}
+          />
         </span>
       </div>
     )
   }
 
   /** Pages as list items; the children of an open page are a list inside its item (the disclosure pattern for navigation). */
-  function renderNodes(list: readonly TreeNode[], depth: number, open: ReadonlySet<string>): ReactNode[] {
-    return list.map((node) => {
+  function renderNodes(list: readonly TreeNode[], depth: number, open: ReadonlySet<string>, listKey: string): ReactNode[] {
+    // While searching the limit is on all the results together, and its button stands at the end of the tree.
+    const limit = searching ? list.length : limitOf(listKey)
+    const shown = list.filter((node) => !hidden.has(node.id)).length
+    const item = (node: TreeNode, at: number) => {
       const hasChildren = node.children.length > 0
       const isOpen = hasChildren && open.has(node.id)
       const childListId = `doc-children-${node.id}`
       return (
         <li key={node.id}>
+          {at >= limit && node.id === selectedId ? (
+            <div className="doc-tree-apart">
+              <span className="hint">{t('docs.tree.place', { n: (at + 1).toLocaleString(locale), total: list.length.toLocaleString(locale) })}</span>
+              <button type="button" className="link-button" onClick={() => setCaps((current) => ({ ...current, [listKey]: at + 1 }))}>{t('docs.tree.upTo')}</button>
+            </div>
+          ) : null}
           {renderRow(node, depth, hasChildren, isOpen, childListId)}
-          {isOpen ? <ul id={childListId}>{renderNodes(node.children, depth + 1, open)}</ul> : null}
+          {isOpen ? <ul id={childListId}>{renderNodes(node.children, depth + 1, open, node.id)}</ul> : null}
         </li>
       )
+    }
+    const head: ReactNode[] = []
+    const apart: ReactNode[] = []
+    list.forEach((node, at) => {
+      if (!hidden.has(node.id)) (at < limit ? head : apart).push(item(node, at))
     })
+    if (shown === list.length || searching) return [...head, ...apart]
+    return [...head, moreRow(listKey, Math.min(limit, list.length), list.length, list[limit]?.id), ...apart]
+  }
+
+  /** "Show more (200/1,000)"; the first page it brings takes the focus. */
+  function moreRow(listKey: string, shown: number, total: number, next: string | undefined) {
+    return (
+      <li key={`more-${listKey}`} className="doc-tree-more">
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => {
+            setCaps((current) => ({ ...current, [listKey]: (current[listKey] ?? TREE_STEP) + TREE_STEP }))
+            if (next) setFocusAfter(next)
+          }}
+        >
+          {t('docs.tree.more', { shown: shown.toLocaleString(locale), total: total.toLocaleString(locale) })}
+        </button>
+      </li>
+    )
   }
 
   const add = () => (onDraft ? onDraft(null) : setCreating({ parentId: null }))
@@ -549,14 +634,15 @@ export function DocTree({
                 <span aria-hidden="true">{openGroup ? '▾' : '▸'}</span>
                 {project?.ticketPrefix ? <span className="doc-group-key">{project.ticketPrefix}</span> : null}
                 <span className="doc-group-name">{name}</span>
-                <span className="doc-group-count">{group.count}</span>
+                <span className="doc-group-count">{num(group.count)}</span>
               </button>
               {openGroup || shownSelected ? (
-                <ul id={listId}>{openGroup ? renderNodes(group.roots, 0, openIds) : renderNodes([shownSelected!], 0, new Set())}</ul>
+                <ul id={listId}>{openGroup ? renderNodes(group.roots, 0, openIds, `group:${group.key}`) : renderNodes([shownSelected!], 0, new Set(), `group:${group.key}`)}</ul>
               ) : null}
             </li>
           )
-        }) : renderNodes(roots, 0, openIds)}
+        }) : renderNodes(roots, 0, openIds, 'root')}
+        {searching && hidden.size > 0 ? moreRow(SEARCH_LIST, rows.length, allRows.length, allRows.find((row) => hidden.has(row.node.id))?.node.id) : null}
         {emptyDrop ? (
           <>
             {emptyDrop.shown.map((project) => (

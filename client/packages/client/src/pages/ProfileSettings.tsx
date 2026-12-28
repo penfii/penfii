@@ -5,19 +5,20 @@ import { isCancelledError, useQuery, useQueryClient } from '@tanstack/react-quer
 import { api } from '../api'
 import { AvatarCropDialog } from '../design/AvatarCropDialog'
 import { Avatar, Button, Field } from '../design/ui'
+import { ConflictNote } from '../design/ConflictNote'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
-import { queries } from '../queries'
-import { retryCancelledRead } from '../queryRead'
-import { queryKeys } from '../queryKeys'
+import { queries } from '../data/queries'
+import { retryCancelledRead } from '../data/queryRead'
+import { queryKeys } from '../data/queryKeys'
 import { errorText } from '../ui/errorText'
 import { LABEL_MAX, labelProblem } from '../ui/labelRule'
 import { JOB_TITLE_MAX, STATUS_TEXT_MAX } from '../ui/fieldLimits'
-import { shortLength } from '../modules/markdown-editor/shortCount'
+import { shortLength } from '../ui/shortCount'
 import { UnsavedBlocker, type UnsavedCopy } from '../ui/UnsavedBlocker'
 import {
   changedGroups, groupSlice, mergeLatest, payloadFor, takeLatest, valuesAfterSave, valuesFromMe,
-  type Conflict, type Conflicts, type Group, type ProfileValues,
+  type Conflicts, type Group, type ProfileValues,
 } from './profileForm'
 import './settingsActions.css'
 import { formatDate } from '../format'
@@ -54,6 +55,8 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
   const people = useQuery(queries.people(workspaceId))
   const session = useSession()
   const queryClient = useQueryClient()
+  // A new or removed photo has a new version: the buttons of this person and every list of people are read again.
+  const readPhotoAgain = () => Promise.all([queries.me().queryKey, queryKeys.allPeople].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
   const me = session.data
   const fallbackZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   // `base` is what the server last told this tab; `form` is what is on screen. They differ only by what the person typed.
@@ -77,7 +80,6 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
   const nameErrorId = useId()
   const jobTitleErrorId = useId()
   const statusTextErrorId = useId()
-  const [photoKey, setPhotoKey] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [photoBusy, setPhotoBusy] = useState(false)
@@ -244,10 +246,10 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
     setError(null)
     try {
       await api.uploadAvatar(blob)
-      setPhotoKey(Date.now())
-      await queryClient.invalidateQueries({ queryKey: queryKeys.me })
+      await readPhotoAgain()
     } catch (caught) {
-      if (isApiError(caught)) setError(errorText(caught, t('profile.photoError')))
+      if (isApiError(caught) && caught.code === 'storage_unavailable') setError(t('error.storageUnavailable'))
+      else if (isApiError(caught)) setError(errorText(caught, t('profile.photoError')))
       else setError(t('profile.photoError'))
     } finally {
       setPhotoBusy(false)
@@ -264,7 +266,11 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
   const conflictOf = (group: Group) => (open.includes(group) ? conflicts[group] : undefined)
   const note = (group: Group) => {
     const conflict = conflictOf(group)
-    return conflict ? <ConflictNote group={group} conflict={conflict} onLatest={() => applyLatest(group)} onMine={() => keepMine(group)} /> : null
+    if (!conflict) return null
+    const show = (values: ProfileValues): string => group === 'status'
+      ? [[values.statusEmoji, values.statusText].filter(Boolean).join(' '), values.statusClear.replace('T', ' ')].filter(Boolean).join(' · ')
+      : values[group].trim()
+    return <ConflictNote items={[{ key: group, mine: show(conflict.mine), latest: show(conflict.latest) }]} onLatest={() => applyLatest(group)} onMine={() => keepMine(group)} />
   }
   const showBar = dirty || feedback !== null
   return (
@@ -276,9 +282,9 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
         <p className="hint">{t('profile.lead')}</p>
       </header>
       <div className="profile-layout">
-        <form className="card settings-card" noValidate onSubmit={onSubmit}>
+        <form className="card settings-card stack" noValidate onSubmit={onSubmit}>
           <div className="profile-photo">
-            <Avatar name={form.displayName || me.displayName} userId={me.id} hasAvatar={me.hasAvatar} photoKey={photoKey || undefined} />
+            <Avatar name={form.displayName || me.displayName} userId={me.id} hasAvatar={me.hasAvatar} revision={me.avatarRevision} />
             <div>
               <strong>{t('profile.photo')}</strong>
               <p className="hint">{t('profile.photoHint')}</p>
@@ -304,8 +310,7 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
                     onClick={() => {
                       setPhotoBusy(true)
                       void api.deleteAvatar().then(async () => {
-                        setPhotoKey(Date.now())
-                        await queryClient.invalidateQueries({ queryKey: queryKeys.me })
+                        await readPhotoAgain()
                       }).catch((caught: unknown) => setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))).finally(() => setPhotoBusy(false))
                     }}
                   >
@@ -400,7 +405,7 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
                   {busy
                     ? t('profile.saving')
                     : dirty
-                      ? t('profile.unsaved', { count: String(changed.length) })
+                      ? t('profile.unsaved', { count: changed.length })
                       : feedback?.kind === 'saved'
                         ? t('profile.savedAt', { time: formatDate(locale, { timeStyle: 'short' }, feedback.at) })
                         : ''}
@@ -418,7 +423,7 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
         <aside className="card settings-card profile-preview">
           <h2>{t('profile.preview')}{dirty ? <em className="field-badge preview-tag">{t('profile.beforeSave')}</em> : null}</h2>
           <div className="profile-preview-card">
-            <Avatar name={form.displayName || me.displayName} userId={me.id} hasAvatar={me.hasAvatar} photoKey={photoKey || undefined} />
+            <Avatar name={form.displayName || me.displayName} userId={me.id} hasAvatar={me.hasAvatar} revision={me.avatarRevision} />
             <div>
               <strong>{form.displayName || me.displayName}</strong>
               <p className="hint">@{form.displayName.trim() || me.displayName}</p>
@@ -437,30 +442,6 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
           <p className="hint">{t('profile.fixedHint')}</p>
         </aside>
       </div>
-    </div>
-  )
-}
-
-/** The item's two values side by side: what the person typed and what is saved now. Neither is applied until they choose. */
-function ConflictNote({ group, conflict, onLatest, onMine }: { group: Group; conflict: Conflict; onLatest: () => void; onMine: () => void }) {
-  const { t } = useI18n()
-  const show = (values: ProfileValues): string => {
-    const text = group === 'status'
-      ? [[values.statusEmoji, values.statusText].filter(Boolean).join(' '), values.statusClear.replace('T', ' ')].filter(Boolean).join(' · ')
-      : values[group].trim()
-    return text || t('profile.conflict.empty')
-  }
-  return (
-    <div className="field-conflict" role="group" aria-label={t('profile.conflict.title')}>
-      <strong>{t('profile.conflict.title')}</strong>
-      <dl>
-        <div><dt>{t('profile.conflict.mine')}</dt><dd>{show(conflict.mine)}</dd></div>
-        <div><dt>{t('profile.conflict.latest')}</dt><dd>{show(conflict.latest)}</dd></div>
-      </dl>
-      <span className="row-actions">
-        <Button type="button" variant="secondary" onClick={onLatest}>{t('profile.conflict.useLatest')}</Button>
-        <Button type="button" variant="ghost" onClick={onMine}>{t('profile.conflict.keepMine')}</Button>
-      </span>
     </div>
   )
 }

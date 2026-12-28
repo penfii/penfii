@@ -146,6 +146,15 @@ pub fn facts_view(facts: &Value) -> View {
             .cloned()
             .filter(|v| !v.is_null()),
     );
+    // A value the event did not record (an older revision) is left out, so that it is not seen as changed.
+    if let Some(recorded) = facts.as_object() {
+        let others = [("labels", "labelIds"), ("plannedStart", "schedule")];
+        for (field, key) in FACT_FIELDS.into_iter().chain(others) {
+            if !recorded.contains_key(key) {
+                m.remove(field);
+            }
+        }
+    }
     m
 }
 
@@ -268,6 +277,7 @@ pub async fn run_search(
     approver: Uuid,
     scope: &Scope,
     search: &Search,
+    zone: &str,
     today: chrono::NaiveDate,
 ) -> Result<(ContextSet, SearchSummary), CoreError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -282,32 +292,41 @@ pub async fn run_search(
     let limit = usize::from(search.limit).min(SET_LIMIT);
     let (no_sets, no_vars) = (HashMap::new(), HashMap::new());
     let (mut items, mut summary) = (Vec::new(), SearchSummary::default());
-    for id in ids {
-        let Some((ticket, view)) = load_ticket(pool, approver, scope, id).await? else {
-            continue;
-        };
-        let env = Env {
-            current: Some(&view),
-            before: None,
-            after: None,
-            sets: &no_sets,
-            variables: &no_vars,
-            today,
-        };
-        if !super::eval::evaluate(&search.filter, &env).unwrap_or(false) {
-            continue;
+    // Read a group at a time, so the days of a group's timestamps are asked for in one query.
+    for group in ids.chunks(SET_LIMIT) {
+        let mut read = Vec::with_capacity(group.len());
+        for &id in group {
+            if let Some((ticket, view)) = load_ticket(pool, approver, scope, id).await? {
+                read.push((id, ticket, view));
+            }
         }
-        summary.count += 1;
-        summary.ids.push(id);
-        if items.len() < limit {
-            let title: String = ticket
-                .title
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .take(80)
-                .collect();
-            summary.shown.push((ticket.key.clone(), title));
-            items.push(view);
+        let views: Vec<&View> = read.iter().map(|(_, _, view)| view).collect();
+        let days = super::eval::days_of(pool, zone, &[&search.filter], &views, &no_vars).await?;
+        for (id, ticket, view) in read {
+            let env = Env {
+                current: Some(&view),
+                before: None,
+                after: None,
+                sets: &no_sets,
+                variables: &no_vars,
+                today,
+                days: &days,
+            };
+            if !super::eval::evaluate(&search.filter, &env).unwrap_or(false) {
+                continue;
+            }
+            summary.count += 1;
+            summary.ids.push(id);
+            if items.len() < limit {
+                let title: String = ticket
+                    .title
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .take(80)
+                    .collect();
+                summary.shown.push((ticket.key.clone(), title));
+                items.push(view);
+            }
         }
     }
     summary.truncated = cut || summary.count > items.len();

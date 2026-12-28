@@ -2,10 +2,15 @@
 .DEFAULT_GOAL := help
 REF ?= HEAD
 
-.PHONY: help ci ci-status notices
+.PHONY: help ci ci-status notices perf-soak
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /: /'
+
+PROFILE ?= L
+
+perf-soak: ## Long mixed load and fault test on a disposable stack (PROFILE=S|M|L, see docs/development.md)
+	python3 -I scripts/perf/soak.py --profile $(PROFILE)
 
 ci: ## Every job of .github/workflows/ci.yml on a clean clone of REF (default HEAD), with a record of the result
 	scripts/ci/local.sh $(REF)

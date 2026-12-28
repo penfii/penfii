@@ -1,14 +1,14 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import type { TicketActivity } from '@penfii/contracts'
-import { api } from '../../api'
-import { Avatar, Button } from '../../design/ui'
+import { Button } from '../../design/ui'
 import { formatDate, formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
 import { ShortMarkdownView } from '../markdown-editor/ShortField'
 import { ChangeLine } from './ChangeLine'
+import { PersonAvatar } from '../people/faces'
+import { lostRead } from '../../ui/QueryError'
+import { workQueries } from './queries'
 
-const PAGE = 10
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -50,17 +50,12 @@ function sentence(entry: TicketActivity, t: Translate): string {
  */
 export function ActivityTab({ ticketId }: { ticketId: string }) {
   const { t, locale } = useI18n()
-  const activity = useInfiniteQuery({
-    queryKey: queryKeys.ticketActivity(ticketId),
-    queryFn: ({ pageParam }) => api.getTicketActivity(ticketId, { limit: PAGE, before: pageParam }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
-  })
+  const activity = useInfiniteQuery(workQueries.activity(ticketId))
   if (activity.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (activity.isError) {
+  if (lostRead(activity) || !activity.data) {
     return (
       <p className="hint" role="alert">
-        {t('work.activity.loadError')} <Button variant="ghost" onClick={() => void activity.refetch()}>{t('message.retry')}</Button>
+        {t('work.activity.loadError')} <Button variant="ghost" onClick={() => void activity.refetch()}>{t('query.retry')}</Button>
       </p>
     )
   }
@@ -71,11 +66,11 @@ export function ActivityTab({ ticketId }: { ticketId: string }) {
       <ol className="activity-list">
         {items.map((entry) => (
           <li key={entry.id} className="activity-item">
-            <Avatar name={entry.actorName ?? '?'} />
+            <PersonAvatar userId={entry.actorUserId} name={entry.actorName ?? '?'} initial />
             <div className="activity-body">
               <p className="activity-sentence">
                 {sentence(entry, t)}
-                {entry.via ? <span className="via-chip">{t('work.activity.via', { client: entry.via })}</span> : null}
+                {entry.via ? <span className="via-chip" title={entry.via}>{t('work.activity.via', { client: entry.via })}</span> : null}
               </p>
               {entry.changes.map((change) => <ChangeLine key={change.field} change={change} />)}
               {entry.activityKind === 'ticket.status_changed' && typeof entry.data.reason === 'string' && entry.data.reason.trim() !== '' ? (

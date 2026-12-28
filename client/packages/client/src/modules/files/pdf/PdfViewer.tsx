@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { DownloadLink } from '../DownloadLink'
+import { DownloadLink } from '../../../ui/DownloadLink'
 import { useI18n } from '../../../i18n/I18nProvider'
 import { useIsMobile } from '../../../design/useIsMobile'
 import { Button } from '../../../design/ui'
@@ -251,7 +251,7 @@ export function PdfViewer({ src, name }: { src: string; name: string }) {
       <div className="pdf-toolbar" role="toolbar" aria-label={t('pdf.toolbar')}>
         <button type="button" className="pdf-tool" aria-label={t('pdf.prev')} disabled={!ready || current <= 1} onClick={() => goTo(current - 1)}>‹</button>
         {mobile ? (
-          <span className="pdf-pageof">{ready ? t('pdf.pageOf', { page: String(current), total: String(total) }) : ''}</span>
+          <span className="pdf-pageof">{ready ? t('pdf.pageOf', { page: String(current), total: total }) : ''}</span>
         ) : (
           <span className="pdf-pageedit">
             <input

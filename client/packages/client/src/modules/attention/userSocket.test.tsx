@@ -3,8 +3,8 @@ import { ApiError } from '@penfii/api-client'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api'
-import { currentFor, setNoticesUp } from '../../app/freshness'
-import { queryKeys } from '../../queryKeys'
+import { currentFor, setNoticesUp } from '../../data/freshness'
+import { queryKeys } from '../../data/queryKeys'
 import { ACCESS_FREE, useUserSocket } from './useUserSocket'
 
 class FakeSocket {
@@ -196,10 +196,16 @@ describe('the signed-in person’s socket', () => {
       const kept = vi.fn(async () => [])
       const lost = vi.fn(async () => [])
       const everyone = vi.fn(async () => [])
+      // A `user.ready` with the same version reads again what was read before `me` was. Seeded one after another, that
+      // was so whenever the millisecond turned in between (seen on a loaded machine): the Space was then read twice.
+      // Here every read of the clock is a new millisecond, and everything held is as old as `me`.
+      let tick = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++tick)
+      const seeded = { updatedAt: tick }
       const { client, socket } = open((c) => {
-        c.setQueryData(['space', 'w1'], held)
-        for (const id of ['kept', 'lost', 'all']) c.setQueryData(['doc-tree', 'w1', id], [])
-        c.setQueryData(['me'], { id: 'u1', email: 'a@b.c', displayName: 'A', accessVersion: 'v1' })
+        c.setQueryData(['space', 'w1'], held, seeded)
+        for (const id of ['kept', 'lost', 'all']) c.setQueryData(['doc-tree', 'w1', id], [], seeded)
+        c.setQueryData(['me'], { id: 'u1', email: 'a@b.c', displayName: 'A', accessVersion: 'v1' }, seeded)
       })
       const watch = (queryKey: readonly unknown[], queryFn: () => Promise<unknown>) => new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity, retry: false }).subscribe(() => undefined)
       const stops = [
@@ -208,8 +214,43 @@ describe('the signed-in person’s socket', () => {
         watch(['doc-tree', 'w1', 'lost'], lost),
         watch(['doc-tree', 'w1', 'all'], everyone),
       ]
-      return { client, socket, spaceFn, kept, lost, everyone, answer: (value: unknown) => answer(value), fail: (reason: unknown) => fail(reason), stop: () => stops.forEach((stop) => stop()) }
+      return { client, socket, spaceFn, kept, lost, everyone, answer: (value: unknown) => answer(value), fail: (reason: unknown) => fail(reason), stop: () => { stops.forEach((stop) => stop()); clock.mockRestore() } }
     }
+
+    it.each([
+      ['space.changed, which the server sends at once when a Project is trashed', false],
+      ['a docs.changed that comes while the Space is being read', true],
+    ])('on %s the tree of a Project that is gone is not asked for', async (_, docsNotice) => {
+      const t = setup()
+      const socket = await t.socket()
+      socket.say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
+      if (docsNotice) void t.client.invalidateQueries({ queryKey: ['space', 'w1'] })
+      else socket.say({ v: 1, type: 'space.changed' })
+      if (docsNotice) socket.say({ v: 1, type: 'docs.changed', workspaceId: 'w1' })
+      await waitFor(() => expect(t.everyone, 'the Workspace tree is not held back').toHaveBeenCalledTimes(1))
+      expect(t.spaceFn).toHaveBeenCalledTimes(1)
+      expect([t.kept.mock.calls.length, t.lost.mock.calls.length], 'not before the Space answered').toEqual([0, 0])
+      t.answer({ projects: [{ id: 'kept', participating: true }] })
+      await waitFor(() => expect(t.kept).toHaveBeenCalledTimes(1))
+      expect(t.lost, 'its Docs would answer not found').not.toHaveBeenCalled()
+      expect(t.client.getQueryState(['doc-tree', 'w1', 'lost'])?.isInvalidated, 'marked old for a later visit').toBe(true)
+      t.stop()
+    })
+
+    it('on a reconnect, the access version unchanged, the tree of a Project that went meanwhile is not asked for', async () => {
+      const t = setup()
+      const socket = await t.socket()
+      socket.say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
+      expect([t.spaceFn.mock.calls.length, t.lost.mock.calls.length], 'the first ready reads neither').toEqual([0, 0])
+      // Trashed while there was no socket: its notice is lost, and a trash moves no access version.
+      socket.say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
+      await waitFor(() => expect(t.spaceFn).toHaveBeenCalledTimes(1))
+      expect([t.kept.mock.calls.length, t.lost.mock.calls.length], 'not before the Space answered').toEqual([0, 0])
+      t.answer({ projects: [{ id: 'kept', participating: true }] })
+      await waitFor(() => expect(t.kept).toHaveBeenCalledTimes(1))
+      expect(t.lost, 'its Docs would answer not found').not.toHaveBeenCalled()
+      t.stop()
+    })
 
     it('reads them once the Space has answered, and not for a Project the Space no longer lists me in', async () => {
       const t = setup()
@@ -442,7 +483,7 @@ describe('the signed-in person’s socket', () => {
       for (const key of everything) expect(invalidated(client, key), JSON.stringify(key)).toBe(true)
     })
 
-    it('after a reconnect with the same version reads the Inbox and the counts, not what depends on access', async () => {
+    it('after a reconnect with the same version reads the Inbox, the counts, the work lists and the Doc tree, not the rest', async () => {
       const { client, socket } = open(seeded('v1', everything.map((key) => [key, ME_AT + 5] as [readonly unknown[], number])))
       const first = await socket()
       first.say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
@@ -453,7 +494,7 @@ describe('the signed-in person’s socket', () => {
       expect(invalidated(client, ['inbox', 'w1', 'all', 'open'])).toBe(true)
       expect(invalidated(client, ['inbox-unread', 'w1'])).toBe(true)
       expect(invalidated(client, TICKET), 'access did not change').toBe(false)
-      expect(invalidated(client, DOCS), 'access did not change').toBe(false)
+      expect(invalidated(client, DOCS), 'a change of content moves no version (PFI-276)').toBe(true)
     })
 
     it('compares a reconnect with the version of the last ready, not with the first one', async () => {
@@ -733,24 +774,31 @@ describe('a version the heartbeat brought (PFI-240)', () => {
   it('asks again only for what a catch-up failed to read and still shows, five heartbeats at most', async () => {
     const { client, reads, beat } = await screens()
     const failing = (status: number) => vi.fn(async () => { throw new ApiError(status, 'x', 'x') })
-    const [held, empty, other] = [failing(503), failing(503), failing(503)]
+    // 500: an answer that will not mend by itself. What the server could not answer at all (503) is asked at every beat
+    // whether or not it shows old rows (UI-2 O-14).
+    const [held, empty, other, stale] = [failing(500), failing(503), failing(500), failing(503)]
     // Failed before any catch-up: no business of a heartbeat.
     watch(client, ['doc', 'earlier'], other, 'held')
     await client.refetchQueries({ queryKey: ['doc', 'earlier'] })
     watch(client, ['later', 'w'], held, 'held')
     watch(client, ['search', 'w'], empty)
+    watch(client, ['tree', 'w'], stale, 'held')
+    await client.refetchQueries({ queryKey: ['tree', 'w'] })
     await vi.advanceTimersByTimeAsync(0)
+    stale.mockClear()
     other.mockClear()
     empty.mockClear()
     await beat('1')
-    expect([held.mock.calls.length, empty.mock.calls.length, other.mock.calls.length]).toEqual([0, 0, 0])
+    expect([held.mock.calls.length, empty.mock.calls.length, other.mock.calls.length]).toEqual([0, 1, 0])
     await beat('2')
     expect(held).toHaveBeenCalledTimes(1)
     for (const counted of [held, empty, other]) counted.mockClear()
     for (let count = 0; count < 8; count += 1) await beat('2')
     expect(held).toHaveBeenCalledTimes(5)
-    // What has no answer to show keeps its error screen; the Doc was part of the catch-up and is read with the rest.
-    expect(empty).not.toHaveBeenCalled()
+    // What has no answer to show, the server unavailable, is tried at every heartbeat until it loads (UI-1 O-9).
+    expect(empty).toHaveBeenCalledTimes(8)
+    expect(stale.mock.calls.length).toBeGreaterThanOrEqual(8)
+    // The Doc was part of the catch-up and is read with the rest.
     expect(reads.favorites).toHaveBeenCalledTimes(1)
   })
 
@@ -866,5 +914,64 @@ describe('a version the heartbeat brought (PFI-240)', () => {
     // The clock moves, no timer runs: a hidden tab, or a machine that slept.
     vi.setSystemTime(Date.now() + 36_000)
     expect(currentFor(1)()).toBe(0)
+  })
+})
+
+describe('work.changed and docs.changed (PFI-276)', () => {
+  const lists = [
+    { frame: 'work.changed', keys: [['scope-dataset', 'w1', { kind: 'WORKSPACE' }, 'ASSIGNED', []], ['home-work', 'w1']] },
+    { frame: 'docs.changed', keys: [['doc-tree', 'w1', 'all'], ['doc-tree', 'w1', 'p1']] },
+  ]
+
+  /** Reads on screen that end only when the test says so. */
+  function screens(client: QueryClient, keys: readonly (readonly unknown[])[]) {
+    return keys.map((queryKey) => {
+      const reads: (() => void)[] = []
+      const observer = new QueryObserver(client, { queryKey, staleTime: Infinity, queryFn: () => new Promise<number>((resolve) => reads.push(() => resolve(reads.length))) })
+      return { reads, stop: observer.subscribe(() => {}) }
+    })
+  }
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it.each(lists)('$frame reads its lists with one read in flight and one waiting, however many frames come', async ({ frame, keys }) => {
+    const { client, socket } = open()
+    const live = await socket()
+    const shown = screens(client, keys)
+    // The first read of each is on its way: it may have been answered before the change.
+    for (let n = 0; n < 100; n += 1) live.say({ v: 1, type: frame, workspaceId: 'w1' })
+    for (const screen of shown) expect(screen.reads).toHaveLength(1)
+    for (const screen of shown) screen.reads[0]!()
+    await waitFor(() => { for (const screen of shown) expect(screen.reads).toHaveLength(2) })
+    for (const screen of shown) screen.reads[1]!()
+    await settled()
+    for (const screen of shown) expect(screen.reads).toHaveLength(2)
+    for (const screen of shown) screen.stop()
+  })
+
+  it.each(lists)('$frame leaves the lists of another Workspace alone', async ({ frame, keys }) => {
+    const { client, socket } = open((c) => { for (const key of keys) c.setQueryData(key, []) })
+    ;(await socket()).say({ v: 1, type: frame, workspaceId: 'w2' })
+    for (const key of keys) expect(client.getQueryState(key)?.isInvalidated).toBe(false)
+  })
+
+  it('only marks a list in a hidden tab', async () => {
+    const { client, socket } = open()
+    const live = await socket()
+    const [screen] = screens(client, [['home-work', 'w1']])
+    screen!.reads[0]!()
+    await settled()
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    live.say({ v: 1, type: 'work.changed', workspaceId: 'w1' })
+    hidden.mockRestore()
+    expect(screen!.reads).toHaveLength(1)
+    expect(client.getQueryState(['home-work', 'w1'])?.isInvalidated).toBe(true)
+    screen!.stop()
+  })
+
+  it('reads the work lists and the Doc tree again on space.changed', async () => {
+    const keys = [['scope-dataset', 'w1'], ['home-work', 'w1'], ['doc-tree', 'w1', 'all']]
+    const { client, socket } = open((c) => { for (const key of keys) c.setQueryData(key, []) })
+    ;(await socket()).say({ v: 1, type: 'space.changed' })
+    for (const key of keys) expect(client.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(true)
   })
 })

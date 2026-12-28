@@ -117,7 +117,10 @@ describe('a Ticket write after access ended (SI-01, M53)', () => {
     second.unmount()
     view()
     fireEvent.click(await screen.findByRole('button', { name: 'Discard the unsaved edit' }))
-    expect(kept()).toBe(false)
+    // Discarding cannot be undone, so it is asked first (PFI-255).
+    expect(kept()).toBe(true)
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(kept()).toBe(false))
     expect(screen.queryByText('You have an edit that was not saved')).toBeNull()
   })
 
@@ -131,5 +134,15 @@ describe('a Ticket write after access ended (SI-01, M53)', () => {
     forgetUnsent()
     const { container } = renderWithProviders(<TicketUnsent ticketId="t1" />)
     expect(container.textContent).toBe('')
+  })
+})
+
+describe('a Ticket that takes a comment but no edit', () => {
+  it('lists what has no box left, and not the comment being written in its box', async () => {
+    noteUnsent('ticket:t1', 'title', 'a title typed before')
+    renderWithProviders(<TicketUnsent ticketId="t1" commentBox />)
+    act(() => noteUnsent('ticket:t1', 'comment', 'still being typed'))
+    expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Your title' })).value).toBe('a title typed before')
+    expect(screen.queryByDisplayValue('still being typed')).toBeNull()
   })
 })

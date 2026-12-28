@@ -9,6 +9,16 @@ import { describe, expect, it, vi } from 'vitest'
  */
 const sources = import.meta.glob('../**/*essages*.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>
 
+/**
+ * Both languages with every catalog part in. A test asks for them itself: the tests run shuffled, and after one that resets
+ * the modules the catalog holds only the parts somebody has asked this instance for.
+ */
+async function wholeCatalogs() {
+  const [{ loadCatalog, loadCatalogPart }, { PART_NAMES }] = await Promise.all([import('./catalog'), import('../test/catalogParts')])
+  await Promise.all(PART_NAMES.flatMap((name) => [loadCatalogPart('ko-KR', name), loadCatalogPart('en-US', name)]))
+  return Promise.all([loadCatalog('ko-KR'), loadCatalog('en-US')])
+}
+
 describe('message catalogs', () => {
   it('write every key once per language', () => {
     const counts = new Map<string, number>()
@@ -21,18 +31,17 @@ describe('message catalogs', () => {
   })
 
   it('write the product words in Korean in the Korean text (작업공간, 프로젝트, 티켓, 문서, 받은편지함, 채널)', async () => {
-    const { loadCatalog } = await import('./catalog')
-    const ko = await loadCatalog('ko-KR')
+    const [ko] = await wholeCatalogs()
     // A name in "{braces}" or a code such as "ticket.key" is not text the person reads as a word of the product.
     const english = Object.entries(ko).filter(([, text]) => /[가-힣]/.test(text) && /\b(Workspaces?|Projects?|Tickets?|Docs?|Inbox|Later|Channels?)\b/.test(text.replace(/\{[^}]*\}|[a-z]+\.[a-z.]+/g, '')))
     expect(english.map(([key, text]) => `${key}: ${text}`)).toEqual([])
   })
 
   it('give both languages exactly the same keys', async () => {
-    const { loadCatalog } = await import('./catalog')
-    const [ko, en] = await Promise.all([loadCatalog('ko-KR'), loadCatalog('en-US')])
+    const [ko, en] = await wholeCatalogs()
     expect(Object.keys(en).sort()).toEqual(Object.keys(ko).sort())
-    expect(Object.keys(ko).length).toBeGreaterThan(1000)
+    // More than the main catalog holds alone: the parts are in.
+    expect(Object.keys(ko).length).toBeGreaterThan(5000)
   })
 })
 
@@ -98,8 +107,11 @@ describe('catalog parts', () => {
       const { t } = useI18n()
       return <p>{t('channel.webhooks.guide.title')}</p>
     }
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     render(<I18nProvider><Plain /></I18nProvider>)
     expect(screen.getByText('channel.webhooks.guide.title')).toBeTruthy()
+    expect(reported).toHaveBeenCalledWith('i18n: no text for "channel.webhooks.guide.title" (is its catalog part loaded?)')
+    reported.mockRestore()
     cleanup()
   })
 })

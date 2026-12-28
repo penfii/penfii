@@ -2,58 +2,37 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CatalogPart, useI18n } from '../../i18n/I18nProvider'
 import { CloseIcon } from '../../design/icons'
-import { DownloadLink } from './DownloadLink'
+import { DownloadLink } from '../../ui/DownloadLink'
 import { IconButton } from '../../design/ui'
 import { useSheetBack } from '../../design/sheetHistory'
 import { CsvTableView, useCsv } from './CsvPreview'
 import { ACCESS_CHANGED } from '../attention/accessChanged'
+import { closeMediaViewer, openMediaViewer, publishViewer, viewerNow, watchViewer, type OpenViewer, type ViewerItem } from '../../ui/mediaViewerStore'
 import { RenderBoundary } from '../../ui/RenderBoundary'
 // The PDF viewer and PDF.js load when the first PDF is opened, not with the page.
 const PdfViewer = lazy(() => import('./pdf/PdfViewer').then((module) => ({ default: module.PdfViewer })))
 
-/** One thing the viewer can show. Images and videos can be paged through; a table or a PDF opens alone. */
-export type ViewerItem = {
-  kind: 'image' | 'video' | 'csv' | 'pdf'
-  src: string
-  name: string
-}
-
-type Open = { items: ViewerItem[]; index: number }
-
-let current: Open | null = null
-const listeners = new Set<(open: Open | null) => void>()
-
-function publish(open: Open | null) {
-  current = open
-  for (const listener of listeners) listener(open)
-}
+export { closeMediaViewer, openMediaViewer, type ViewerItem }
 
 export function attachmentContentUrl(attachmentId: string): string {
   return `/v1/attachments/${attachmentId}/content`
 }
 
-export function openMediaViewer(items: ViewerItem[], index = 0) {
-  if (items.length > 0) publish({ items, index: Math.min(Math.max(index, 0), items.length - 1) })
-}
-
-export function closeMediaViewer() {
-  publish(null)
+/** The source of what is on screen now, which a later answer compares with what it asked for. */
+function shownSrc(): string | undefined {
+  const now = viewerNow()
+  return now?.items[now.index]?.src
 }
 
 /** The one viewer of the app: images, video, the full table of a CSV file and a PDF. */
 export function MediaViewerHost() {
   const { t } = useI18n()
-  const [open, setOpen] = useState<Open | null>(current)
+  const [open, setOpen] = useState<OpenViewer | null>(viewerNow)
   const [videoFailed, setVideoFailed] = useState<string | null>(null)
   // On a phone Back closes the viewer before it leaves the screen, like a sheet.
   useSheetBack(open !== null, closeMediaViewer)
 
-  useEffect(() => {
-    listeners.add(setOpen)
-    return () => {
-      listeners.delete(setOpen)
-    }
-  }, [])
+  useEffect(() => watchViewer(setOpen), [])
 
   // What the person may see has changed: the file on screen is asked for (one byte of it) and closed if it is refused now.
   useEffect(() => {
@@ -62,7 +41,7 @@ export function MediaViewerHost() {
     const check = () => {
       void fetch(src, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', credentials: 'include' }).then((answer) => {
         void answer.body?.cancel()
-        if ([401, 403, 404].includes(answer.status) && current?.items[current.index]?.src === src) closeMediaViewer()
+        if ([401, 403, 404].includes(answer.status) && shownSrc() === src) closeMediaViewer()
       }, () => undefined)
     }
     window.addEventListener(ACCESS_CHANGED, check)
@@ -73,7 +52,7 @@ export function MediaViewerHost() {
   const index = open?.index ?? 0
   function step(by: number) {
     if (!open || total < 2) return
-    publish({ items: open.items, index: (open.index + by + total) % total })
+    publishViewer({ items: open.items, index: (open.index + by + total) % total })
   }
 
   useEffect(() => {

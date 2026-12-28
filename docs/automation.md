@@ -40,6 +40,22 @@ Event kinds: `ticket.created`, `ticket.updated`, `ticket.field_changed`, `ticket
 `ticket.project_moved`, `ticket.mirror_added`, `ticket.mirror_removed`, `ticket.mirror_placed`,
 `ticket.stakeholders_changed`, `sprint.started`, `sprint.closed`.
 
+A rule starts once for one change. Some kinds behave in their own way:
+
+- `ticket.trashed` is accepted, but a rule cannot act on a trashed Ticket: its run ends skipped before any step. The
+  web app no longer offers it for a new rule; saved rules stay as they are.
+- `ticket.project_moved` starts rules of the Project the Ticket arrives in, not of the one it leaves.
+- `ticket.archived`: an archived Ticket takes no change, so an action on it ends the run blocked. Actions elsewhere
+  (a message, a new Ticket) run.
+- `sprint.started` and `sprint.closed` have no Ticket: a condition on a Ticket's field never holds for them.
+- `ticket.assigned`: the assignee changed to a person, whatever changed it, or a Ticket was created with one.
+- `ticket.field_changed`: an update, or any change of a recorded value (state, Project, a restored version). Sprint,
+  Milestones, links, comments and watchers have their own kinds and do not count.
+- `ticket.stakeholders_changed`: the requester changed, or somebody was added to or removed from the Ticket's watcher
+  list. **Watch** and **Stop watching** are a person's own notification setting and start no rule, nor does following a
+  Ticket automatically (as its assignee or by commenting). A filter on `watchers` cannot say `changed`: events do not
+  record the watchers.
+
 ## Branches and conditions
 
 `branchMode` `IF_ELSE` (default) runs the first branch whose `when` holds; a branch with `"else": true` and no `when`
@@ -126,7 +142,9 @@ What a rule writes is recorded as Penfii Automation.
 
 `settings`: `allowChain` (default `false`: changes made by automation do not trigger the rule), `maxDepth` (default
 3, at most 5), `failureNotify` (`OWNER` default, `OWNER_AND_APPROVER`, `NONE`), `timeZone` (IANA name; required by
-`SCHEDULE` and `DUE_DATE`, and used for `today`).
+`SCHEDULE` and `DUE_DATE`; the days of date conditions and `today` are counted in it, and in UTC when it is empty, which
+is what the API stores when none is given). A rule made in the web app starts with its maker's zone: the account's,
+else the browser's.
 
 Limits: text params at most 4,000 characters; a manual run at most 25 targets.
 

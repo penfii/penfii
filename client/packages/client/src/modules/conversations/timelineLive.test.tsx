@@ -384,3 +384,125 @@ describe('conversation realtime cursor', () => {
     expect(document.querySelector('.message-target')).toBeNull()
   })
 })
+
+describe('a read that fails is tried again (PFI-267)', () => {
+  const down = () => new ApiError(502, 'bad_gateway', 'bad gateway')
+  /** Lets what is due run; no time passes unless it is given, so a retry that needs a pause stays asleep. */
+  const tick = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const settle = async () => { for (let i = 0; i < 5; i += 1) await tick(1) }
+  const online = async () => { act(() => { window.dispatchEvent(new Event('online')) }); await settle() }
+  let server: Message[]
+  let failing: boolean
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+    server = [message('m1', 1, 'one'), message('m2', 2, 'two')]
+    failing = false
+    api.getConversation.mockImplementation(async () => conversation('c1', 10))
+    api.listMessages.mockImplementation(async (_id: string, query: { beforeSeq?: number; limit?: number } = {}) => {
+      if (failing) throw down()
+      const seen = server.filter((item) => query.beforeSeq === undefined || item.streamSeq < query.beforeSeq)
+      return seen.slice(-(query.limit ?? 50))
+    })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  async function open() {
+    mount()
+    await settle()
+    expect(screen.getByText('two')).toBeTruthy()
+  }
+  const receive = async (seq: number, messageId: string, kind: string) => {
+    act(() => { FakeSocket.sockets[0]?.receive(frame(change(seq, messageId, kind))) })
+    await settle()
+  }
+
+  it('applies a deletion, then a new message behind it, once the reads answer again, one batch after the other', async () => {
+    await open()
+    failing = true
+    server = [server[0] as Message, message('m2', 2, '', { deleted: true, version: 2 })]
+    await receive(11, 'm2', 'deleted')
+    expect(screen.getByText('two')).toBeTruthy()
+    const reads = api.listMessages.mock.calls.length
+    server = [...server, message('m3', 3, 'three')]
+    await receive(12, 'm3', 'created')
+    // The second batch waits behind the first: nothing is read for it yet.
+    expect(api.listMessages.mock.calls.length).toBe(reads)
+    failing = false
+    await tick(1_000)
+    await settle()
+    expect(screen.queryByText('two')).toBeNull()
+    expect(screen.getByText('three')).toBeTruthy()
+  })
+
+  it('reads at once when the browser is online again', async () => {
+    await open()
+    failing = true
+    server = [server[0] as Message, message('m2', 2, 'two, edited', { version: 2 })]
+    await receive(11, 'm2', 'edited')
+    failing = false
+    await online()
+    expect(screen.getByText('two, edited')).toBeTruthy()
+  })
+
+  it('stops at "cannot open" and asks no more', async () => {
+    const gone = vi.fn()
+    mount('c1', {}, gone)
+    await settle()
+    api.listMessages.mockRejectedValue(new ApiError(404, 'not_found', 'not found'))
+    await receive(11, 'm2', 'edited')
+    const reads = api.listMessages.mock.calls.length
+    await tick(60_000)
+    expect(gone).toHaveBeenCalled()
+    expect(api.listMessages.mock.calls.length).toBe(reads)
+  })
+
+  it('tries the first read of the conversation by itself and then opens the socket', async () => {
+    api.getConversation.mockImplementationOnce(async () => { throw down() })
+    mount()
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('Could not load the conversation.')
+    expect(FakeSocket.sockets).toHaveLength(0)
+    await tick(1_000)
+    await settle()
+    expect(screen.getByText('two')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(FakeSocket.sockets).toHaveLength(1)
+  })
+
+  it('reads the history again when the person asks, and gives the focus to the messages', async () => {
+    failing = true
+    mount()
+    await settle()
+    const button = screen.getByRole('button', { name: 'Try again' })
+    failing = false
+    act(() => { button.click() })
+    await settle()
+    expect(screen.getByText('two')).toBeTruthy()
+    expect(document.activeElement?.textContent).toContain('two')
+  })
+
+  it('does not repeat a refusal', async () => {
+    api.getConversation.mockRejectedValue(new ApiError(403, 'forbidden', 'forbidden'))
+    mount()
+    await settle()
+    await tick(60_000)
+    expect(api.getConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts again from the conversation as it is when the changes are no longer held', async () => {
+    await open()
+    api.listChanges.mockRejectedValue(new ApiError(409, 'resync_required', 'resync required'))
+    api.getConversation.mockImplementation(async () => conversation('c1', 90))
+    server = [...server, message('m3', 3, 'three')]
+    act(() => { FakeSocket.sockets[0]?.receive({ v: 1, type: 'resync_required' }) })
+    await settle()
+    expect(screen.getByText('three')).toBeTruthy()
+    act(() => { FakeSocket.sockets[0]?.end(1006) })
+    await tick(30_000)
+    await settle()
+    expect(await sentHellosNow()).toContain(90)
+  })
+  const sentHellosNow = async () => FakeSocket.sockets.flatMap((socket) => socket.sent.map((payload) => (JSON.parse(payload) as { afterChangeSeq?: number }).afterChangeSeq))
+})

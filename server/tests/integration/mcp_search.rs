@@ -9,7 +9,7 @@ use crate::mcp_oauth::{
     Env, add_member, error_code, modern_call, rest, setup_with, structured, token_for,
 };
 
-fn prefix_of(pool: &PgPool) -> String {
+pub(crate) fn prefix_of(pool: &PgPool) -> String {
     use sha2::Digest;
     let database = pool.connect_options().get_database().unwrap().to_owned();
     let hash = sha2::Sha256::digest(database.as_bytes());
@@ -17,7 +17,7 @@ fn prefix_of(pool: &PgPool) -> String {
     format!("t{hex}mcp")
 }
 
-async fn engine_for(pool: &PgPool) -> Option<penfii_core::search::SearchEngine> {
+pub(crate) async fn engine_for(pool: &PgPool) -> Option<penfii_core::search::SearchEngine> {
     let url = std::env::var("PENFII_TEST_OPENSEARCH_URL")
         .ok()
         .filter(|u| !u.trim().is_empty())?;
@@ -34,7 +34,7 @@ async fn engine_for(pool: &PgPool) -> Option<penfii_core::search::SearchEngine> 
     Some(engine)
 }
 
-async fn index_now(engine: &penfii_core::search::SearchEngine, workspace_id: Uuid) {
+pub(crate) async fn index_now(engine: &penfii_core::search::SearchEngine, workspace_id: Uuid) {
     let mut registry = penfii_core::events::Registry {
         backoff_base_secs: 0,
         max_backoff_secs: 0,

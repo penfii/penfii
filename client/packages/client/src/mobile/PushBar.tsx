@@ -1,3 +1,4 @@
+import { ConnectionPill } from '../ui/ConnectionPill'
 import { useNavigate } from 'react-router'
 import { useI18n } from '../i18n/I18nProvider'
 
@@ -18,7 +19,7 @@ export function PushBar({ fallback, title, backLabel, onBack }: { fallback: stri
         <span aria-hidden="true">‹</span> <span className="mobile-back-label">{backLabel}</span>
       </button>
       <h1>{title}</h1>
-      <span className="mobile-bar-end" />
+      <span className="mobile-bar-end"><ConnectionPill iconOnly /></span>
     </header>
   )
 }

@@ -12,6 +12,7 @@
 //! - The password of the SMTP account, and the secret links inside the messages, are never logged and
 //!   never part of an error that is shown or stored: `Mailer::send` answers with a short fixed phrase.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use lettre::message::Mailbox;
@@ -175,11 +176,18 @@ impl SmtpConfig {
 }
 
 /// Sends mail through one SMTP server.
+#[derive(Clone)]
 pub struct Mailer {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
     public_url: String,
     timeout: Duration,
+    /// Messages that were not sent, since the process started (`/status` on the operator listener).
+    failures: Arc<std::sync::atomic::AtomicU64>,
+    /// How long a request waits for a send that goes on in the background (see [`Mailer::track`]).
+    answer_wait: Duration,
+    /// The sends going on in the background, kept so that a stop can wait for them.
+    background: Arc<std::sync::Mutex<tokio::task::JoinSet<()>>>,
 }
 
 impl std::fmt::Debug for Mailer {
@@ -189,6 +197,9 @@ impl std::fmt::Debug for Mailer {
             .finish_non_exhaustive()
     }
 }
+
+/// An SMTP server that answers within this is reported at once (PFI-238).
+const ANSWER_WAIT: Duration = Duration::from_secs(2);
 
 impl Mailer {
     pub fn new(config: &SmtpConfig) -> Result<Self, String> {
@@ -220,7 +231,59 @@ impl Mailer {
             from,
             public_url: config.public_url.clone(),
             timeout: config.timeout,
+            failures: Arc::default(),
+            answer_wait: ANSWER_WAIT,
+            background: Arc::default(),
         })
+    }
+
+    /// For tests: how long [`Mailer::answer_wait`] is.
+    pub fn with_answer_wait(mut self, wait: Duration) -> Self {
+        self.answer_wait = wait;
+        self
+    }
+
+    /// How long a request waits for a background send before it answers that the send is still going on.
+    pub fn answer_wait(&self) -> Duration {
+        self.answer_wait
+    }
+
+    /// Runs a send that the request does not have to finish: [`Mailer::drain`] waits for it at shutdown.
+    pub fn track(&self, send: impl Future<Output = ()> + Send + 'static) {
+        let mut background = self.background.lock().unwrap_or_else(|e| e.into_inner());
+        while background.try_join_next().is_some() {}
+        background.spawn(send);
+    }
+
+    /// For the end of the process: the sends on their way get `within` to finish, the rest are cancelled.
+    /// Returns how many were cancelled. Call it before the database pool closes (a send records its result).
+    pub async fn drain(&self, within: Duration) -> usize {
+        let mut sends =
+            std::mem::take(&mut *self.background.lock().unwrap_or_else(|e| e.into_inner()));
+        let waited =
+            tokio::time::timeout(within, async { while sends.join_next().await.is_some() {} })
+                .await;
+        if waited.is_ok() {
+            return 0;
+        }
+        let cancelled = sends.len();
+        sends.abort_all();
+        while sends.join_next().await.is_some() {}
+        tracing::warn!(cancelled, "mail still being sent was cancelled at shutdown");
+        cancelled
+    }
+
+    /// How many messages [`Mailer::send`] could not send.
+    pub fn failures(&self) -> u64 {
+        self.failures.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the server can be reached, TLS verified and the account signed in. Nothing is sent.
+    pub async fn test_connection(&self) -> bool {
+        matches!(
+            tokio::time::timeout(self.timeout, self.transport.test_connection()).await,
+            Ok(Ok(true))
+        )
     }
 
     /// A link into this instance: the public origin and a path that starts with `/`.
@@ -231,6 +294,15 @@ impl Mailer {
     /// Sends one plain-text message. On failure the answer is a short fixed phrase that is safe to
     /// store and show: it never carries the server's reply, the address or any secret.
     pub async fn send(&self, to: &str, subject: &str, body: String) -> Result<(), &'static str> {
+        let sent = self.deliver(to, subject, body).await;
+        if sent.is_err() {
+            self.failures
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        sent
+    }
+
+    async fn deliver(&self, to: &str, subject: &str, body: String) -> Result<(), &'static str> {
         let to: Mailbox = to.parse().map_err(|_| "invalid recipient address")?;
         let message = Message::builder()
             .from(self.from.clone())
@@ -328,14 +400,14 @@ pub fn password_reset_message(locale: &str, link: &str, valid_minutes: i64) -> (
         (
             "Reset your Penfii password".to_string(),
             format!(
-                "Someone asked to reset the password of your Penfii account.\n\nOpen this link to choose a new password:\n{link}\n\nThe link works once and for {valid_minutes} minutes. Choosing a new password signs you out everywhere. If it was not you, ignore this message: your password stays as it is.\n"
+                "Someone asked to reset the password of your Penfii account.\n\nOpen this link to choose a new password:\n{link}\n\nThe link works once and for {valid_minutes} minutes. Choosing a new password signs you out everywhere and disconnects connected apps. If it was not you, ignore this message: your password stays as it is.\n"
             ),
         )
     } else {
         (
             "Penfii 비밀번호 재설정".to_string(),
             format!(
-                "Penfii 계정의 비밀번호 재설정이 요청되었습니다.\n\n아래 링크를 열어 새 비밀번호를 정하세요:\n{link}\n\n링크는 한 번만, {valid_minutes}분 동안 사용할 수 있습니다. 새 비밀번호를 정하면 모든 기기에서 로그아웃됩니다. 본인이 요청한 것이 아니라면 이 메일을 무시하세요. 비밀번호는 그대로입니다.\n"
+                "Penfii 계정의 비밀번호 재설정이 요청되었습니다.\n\n아래 링크를 열어 새 비밀번호를 정하세요:\n{link}\n\n링크는 한 번만, {valid_minutes}분 동안 사용할 수 있습니다. 새 비밀번호를 정하면 모든 기기에서 로그아웃되고 연결된 앱의 연결도 끊깁니다. 본인이 요청한 것이 아니라면 이 메일을 무시하세요. 비밀번호는 그대로입니다.\n"
             ),
         )
     }
@@ -347,14 +419,14 @@ pub fn email_change_message(locale: &str, link: &str, valid_hours: i64) -> (Stri
         (
             "Confirm your new Penfii e-mail address".to_string(),
             format!(
-                "Someone asked to use this e-mail address for a Penfii account.\n\nOpen this link to confirm it:\n{link}\n\nThe link works once and for {valid_hours} hours. Until you confirm, the account keeps its current address. If it was not you, ignore this message: nothing changes.\n"
+                "Someone asked to use this e-mail address for a Penfii account.\n\nOpen this link to confirm it:\n{link}\n\nThe link works once and for {valid_hours} hours. Opening it signs your other devices out. Until you confirm, the account keeps its current address. If it was not you, ignore this message: nothing changes.\n"
             ),
         )
     } else {
         (
             "Penfii 새 이메일 주소 확인".to_string(),
             format!(
-                "이 이메일 주소를 Penfii 계정에 사용하려는 요청이 있었습니다.\n\n아래 링크를 열어 확인하세요:\n{link}\n\n링크는 한 번만, {valid_hours}시간 동안 사용할 수 있습니다. 확인하기 전까지 계정은 기존 주소를 그대로 사용합니다. 본인이 요청한 것이 아니라면 이 메일을 무시하세요. 아무것도 바뀌지 않습니다.\n"
+                "이 이메일 주소를 Penfii 계정에 사용하려는 요청이 있었습니다.\n\n아래 링크를 열어 확인하세요:\n{link}\n\n링크는 한 번만, {valid_hours}시간 동안 사용할 수 있습니다. 링크를 열면 다른 기기는 로그아웃됩니다. 확인하기 전까지 계정은 기존 주소를 그대로 사용합니다. 본인이 요청한 것이 아니라면 이 메일을 무시하세요. 아무것도 바뀌지 않습니다.\n"
             ),
         )
     }
@@ -398,6 +470,25 @@ mod tests {
         let mut all: Vec<_> = BASE.to_vec();
         all.extend_from_slice(extra);
         all
+    }
+
+    // UI-2 R-18: a reset also disconnects connected apps, and opening the confirmation signs other devices out.
+    #[test]
+    fn a_mail_says_what_its_link_ends() {
+        let (_, reset_en) = password_reset_message("en-US", "https://p/r", 30);
+        let (_, reset_ko) = password_reset_message("ko-KR", "https://p/r", 30);
+        assert!(
+            reset_en.contains("disconnects connected apps"),
+            "{reset_en}"
+        );
+        assert!(reset_ko.contains("연결된 앱"), "{reset_ko}");
+        let (_, change_en) = email_change_message("en-US", "https://p/c", 24);
+        let (_, change_ko) = email_change_message("ko-KR", "https://p/c", 24);
+        assert!(
+            change_en.contains("signs your other devices out"),
+            "{change_en}"
+        );
+        assert!(change_ko.contains("다른 기기"), "{change_ko}");
     }
 
     #[test]

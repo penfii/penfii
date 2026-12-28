@@ -195,7 +195,7 @@ pub struct HttpTransport {
 
 impl HttpTransport {
     pub fn new(vapid: VapidConfig) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
+        let client = crate::net::http_client()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             // Never through a proxy from the environment: the guard below judges the address the
@@ -229,15 +229,14 @@ impl HttpTransport {
             .ok()
             .and_then(|b| web_push_native::p256::PublicKey::from_sec1_bytes(&b).ok())
             .ok_or_else(|| Outcome::Failed("p256dh is not a P-256 public key".into()))?;
-        let auth_bytes = URL_SAFE_NO_PAD
+        let auth = URL_SAFE_NO_PAD
             .decode(&subscription.auth)
             .ok()
-            .filter(|b| b.len() == 16)
+            .and_then(|b| Auth::try_from(b.as_slice()).ok())
             .ok_or_else(|| Outcome::Failed("auth secret is not 16 bytes".into()))?;
-        let mut request =
-            WebPushBuilder::new(endpoint, public, Auth::clone_from_slice(&auth_bytes))
-                .build(payload.to_vec())
-                .map_err(|e| Outcome::Failed(format!("encryption: {e}")))?;
+        let mut request = WebPushBuilder::new(endpoint, public, auth)
+            .build(payload.to_vec())
+            .map_err(|e| Outcome::Failed(format!("encryption: {e}")))?;
         let authorization = self
             .vapid
             .authorization(&audience)
@@ -328,6 +327,8 @@ pub struct PushService {
     permits: Arc<tokio::sync::Semaphore>,
     /// Set by [`PushService::drain`]: nothing new is sent after the process started to stop.
     closed: std::sync::atomic::AtomicBool,
+    /// Devices a message could not be delivered to, since the process started (`/status`).
+    failures: std::sync::atomic::AtomicU64,
 }
 
 impl PushService {
@@ -342,6 +343,7 @@ impl PushService {
             in_flight: Default::default(),
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_BATCHES_IN_FLIGHT)),
             closed: Default::default(),
+            failures: Default::default(),
         }))
     }
 
@@ -359,11 +361,17 @@ impl PushService {
             in_flight: Default::default(),
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_BATCHES_IN_FLIGHT)),
             closed: Default::default(),
+            failures: Default::default(),
         })
     }
 
     pub fn public_key(&self) -> &str {
         &self.public_key
+    }
+
+    /// How many sends to a device failed after the retries.
+    pub fn failures(&self) -> u64 {
+        self.failures.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Sends a batch without making the caller wait (the event consumer has just committed). The batch is a
@@ -509,6 +517,10 @@ impl PushService {
             }
             Outcome::Failed(why) => tracing::warn!(push_host = %host, %why, "push rejected"),
         }
+        if matches!(outcome, Outcome::Retry(_) | Outcome::Failed(_)) {
+            self.failures
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let result = match outcome {
             Outcome::Delivered => {
                 sqlx::query(
@@ -651,11 +663,13 @@ impl reqwest::dns::Resolve for PublicOnlyResolver {
     }
 }
 
-/// Registers this browser for the person. The same endpoint again updates the row (a browser that
-/// signs in as someone else takes the subscription over, so the earlier person stops receiving it).
+/// Registers this browser for the person, as part of the web session that asks. The same endpoint again updates
+/// the row (a browser that signs in as someone else takes the subscription over, so the earlier person stops
+/// receiving it). A session that has ended meanwhile is refused, so that ending it cannot be followed by a new row.
 pub async fn subscribe(
     pool: &PgPool,
     user_id: Uuid,
+    session_id: Uuid,
     new: NewSubscription<'_>,
 ) -> Result<SubscriptionView, CoreError> {
     validate(&new)?;
@@ -672,12 +686,30 @@ pub async fn subscribe(
             "too many devices: remove one first",
         ));
     }
+    let mut tx = pool.begin().await?;
+    // The user before the session, the order of everything that ends sessions for an account (it holds the user row
+    // while it updates them); the insert's foreign key would otherwise take the user second and deadlock.
+    sqlx::query_scalar::<_, i32>("SELECT 1 FROM penfii.users WHERE id = $1 FOR KEY SHARE")
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(CoreError::Unauthenticated)?;
+    // Held until the row is in: a revocation waits here and then removes it.
+    sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM penfii.sessions WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL FOR SHARE",
+    )
+    .bind(session_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CoreError::Unauthenticated)?;
     let row = sqlx::query(
-        "INSERT INTO penfii.push_subscriptions(id, user_id, endpoint, p256dh, auth, user_agent, label)
-         VALUES($1,$2,$3,$4,$5,$6,$7)
+        "INSERT INTO penfii.push_subscriptions(id, user_id, endpoint, p256dh, auth, user_agent, label, session_id)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)
          ON CONFLICT (endpoint) DO UPDATE
            SET user_id=EXCLUDED.user_id, p256dh=EXCLUDED.p256dh, auth=EXCLUDED.auth,
-               user_agent=EXCLUDED.user_agent, label=EXCLUDED.label, updated_at=now(), last_failure_at=NULL
+               user_agent=EXCLUDED.user_agent, label=EXCLUDED.label, updated_at=now(), last_failure_at=NULL,
+               session_id=EXCLUDED.session_id
          RETURNING id, endpoint, label, user_agent, created_at, last_success_at, last_failure_at",
     )
     .bind(Uuid::new_v4())
@@ -687,8 +719,10 @@ pub async fn subscribe(
     .bind(new.auth.trim_end_matches('='))
     .bind(new.user_agent)
     .bind(new.label)
-    .fetch_one(pool)
+    .bind(session_id)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
     view_of(&row)
 }
 
@@ -730,7 +764,7 @@ pub async fn unsubscribe(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<(), C
 }
 
 /// The devices a push goes to: those of people whose account is on. Disabling an account removes its rows
-/// (`admin::end_all_access`); the filter covers a row written while that happens.
+/// (`crate::accounts::end_all_access`); the filter covers a row written while that happens.
 async fn subscriptions_for_push(
     pool: &PgPool,
     user_id: Uuid,
@@ -791,14 +825,15 @@ fn path_of(
     let base = format!("/w/{workspace_id}");
     let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
     let inbox = format!("{base}/inbox");
+    // A mention in a comment opens the page at that comment.
+    let comment = text("commentId").filter(|_| kind == "mention.user");
+    let comment = comment.map_or_else(String::new, |id| format!("&comment={id}"));
     match subject_kind {
         "TICKET" => text("projectId").map_or(inbox, |project| {
-            let comment = text("commentId").filter(|_| kind == "mention.user");
-            let comment = comment.map_or_else(String::new, |id| format!("&comment={id}"));
             format!("{base}/projects/{project}/work?panel=ticket:{subject_id}{comment}")
         }),
         "PROJECT" => format!("{base}/projects/{subject_id}"),
-        "DOC" => format!("{base}/docs?doc={subject_id}"),
+        "DOC" => format!("{base}/docs?doc={subject_id}{comment}"),
         "MESSAGE" | "FILE" => match (text("conversationId"), text("threadRootId")) {
             (Some(conversation), Some(root)) => format!("{base}/c/{conversation}/t/{root}"),
             (Some(conversation), None) => format!("{base}/c/{conversation}"),
@@ -905,13 +940,90 @@ mod tests {
                 .unwrap()
                 .starts_with("vapid t=")
         );
-        let plain = web_push_native::decrypt(
-            request.body().clone(),
-            &browser,
-            &Auth::clone_from_slice(&auth),
-        )
-        .unwrap();
+        let plain =
+            web_push_native::decrypt(request.body().clone(), &browser, &auth_of(&auth)).unwrap();
         assert_eq!(plain, b"{\"v\":1}");
+    }
+
+    /// The crate's `Auth` from 16 bytes.
+    fn auth_of(bytes: &[u8]) -> Auth {
+        let mut auth = Auth::default();
+        auth.copy_from_slice(bytes);
+        auth
+    }
+
+    fn bytes(base64: &str) -> Vec<u8> {
+        URL_SAFE_NO_PAD.decode(base64).unwrap()
+    }
+
+    /// The example of RFC 8291 (section 5 and appendix A): the message a browser must be able to read, made by another
+    /// implementation. It covers the key agreement, the order of the two public keys in the key derivation and the
+    /// content encoding.
+    #[test]
+    fn the_message_of_the_rfc_8291_example_is_read() {
+        let browser =
+            p256::SecretKey::from_slice(&bytes("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"))
+                .unwrap();
+        assert_eq!(
+            browser.public_key().to_sec1_point(false).as_bytes(),
+            bytes(
+                "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+            )
+        );
+        let message = bytes(
+            "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN",
+        );
+        let auth = auth_of(&bytes("BTBZMqHH6r4Tts7J_aSIgg"));
+        let plain = web_push_native::decrypt(message, &browser, &auth).unwrap();
+        assert_eq!(plain, b"When I grow up, I want to be a watermelon");
+    }
+
+    /// What is sent besides the authorization, and the header of the encrypted body (RFC 8188): a salt of 16 bytes, the
+    /// record size, and the sender's key, both new for every message.
+    #[test]
+    fn a_push_request_keeps_its_headers_and_body_layout() {
+        let vapid = VapidConfig::from_parts(&new_private_key(), "mailto:ops@example.com").unwrap();
+        let transport = HttpTransport::new(vapid).unwrap();
+        let browser = random_secret();
+        let subscription = Subscription {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            endpoint: "https://push.example.com/send/abc".into(),
+            p256dh: URL_SAFE_NO_PAD.encode(browser.public_key().to_sec1_point(false).as_bytes()),
+            auth: URL_SAFE_NO_PAD.encode([7u8; 16]),
+        };
+        let payload = b"I am the walrus";
+        let first = transport.request(&subscription, payload).unwrap();
+        let second = transport.request(&subscription, payload).unwrap();
+        let header = |name: &str| first.headers()[name].to_str().unwrap().to_owned();
+        assert_eq!(first.method(), http::Method::POST);
+        assert_eq!(header("ttl"), "43200");
+        assert_eq!(header("urgency"), "high");
+        assert_eq!(header("content-type"), "application/octet-stream");
+        assert_eq!(header("content-length"), first.body().len().to_string());
+        let mut names: Vec<&str> = first.headers().keys().map(|name| name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "authorization",
+                "content-encoding",
+                "content-length",
+                "content-type",
+                "ttl",
+                "urgency"
+            ]
+        );
+        let (one, two) = (first.body(), second.body());
+        // Salt, record size (the text, the delimiter and the tag), key length, an uncompressed point.
+        assert_eq!(
+            one[16..20],
+            u32::try_from(payload.len() + 17).unwrap().to_be_bytes()
+        );
+        assert_eq!((one[20], one[21]), (65, 4));
+        assert_eq!(one.len(), 21 + 65 + payload.len() + 17);
+        assert_ne!(one[..16], two[..16]);
+        assert_ne!(one[21..86], two[21..86]);
     }
 
     #[test]
@@ -998,6 +1110,30 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn the_client_keeps_its_roots_and_habits() {
+        let (private, _) = VapidConfig::generate();
+        let transport = HttpTransport::new(
+            VapidConfig::from_parts(&private, "mailto:ops@example.com").unwrap(),
+        )
+        .unwrap();
+        crate::test_tls::check(
+            "push::tests::the_client_keeps_its_roots_and_habits",
+            false,
+            |url| {
+                let request = transport.client.get(url);
+                async move {
+                    request
+                        .send()
+                        .await
+                        .map(|response| response.status().as_u16())
+                        .map_err(|error| format!("{error:?}"))
+                }
+            },
+        )
+        .await;
+    }
+
     #[test]
     fn only_the_directed_kinds_are_pushed() {
         for kind in [
@@ -1021,6 +1157,24 @@ mod tests {
             "something.new",
         ] {
             assert!(!is_push_kind(kind), "{kind}");
+        }
+    }
+
+    /// The same cases the web app's `inboxHref` is tested with: a push opens where the Inbox opens.
+    #[test]
+    fn a_push_leads_where_the_inbox_leads() {
+        let file: Value =
+            serde_json::from_str(include_str!("../../../api/inbox-addresses.json")).unwrap();
+        let id = |value: &Value| Uuid::parse_str(value.as_str().unwrap()).unwrap();
+        for case in file["cases"].as_array().unwrap() {
+            let path = path_of(
+                id(&file["workspaceId"]),
+                case["kind"].as_str().unwrap(),
+                case["subject"].as_str().unwrap(),
+                id(&case["id"]),
+                &case["params"],
+            );
+            assert_eq!(path, case["address"].as_str().unwrap(), "{}", case["name"]);
         }
     }
 

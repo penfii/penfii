@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
+import { useInRouterContext } from 'react-router'
 import { commentDraftBase, useKeptDraft } from '../../app/useKeptDraft'
-import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase } from '../../app/keptEdit'
+import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase, settleKeptEdit } from '../../app/keptEdit'
 import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { DocComment } from '@penfii/contracts'
 import { api } from '../../api'
-import { Avatar, Button, useConfirm } from '../../design/ui'
-import { ActionMenu } from '../../design/ActionMenu'
+import { Button, useConfirm } from '../../design/ui'
+import { ActionMenu, type ActionItem } from '../../design/ActionMenu'
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
-import { hasFreshQueryResult } from '../../queryRead'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
+import { hasFreshQueryResult } from '../../data/queryRead'
 import { isApiError } from '@penfii/api-client'
 import { focusIsLost } from '../../design/focusMain'
 import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
@@ -19,6 +20,8 @@ import type { MarkdownEditorHandle } from '../markdown-editor/types'
 import { useShortConflict } from '../markdown-editor/conflict'
 import type { Reapplied } from '../markdown-editor/restrictedMerge'
 import { markdownFits } from '../work/ticketModel'
+import { useKeepRowFocus } from '../work/useKeepRowFocus'
+import { readOnlyRefusal } from '../spaces/lifecycle'
 import { DocMarkdown } from './DocMarkdown'
 import { useDocProviders } from './markdownProviders'
 import { focusEditButton } from '../comments/CommentEditBox'
@@ -26,7 +29,9 @@ import { AttachButton } from '../files/AttachButton'
 import { AttachmentList, UploadCards } from '../files/AttachmentList'
 import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
-import { quoted, useRevealTarget } from './revealTarget'
+import { LinkedComment } from '../comments/LinkedComment'
+import { PersonAvatar } from '../people/faces'
+import { QueryError } from '../../ui/QueryError'
 
 /**
  * Comments of a page (`doc_comments`). They are a flat list with no anchor in the text. Anyone who can
@@ -41,8 +46,8 @@ export function DocComments({
   userId,
   canManage,
   refreshTick,
-  targetCommentId = null,
   onMakeTicket,
+  projectArchived = false,
 }: {
   workspaceId: string
   docId: string
@@ -51,21 +56,31 @@ export function DocComments({
   /** Changes when the co-editing socket says comments changed. */
   refreshTick: number
   /** The comment box is the writing surface while the page is not being edited. */
-  /** The comment a link pointed at: brought into view once the comments are drawn. */
-  targetCommentId?: string | null
   /** "Create ticket" of a comment's menu: opens the common Ticket form from this comment. */
   onMakeTicket?: (comment: DocComment) => void | Promise<void>
+  /** The page's Project is archived: nothing is saved there, so an edit that was kept is only shown. */
+  projectArchived?: boolean
 }) {
-  const { t, locale } = useI18n()
+  const { t, locale, num } = useI18n()
   const queryClient = useQueryClient()
   const comments = useQuery(queries.docComments(docId))
-  useRevealTarget(targetCommentId && comments.isSuccess ? `.doc-comments [data-comment-id="${quoted(targetCommentId)}"]` : null)
+  const inRouter = useInRouterContext()
   const { confirm, dialog: confirmDialog } = useConfirm()
   const [removing, setRemoving] = useState<string | null>(null)
   // SI-12/M52: what is typed outlives a reload, a closed tab and the end of the session.
   const [draft, setDraft, clearDraft] = useKeptDraft(commentDraftBase(userId, 'doc', docId))
   const composerRef = useRef<MarkdownEditorHandle>(null)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'error' | 'archived'>(false)
+  // The line about an archived Project goes with the archiving.
+  useEffect(() => { if (!projectArchived) setFailed((now) => (now === 'archived' ? false : now)) }, [projectArchived])
+  // Edit and Delete are taken away when the Project is archived; the keyboard stays on their comment.
+  useKeepRowFocus('[data-comment-id]')
+  /** A write the Project's archiving refused: said so, and the Project list is read again so that the actions follow. */
+  function refused(cause: unknown) {
+    const archived = readOnlyRefusal(cause) === 'project'
+    setFailed(archived ? 'archived' : 'error')
+    if (archived) void queryClient.invalidateQueries({ queryKey: queries.space(workspaceId).queryKey })
+  }
   const [posting, setPosting] = useState(false)
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy: posting })
   const blank = draft.trim() === ''
@@ -78,7 +93,7 @@ export function DocComments({
       await refresh()
     },
     // The text stays in the box for another try.
-    onError: () => setFailed(true),
+    onError: (cause) => refused(cause),
     onSettled: () => { postingNow.current = false },
   })
   const busy = post.isPending
@@ -97,6 +112,7 @@ export function DocComments({
   const [saving, setSaving] = useState(false)
   const savingNow = useRef(false)
   const listRef = useRef<HTMLOListElement>(null)
+  const sectionRef = useRef<HTMLElement>(null)
   const { mentions } = useDocProviders(workspaceId)
   useEffect(() => {
     if (refreshTick > 0) void queryClient.invalidateQueries({ queryKey: queryKeys.docComments(docId) })
@@ -138,13 +154,14 @@ export function DocComments({
     setFailed(false)
     try {
       await api.editDocComment(docId, comment.id, editing.draft, editing.version, fileIds)
+      settleKeptEdit(keptBase(comment.id))
       void refresh()
       return true
     } catch (error) {
-      if (isApiError(error) && (error.status === 409 || error.code === 'restricted_token_invalid')) {
+      if (readOnlyRefusal(error) === null && isApiError(error) && (error.status === 409 || error.code === 'restricted_token_invalid')) {
         // The text stays as written, hidden references included; the Editor offers the choice (M63).
         setEditing({ ...editing, conflict: 1 })
-      } else setFailed(true)
+      } else refused(error)
       return false
     } finally {
       savingNow.current = false
@@ -157,7 +174,7 @@ export function DocComments({
     if (!editing) return null
     const previousUpdatedAt = comments.dataUpdatedAt
     const fresh = await comments.refetch({ cancelRefetch: false })
-    if (!hasFreshQueryResult(fresh, previousUpdatedAt) || !fresh.isSuccess) { setFailed(true); return null }
+    if (!hasFreshQueryResult(fresh, previousUpdatedAt) || !fresh.isSuccess) { setFailed('error'); return null }
     const comment = fresh.data.items.find((item) => item.id === editing.id)
     if (!comment) { setEditing(null); return null }
     const merged = reapply ? shortConflict.reapply(editing.initial, editing.draft, comment.bodyMd) : null
@@ -174,25 +191,35 @@ export function DocComments({
     try {
       await api.deleteDocComment(docId, commentId)
       await refresh()
-    } catch {
-      setFailed(true)
+    } catch (cause) {
+      refused(cause)
     } finally {
       setRemoving(null)
     }
   }
 
+  /** What a comment's menu offers. Nothing is changed in an archived Project; a Ticket can still be made, in a live one. */
+  function actionsOf(comment: DocComment): ActionItem[] {
+    return [
+      ...(onMakeTicket ? [{ key: 'ticket', label: t('work.create.fromDoc.menu'), onSelect: () => onMakeTicket(comment) }] : []),
+      ...(!projectArchived && comment.authorId === userId ? [{ key: 'edit', label: t('docs.comments.edit'), onSelect: () => { const open = () => setEditing({ id: comment.id, draft: comment.bodyMd, initial: comment.bodyMd, version: comment.version }); if (!focusKeptEdit(keptBase(comment.id), open)) open() } }] : []),
+      ...(!projectArchived && (comment.authorId === userId || canManage) ? [{ key: 'delete', label: t('docs.delete'), danger: true, disabled: removing !== null, onSelect: () => void removeComment(comment.id) }] : []),
+    ]
+  }
+
   return (
-    <section className="doc-comments" aria-label={t('docs.comments.title')}>
+    <section ref={sectionRef} className="doc-comments" aria-label={t('docs.comments.title')}>
       {confirmDialog}
-      <h2>{t('docs.comments.title')}{comments.isSuccess ? <span className="count-pill">{comments.data.items.length}</span> : null}</h2>
+      <h2>{t('docs.comments.title')}{comments.data ? <span className="count-pill">{num(comments.data.items.length)}</span> : null}</h2>
+      {inRouter ? <LinkedComment list={sectionRef} ids={comments.data?.items.map((comment) => comment.id) ?? []} query={comments} scope={docId} message={t('docs.comments.gone')} yieldToPanel /> : null}
       {comments.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {comments.isError ? <p className="board-error" role="alert">{t('docs.comments.loadError')}</p> : null}
-      {comments.isSuccess && comments.data.items.length === 0 ? <p className="hint">{t('docs.comments.empty')}</p> : null}
-      {comments.isSuccess ? (
+      {comments.isError ? <QueryError query={comments} message={t('docs.comments.loadError')} compact /> : null}
+      {comments.data?.items.length === 0 ? <p className="hint">{t('docs.comments.empty')}</p> : null}
+      {comments.data ? (
         <ol className="comment-list" ref={listRef}>
           {comments.data.items.map((comment: DocComment) => (
-            <li key={comment.id} className="comment-item" data-comment-id={comment.id}>
-              <Avatar name={comment.authorName} />
+            <li key={comment.id} className="comment-item" data-comment-id={comment.id} tabIndex={-1}>
+              <PersonAvatar userId={comment.authorId} name={comment.authorName} initial />
               <div>
                 <p className="comment-head">
                   <strong>{comment.authorName}</strong>
@@ -217,20 +244,16 @@ export function DocComments({
                 )}
                 <AttachmentList items={comment.attachments ?? []} />
                 {editing?.id !== comment.id && comment.authorId === userId ? (
-                  <KeptEditOffer base={keptBase(comment.id)} onContinue={(kept) => setEditing({ id: comment.id, draft: kept.text, initial: kept.initial, version: kept.version })} />
+                  <KeptEditOffer part="comment" readOnly={projectArchived} base={keptBase(comment.id)} onContinue={(kept) => setEditing({ id: comment.id, draft: kept.text, initial: kept.initial, version: kept.version })} />
                 ) : null}
-                {editing?.id !== comment.id ? (
-                  <p className="comment-actions">
+                {editing?.id !== comment.id && actionsOf(comment).length > 0 ? (
+                  <div className="comment-actions">
                     <ActionMenu
                       label={t('docs.comments.actions', { name: comment.authorName })}
                       triggerProps={{ 'data-edit-comment': comment.id }}
-                      items={[
-                        ...(onMakeTicket ? [{ key: 'ticket', label: t('work.create.fromDoc.menu'), onSelect: () => onMakeTicket(comment) }] : []),
-                        ...(comment.authorId === userId ? [{ key: 'edit', label: t('docs.comments.edit'), onSelect: () => { if (!focusKeptEdit(keptBase(comment.id))) setEditing({ id: comment.id, draft: comment.bodyMd, initial: comment.bodyMd, version: comment.version }) } }] : []),
-                        ...(comment.authorId === userId || canManage ? [{ key: 'delete', label: t('docs.delete'), danger: true, disabled: removing !== null, onSelect: () => void removeComment(comment.id) }] : []),
-                      ]}
+                      items={actionsOf(comment)}
                     />
-                  </p>
+                  </div>
                 ) : null}
               </div>
             </li>
@@ -267,7 +290,7 @@ export function DocComments({
         />
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
-        {failed ? <p className="board-error" role="alert">{t('docs.comments.error')}</p> : null}
+        {failed ? <p className="board-error" role="alert">{t(failed === 'archived' ? 'life.refused.project' : 'docs.comments.error')}</p> : null}
         </FileDropZone>
       </form>
     </section>
@@ -316,7 +339,7 @@ function DocCommentEdit({ workspaceId, comment, draft, inConflict, saving, menti
     if (uploads.length > 0) {
       const ok = await confirm({
         title: t('docs.comments.dropFilesTitle'),
-        body: t('docs.comments.dropFilesBody', { count: String(uploads.length) }),
+        body: t('docs.comments.dropFilesBody', { count: uploads.length }),
         confirmLabel: t('docs.comments.dropFilesConfirm'),
         dismissLabel: t('docs.comments.dropFilesKeep'),
       })

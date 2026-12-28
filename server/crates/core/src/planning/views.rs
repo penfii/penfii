@@ -300,8 +300,8 @@ async fn validate_definition(
                         "compare estimates inside one Project; units differ between Projects",
                     ));
                 }
-                estimate.value = Some(crate::plan_fields::format_hundredths(
-                    crate::plan_fields::parse_hundredths(value)?,
+                estimate.value = Some(crate::work::plan_fields::format_hundredths(
+                    crate::work::plan_fields::parse_hundredths(value)?,
                 ));
             }
             _ => {

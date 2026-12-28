@@ -65,8 +65,12 @@
 .wfe-view button { background: none; border: 0; padding: var(--space-1) var(--space-3); cursor: pointer; color: inherit; }
 .wfe-view button[aria-pressed="true"] { background: var(--bg-elevated); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
 .wfe-immediate { margin: 0; }
-.wfe-state-rows .wfe-row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) auto; }
-.wfe-state-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.wfe-state-rows .wfe-row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) 7rem; }
+.wfe-state-rows .wfe-row-rules { text-align: end; }
+.wfe-state-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+/* The choice and its button share a line; what the choice means is said under them. */
+.wfe-state-add > strong, .wfe-state-add > .field-hint { flex-basis: 100%; }
+.wfe-state-add > .field-hint { order: 1; }
 .wfe-state-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .wfe-state-delete { display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
 .wfe-dangling { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--danger); }

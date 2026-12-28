@@ -784,7 +784,8 @@ test('a Doc moved by another user shows its new location and opens there safely'
 
   const tree = owner.page.getByRole('navigation', { name: 'Document list' })
   await tree.getByRole('link', { name: doc.title }).hover()
-  await owner.page.getByRole('button', { name: `Move: ${doc.title}` }).click()
+  await owner.page.getByRole('button', { name: `More actions: ${doc.title}` }).click()
+  await owner.page.getByRole('menuitem', { name: 'Move', exact: true }).click()
   const dialog = owner.page.getByRole('dialog', { name: 'Move document' })
   await dialog.getByRole('combobox', { name: 'Project', exact: true }).selectOption(target.id)
   await dialog.getByRole('button', { name: 'Move', exact: true }).click()
@@ -836,7 +837,8 @@ test('a draft asks before following a parent whose sharing changed in another se
   await owner.page.goto(w(`/projects/${project.id}/docs`))
   const tree = owner.page.getByRole('navigation', { name: 'Document list' })
   await tree.getByRole('link', { name: parent.title }).hover()
-  await owner.page.getByRole('button', { name: `Add subpage: ${parent.title}` }).click()
+  await owner.page.getByRole('button', { name: `More actions: ${parent.title}` }).click()
+  await owner.page.getByRole('menuitem', { name: 'Add subpage' }).click()
   const draftTitle = owner.page.getByRole('textbox', { name: 'Title (required)' })
   const draftBody = owner.page.locator('[data-doc-editor] textarea.md-textarea')
   await draftTitle.fill(titleValue)
@@ -1078,7 +1080,8 @@ test('a failed attachment send retries once without losing the draft or duplicat
 
   await attach()
   await expect(remove).toBeVisible()
-  owner.allow(/ERR_FAILED|NetworkError|Load failed|Failed to fetch|network connection was lost/i)
+  // A request the test aborted: WebKit words it "Blocked by Web Inspector", Firefox NS_ERROR_FAILURE.
+  owner.allow(/ERR_FAILED|NetworkError|Load failed|Failed to fetch|network connection was lost|Blocked by Web Inspector|NS_ERROR_FAILURE/i)
   let intercepted!: () => void
   const stalled = new Promise<void>((resolve) => { intercepted = resolve })
   await owner.page.route(`**/v1/conversations/${conversationId}/messages`, async (route) => {
@@ -1295,7 +1298,7 @@ test('signing out in one browser ends only that session', async () => {
     const unsent = member.page.getByRole('dialog', { name: 'Something is not sent yet' })
     await expect(unsent.or(member.page.getByLabel('Email'))).toBeVisible()
     if (await unsent.isVisible()) {
-      journal.write(member.tag, 'shown', `before signing out: ${await unsent.getByRole('paragraph').innerText()}`)
+      journal.write(member.tag, 'shown', `before signing out: ${(await unsent.getByRole('paragraph').allInnerTexts()).join(' ')}`)
       await unsent.getByRole('button', { name: 'Remove and sign out' }).click()
     }
     await expect(member.page).toHaveURL(/\/login/)

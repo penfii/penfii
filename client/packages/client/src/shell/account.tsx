@@ -6,8 +6,8 @@ import { useNavigate } from 'react-router'
 import { api } from '../api'
 import { Button, Dialog, Field } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
-import { queryKeys } from '../queryKeys'
-import { queries } from '../queries'
+import { queryKeys } from '../data/queryKeys'
+import { queries } from '../data/queries'
 import { mergeUnits, useVersionedDraft } from '../app/useVersionedDraft'
 import { useSession } from '../modules/identity/useSession'
 import { AccessEnded } from '../ui/AccessEnded'
@@ -125,7 +125,7 @@ export function StatusDialog({
   }
   return (
     <TypedDialog open={open} title={t('menu.status')} onClose={onClose} presentation="full">
-      <form
+      <form className="stack"
         onSubmit={(event) => {
           event.preventDefault()
           if (focusFirstOver(event.currentTarget)) return
@@ -186,7 +186,7 @@ export function WorkspaceCreate({ buttonClassName }: { buttonClassName?: string 
     <>
       <button type="button" className={buttonClassName} onClick={() => setOpen(true)}>{t('workspaces.create')}</button>
       <TypedDialog open={open} title={t('workspaces.create')} onClose={() => setOpen(false)} presentation="full">
-        <form
+        <form className="stack"
           onSubmit={(event) => {
             event.preventDefault()
             if (focusFirstOver(event.currentTarget)) return

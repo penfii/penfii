@@ -208,13 +208,8 @@ pub async fn purge(pool: &PgPool, settings: Settings) -> Result<Report, CoreErro
 }
 
 /// Hourly background pass, the first one shortly after start. A failure is logged and tried again on the next tick.
-pub fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {
+pub fn spawn(pool: PgPool, settings: Settings) -> tokio::task::JoinHandle<()> {
     crate::lifecycle::spawn_worker("record retention", async move {
-        // Checked when the process started (`config::startup_checks`), so this reads what was accepted there.
-        let settings = Settings::from_lookup(&crate::config::process_env).unwrap_or_else(|error| {
-            tracing::error!(%error, "record retention settings: using the defaults");
-            Settings::default()
-        });
         crate::lifecycle::pause(Duration::from_secs(60)).await;
         while !crate::lifecycle::stopping() {
             match crate::lifecycle::guarded("record retention", purge(&pool, settings)).await {

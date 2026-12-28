@@ -1,0 +1,5 @@
+.screen-loading { position: fixed; inset: env(safe-area-inset-top) 0 auto; height: 3px; z-index: 210; overflow: hidden; pointer-events: none; visibility: hidden; animation: screen-loading-show 0s linear 150ms forwards; }
+.screen-loading::after { content: ''; position: absolute; inset: 0; background: var(--accent); animation: screen-loading-run 1.2s ease-in-out infinite; }
+@keyframes screen-loading-show { to { visibility: visible; } }
+@keyframes screen-loading-run { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .screen-loading::after { animation: none; } }

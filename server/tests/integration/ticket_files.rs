@@ -994,7 +994,7 @@ async fn uploads_nobody_attached_are_swept_and_attached_ones_stay(pool: PgPool) 
 
     // Too recent: left alone, so a form that is still open keeps its files.
     assert_eq!(
-        penfii_core::files::sweep_unbound(&env.pool, Some(&env.objects), 3600)
+        penfii_core::files::sweep_unbound(&env.pool, 3600)
             .await
             .unwrap(),
         0
@@ -1006,7 +1006,7 @@ async fn uploads_nobody_attached_are_swept_and_attached_ones_stay(pool: PgPool) 
         .await
         .unwrap();
     assert_eq!(
-        penfii_core::files::sweep_unbound(&env.pool, Some(&env.objects), 3600)
+        penfii_core::files::sweep_unbound(&env.pool, 3600)
             .await
             .unwrap(),
         1
@@ -1207,15 +1207,9 @@ async fn a_comment_tells_the_projects_open_screens_to_look_again(pool: PgPool) {
     .unwrap();
     let (kind, second) = kind_and_seq(edited);
     assert_eq!(kind, "ticket.comment_edited");
-    let removed = penfii_core::work::delete_comment(
-        &env.pool,
-        Some(&env.objects),
-        editor.id,
-        ticket,
-        comment.id,
-    )
-    .await
-    .unwrap();
+    let removed = penfii_core::work::delete_comment(&env.pool, editor.id, ticket, comment.id)
+        .await
+        .unwrap();
     let (kind, third) = kind_and_seq(removed);
     assert_eq!(kind, "ticket.comment_deleted");
     assert!(first < second && second < third, "{first} {second} {third}");
@@ -1263,25 +1257,21 @@ async fn a_file_on_the_body_tells_the_projects_open_screens_to_look_again(pool: 
 
     let file = env.upload(&editor, "notes.txt", b"plain notes").await;
     let (attached, change) =
-        penfii_core::ticket_files::attach_body(&env.pool, editor.id, ticket, file)
+        penfii_core::work::ticket_files::attach_body(&env.pool, editor.id, ticket, file)
             .await
             .unwrap();
     let (kind, first) = kind_and_seq(change.expect("a new file is news"));
     assert_eq!(kind, "ticket.file_attached");
     // Repeating the call binds nothing new, so it says nothing.
-    let (_, repeated) = penfii_core::ticket_files::attach_body(&env.pool, editor.id, ticket, file)
-        .await
-        .unwrap();
+    let (_, repeated) =
+        penfii_core::work::ticket_files::attach_body(&env.pool, editor.id, ticket, file)
+            .await
+            .unwrap();
     assert!(repeated.is_none());
-    let removed = penfii_core::ticket_files::detach_body(
-        &env.pool,
-        Some(&env.objects),
-        editor.id,
-        ticket,
-        attached.id,
-    )
-    .await
-    .unwrap();
+    let removed =
+        penfii_core::work::ticket_files::detach_body(&env.pool, editor.id, ticket, attached.id)
+            .await
+            .unwrap();
     let (kind, second) = kind_and_seq(removed);
     assert_eq!(kind, "ticket.file_detached");
     assert!(first < second, "{first} {second}");
@@ -3244,4 +3234,455 @@ async fn a_file_of_a_restricted_doc_one_left_cannot_be_put_on_another_page(pool:
             StatusCode::NOT_FOUND
         );
     }
+}
+
+/// PFI-266: deleting a message deletes the files nothing else names; a file still named elsewhere stays.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_deleted_message_takes_its_own_files_with_it(pool: PgPool) {
+    let env = setup(pool).await;
+    let channel = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/channels", env.ws),
+            Some(json!({"name": "general", "visibility": "PUBLIC"})),
+        )
+        .await;
+    assert_eq!(channel.status, StatusCode::CREATED, "{}", channel.body);
+    let channel = channel.body["id"].as_str().unwrap().to_string();
+    let post = async |files: &[Uuid]| -> String {
+        let sent = env
+            .send(
+                &env.owner,
+                "POST",
+                &format!("/v1/conversations/{channel}/messages"),
+                Some(json!({"bodyMd": "with files", "fileIds": files})),
+            )
+            .await;
+        assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+        sent.body["id"].as_str().unwrap().to_string()
+    };
+    let delete = async |message: &str| {
+        let request = common::request(
+            "DELETE",
+            &format!("/v1/messages/{message}"),
+            Some(&env.owner.cookie),
+            Some(&Uuid::new_v4().to_string()),
+            None,
+        );
+        let deleted = common::send(&env.app, request).await;
+        assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    };
+
+    let own = env.upload(&env.owner, "own.txt", b"own").await;
+    let kept = env.upload(&env.owner, "kept.txt", b"kept").await;
+    let message = post(&[own]).await;
+    // The other message's file is also named by this one, as data of an earlier release could have it.
+    post(&[kept]).await;
+    sqlx::query(
+        "INSERT INTO penfii.message_attachments (id, message_id, file_id) VALUES (gen_random_uuid(), $1, $2)",
+    )
+    .bind(message.parse::<Uuid>().unwrap())
+    .bind(kept)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+
+    delete(&message).await;
+    assert!(env.file_row(own).await.0);
+    assert!(!env.file_row(kept).await.0);
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.domain_events WHERE event_kind = 'storage.file_delete'",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 1);
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM penfii.message_attachments WHERE message_id = $1)
+              + (SELECT count(*) FROM penfii.message_version_files WHERE message_id = $1)",
+    )
+    .bind(message.parse::<Uuid>().unwrap())
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+    assert!(env.has_object(own).await);
+    env.settle_storage().await;
+    assert!(!env.has_object(own).await);
+    assert!(env.has_object(kept).await);
+
+    // An attach on its way while the delete holds the file: it waits and is refused, never bound to a retired file.
+    let raced = env.upload(&env.owner, "raced.txt", b"raced").await;
+    let message = post(&[raced]).await;
+    let mut held = env.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM penfii.files WHERE id = $1 FOR UPDATE")
+        .bind(raced)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let waiting = async |count: i64| loop {
+        let blocked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        if blocked >= count {
+            break;
+        }
+        tokio::task::yield_now().await;
+    };
+    let attach_path = format!("/v1/conversations/{channel}/messages");
+    let attach = async {
+        waiting(1).await;
+        env.send(
+            &env.owner,
+            "POST",
+            &attach_path,
+            Some(json!({"bodyMd": "again", "fileIds": [raced]})),
+        )
+        .await
+    };
+    let release = async {
+        waiting(2).await;
+        held.commit().await.unwrap();
+    };
+    let ((), attached, ()) = tokio::join!(delete(&message), attach, release);
+    assert!(attached.status.is_client_error(), "{}", attached.body);
+    assert!(env.file_row(raced).await.0);
+    let bound: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM penfii.message_attachments WHERE file_id = $1")
+            .bind(raced)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(bound, 0);
+}
+
+/// PFI-266: an upload that the store cannot take says whether to try again or to tell the administrator.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_failed_upload_says_whether_storage_is_down_or_full(pool: PgPool) {
+    let env = setup(pool).await;
+    let created = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/files", env.ws),
+            Some(json!({"filename": "a.txt", "byteSize": 3})),
+        )
+        .await;
+    let path = format!("/v1/files/{}/content", created.body["id"].as_str().unwrap());
+    let put = async || {
+        raw(
+            &env.app,
+            "PUT",
+            &path,
+            Some(&env.owner.cookie),
+            None,
+            Some(b"abc".to_vec()),
+        )
+        .await
+    };
+    env.objects.fail_next_puts(1);
+    let down = put().await;
+    assert_eq!(
+        down.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        down.body
+    );
+    assert_eq!(down.body["code"], "storage_unavailable");
+    env.objects.fill_up(1);
+    let full = put().await;
+    assert_eq!(
+        full.status,
+        StatusCode::INSUFFICIENT_STORAGE,
+        "{}",
+        full.body
+    );
+    assert_eq!(full.body["code"], "storage_full");
+    // The same upload works once there is room again.
+    let done = put().await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+}
+
+/// PFI-266: the storage card's numbers. A file counts once, under the first of Doc, Ticket, message; another
+/// Workspace's files and a member's question are kept out.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn workspace_storage_counts_each_file_once(pool: PgPool) {
+    let env = setup(pool).await;
+    let member = env.person("member", "MEMBER").await;
+    let created = |reply: Reply| {
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        reply.body["id"].as_str().unwrap().to_string()
+    };
+    let project = project_with_editor(&env, &member).await;
+    let ticket = env.ticket(&project, "holds a file").await;
+    let page = created(
+        env.send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/docs", env.ws),
+            Some(json!({"title": "page", "visibility": "WORKSPACE"})),
+        )
+        .await,
+    );
+    let channel = created(
+        env.send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/channels", env.ws),
+            Some(json!({"name": "general", "visibility": "PUBLIC"})),
+        )
+        .await,
+    );
+    let in_doc = env.upload(&env.owner, "d.txt", b"1").await;
+    let on_ticket = env.upload(&env.owner, "t.txt", b"22").await;
+    let in_message = env.upload(&env.owner, "m.txt", b"333").await;
+    env.upload(&env.owner, "u.txt", b"4444").await;
+    let removed = env.upload(&env.owner, "r.txt", b"55555").await;
+    let in_page = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!("/v1/docs/{page}/files"),
+            Some(json!({"fileId": in_doc})),
+        )
+        .await;
+    assert_eq!(in_page.status, StatusCode::OK, "{}", in_page.body);
+    created(
+        env.send(
+            &env.owner,
+            "POST",
+            &format!("/v1/tickets/{ticket}/attachments"),
+            Some(json!({"fileId": on_ticket})),
+        )
+        .await,
+    );
+    created(
+        env.send(
+            &env.owner,
+            "POST",
+            &format!("/v1/conversations/{channel}/messages"),
+            Some(json!({"bodyMd": "a file", "fileIds": [in_message]})),
+        )
+        .await,
+    );
+    // Named by a message as well as by the Ticket: counted once, as the Ticket's.
+    sqlx::query(
+        "INSERT INTO penfii.message_attachments (id, message_id, file_id)
+         SELECT gen_random_uuid(), message_id, $1 FROM penfii.message_attachments LIMIT 1",
+    )
+    .bind(on_ticket)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let dropped = env
+        .send(&env.owner, "DELETE", &format!("/v1/files/{removed}"), None)
+        .await;
+    assert!(dropped.status.is_success(), "{}", dropped.body);
+    let other = common::add_workspace(&env.pool, env.owner.id, "Elsewhere").await;
+    sqlx::query("UPDATE penfii.files SET workspace_id = $1 WHERE id = $2")
+        .bind(other)
+        .bind(env.upload(&env.owner, "o.txt", b"666666").await)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+
+    let path = format!("/v1/workspaces/{}/storage", env.ws);
+    let refused = env.send(&member, "GET", &path, None).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    let storage = env.send(&env.owner, "GET", &path, None).await;
+    assert_eq!(storage.status, StatusCode::OK, "{}", storage.body);
+    let uses = |body: &Value| -> Vec<(String, i64, i64)> {
+        body["files"]["byUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| {
+                (
+                    one["use"].as_str().unwrap().to_string(),
+                    one["count"].as_i64().unwrap(),
+                    one["bytes"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let expected = |pending: (i64, i64)| {
+        [
+            ("DOC", 1, 1),
+            ("TICKET", 1, 2),
+            ("MESSAGE", 1, 3),
+            ("UNBOUND", 1, 4),
+            ("REMOVED_PENDING", pending.0, pending.1),
+        ]
+        .map(|(name, count, bytes)| (name.to_string(), count, bytes))
+        .to_vec()
+    };
+    assert_eq!(uses(&storage.body), expected((1, 5)));
+    assert_eq!(storage.body["files"]["totalCount"], 5);
+    assert_eq!(storage.body["files"]["totalBytes"], 15);
+    assert!(storage.body["limits"]["fileMaxBytes"].is_i64());
+    assert!(storage.body["limits"]["spaceCleanupDays"].is_null());
+
+    let report = penfii_core::files::server_storage(&env.pool).await.unwrap();
+    assert_eq!(report["deletionPending"], json!({"count": 1, "bytes": 5}));
+    assert!(report["databaseBytes"].as_i64().unwrap() > 0);
+    assert_eq!(report["largestTables"].as_array().unwrap().len(), 15);
+    let elsewhere: Vec<&Value> = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["workspace"] == "Elsewhere")
+        .collect();
+    assert_eq!(elsewhere.len(), 1);
+    assert_eq!(elsewhere[0]["bytes"], 6);
+    // A removed file is not listed as taking space: only the line about waiting ones counts it.
+    let listed: i64 = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["count"].as_i64().unwrap())
+        .sum();
+    assert_eq!(listed, 5);
+
+    // Once the object is gone the removed file is no longer counted.
+    env.settle_storage().await;
+    let after = env.send(&env.owner, "GET", &path, None).await;
+    assert_eq!(uses(&after.body), expected((0, 0)));
+}
+
+/// Waits, without a clock, until `count` sessions of this database wait for a lock.
+async fn lock_waiters(pool: &PgPool, count: i64) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting >= count {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A channel with one message that carries one file: the channel's conversation, the message and the file.
+async fn message_with_file(env: &Env) -> (String, Uuid) {
+    let channel = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/channels", env.ws),
+            Some(json!({"name": "general", "visibility": "PUBLIC"})),
+        )
+        .await;
+    assert_eq!(channel.status, StatusCode::CREATED, "{}", channel.body);
+    let file = env.upload(&env.owner, "f.txt", b"f").await;
+    let sent = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!(
+                "/v1/conversations/{}/messages",
+                channel.body["id"].as_str().unwrap()
+            ),
+            Some(json!({"bodyMd": "a file", "fileIds": [file]})),
+        )
+        .await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    (sent.body["id"].as_str().unwrap().to_string(), file)
+}
+
+async fn delete_message(env: &Env, message: &str, key: &str) -> Reply {
+    let request = common::request(
+        "DELETE",
+        &format!("/v1/messages/{message}"),
+        Some(&env.owner.cookie),
+        Some(key),
+        None,
+    );
+    common::send(&env.app, request).await
+}
+
+/// PFI-266 review: the delete has retired the file but not committed. A Doc that links the file must wait for it and
+/// then be refused, not keep a link to an object that is about to be deleted.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_new_doc_cannot_take_a_file_a_message_delete_is_retiring(pool: PgPool) {
+    let env = setup(pool).await;
+    let (message, file) = message_with_file(&env).await;
+    let mut hold = env.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE penfii.conversation_changes IN EXCLUSIVE MODE")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let docs = format!("/v1/workspaces/{}/docs", env.ws);
+    let body = json!({"title": "late", "visibility": "WORKSPACE",
+        "contentMd": format!("[f.txt](penfii:file/{file})")});
+    let (deleted, created, ()) = tokio::join!(
+        delete_message(&env, &message, "one"),
+        async {
+            lock_waiters(&env.pool, 1).await;
+            env.send(&env.owner, "POST", &docs, Some(body)).await
+        },
+        async {
+            lock_waiters(&env.pool, 2).await;
+            hold.commit().await.unwrap();
+        }
+    );
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert_eq!(
+        created.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        created.body
+    );
+    assert_eq!(created.body["code"], "file_unusable");
+    let linked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM penfii.doc_page_files WHERE file_id = $1")
+            .bind(file)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(linked, 0);
+    assert!(env.file_row(file).await.0);
+}
+
+/// PFI-266 review: a second delete at the same time, and the first one sent again, ask for the object's removal once.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn deleting_a_message_twice_removes_its_file_once(pool: PgPool) {
+    let env = setup(pool).await;
+    let (message, file) = message_with_file(&env).await;
+    let mut hold = env.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE penfii.conversation_changes IN EXCLUSIVE MODE")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let (first, second, ()) = tokio::join!(
+        delete_message(&env, &message, "one"),
+        async {
+            lock_waiters(&env.pool, 1).await;
+            delete_message(&env, &message, "two").await
+        },
+        async {
+            lock_waiters(&env.pool, 2).await;
+            hold.commit().await.unwrap();
+        }
+    );
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert!(!second.status.is_server_error(), "{}", second.body);
+    let again = delete_message(&env, &message, "one").await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    let asked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.domain_events WHERE event_kind = 'storage.file_delete'",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(asked, 1);
+    assert!(env.file_row(file).await.0);
 }

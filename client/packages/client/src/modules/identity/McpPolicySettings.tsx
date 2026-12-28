@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
-import { QueryError } from '../../ui/QueryError'
+import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
+import { QueryError, lostRead } from '../../ui/QueryError'
 import { isApiError, type McpPolicy, type McpPolicyInput } from '@penfii/api-client'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { useReauth } from './reauth'
 import { Button } from '../../design/ui'
 
@@ -55,9 +55,9 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
     if (data) setDraft((current) => (current && current.workspaceId === data.workspaceId && edited(current) ? current : draftOf(data)))
   }, [policy.data])
 
-  if (info.isError) return <QueryError query={info} compact />
+  if (lostRead(info)) return <QueryError query={info} compact />
   if (!enabled && !info.isPending) return whenOff ?? null
-  if (policy.isError) return <QueryError query={policy} compact />
+  if (lostRead(policy)) return <QueryError query={policy} compact />
   // The checkboxes are a copy of what was read: with nothing held (refused, or being read again after it), none is shown.
   if (!enabled || !draft || !policy.data) return null
   const current = draft
@@ -93,7 +93,7 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
       <ul className="plain-list">
         {FLAGS.map((flag) => (
           <li key={flag.key}>
-            <label>
+            <label className="check-line">
               <input
                 type="checkbox"
                 disabled={!canEdit}

@@ -3,7 +3,7 @@ import { QueryError } from '../../ui/QueryError'
 import { useQuery } from '@tanstack/react-query'
 import { Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { TeamMembersPanel } from '../spaces/TeamMembersPanel'
 
 export function TeamMembersSection({ workspaceId }: { workspaceId: string }) {

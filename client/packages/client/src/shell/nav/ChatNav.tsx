@@ -2,7 +2,7 @@ import { createContext,useContext,useEffect,useLayoutEffect,useRef,useState,type
 import { createPortal } from 'react-dom'
 import type { Channel,Dm,Space } from '@penfii/contracts'
 import { NavLink, useNavigate, useParams } from 'react-router'
-import { Avatar,Button,Dialog,useDismiss } from '../../design/ui'
+import { Button,Dialog,useDismiss } from '../../design/ui'
 import {
 createSection,
 deleteSection,
@@ -26,12 +26,14 @@ import { ArchivedChannelsGroup } from './ArchivedChannelsGroup'
 import { useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
 import { useCreate } from '../create'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { FavoriteMenuItem } from '../../modules/personal/SavedButtons'
 import { floatingMenuPosition } from '../../design/floatingPosition'
 import { chatFoldKey } from '../layoutPrefs'
 import { SidebarSection, type SectionAdd, type SidebarSectionState } from './SidebarSection'
+import { PersonAvatar } from '../../modules/people/faces'
+import { lostRead } from '../../ui/QueryError'
 
 function historyDms(space: Space | undefined): Dm[] {
   return (space?.dms ?? []).filter((dm) => dm.lastMessageSeq == null || dm.lastMessageSeq > 0)
@@ -121,7 +123,7 @@ function Fold({
 }
 
 /** The Chat section of the side list. Each list keeps its own drag state (see `DragScope`). */
-export function ChatNav(props: { workspaceId: string; space: Space | undefined }) {
+export function ChatNav(props: { workspaceId: string; space: Space | undefined; loading?: boolean }) {
   return (
     <DragScope>
       <ChatNavBody {...props} />
@@ -129,7 +131,7 @@ export function ChatNav(props: { workspaceId: string; space: Space | undefined }
   )
 }
 
-function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space | undefined }) {
+function ChatNavBody({ workspaceId, space, loading = false }: { workspaceId: string; space: Space | undefined; loading?: boolean }) {
   const { t, locale } = useI18n()
   const drag = useDrag()
   const { conversationId: openId } = useParams()
@@ -143,6 +145,8 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
   const projectChannels = allChannels.filter((channel) => channel.projectId && !isArchivedChannel(channel, space?.projects ?? []))
   const projectName = (id: string | null) => space?.projects.find((project) => project.id === id)?.name ?? ''
   const dms = historyDms(space)
+  // "None" is said only of a list that has been read: until then it is loading, and a failed read is said by the side list's own line.
+  const emptyLine = (text: string) => (space ? <p className="tree-empty">{text}</p> : loading ? <p className="tree-empty" role="status">{t('loading')}</p> : null)
   const [layout, setLayout] = useState<ChatSections>(() => loadSections(workspaceId))
   const [naming, setNaming] = useState(false)
   const [draftName, setDraftName] = useState('')
@@ -215,7 +219,7 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
     <>
       {naming ? (
         <form
-          className="section-name"
+          className="section-name stack"
           onSubmit={(event) => {
             event.preventDefault()
             commit(createSection(layout, draftName))
@@ -266,7 +270,7 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
           >
             {renaming === section.id ? (
               <form
-                className="section-name"
+                className="section-name stack"
                 onSubmit={(event) => {
                   event.preventDefault()
                   commit(renameSection(layout, section.id, renameText))
@@ -301,7 +305,7 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
         )
       })}
       <Fold id={`${workspaceId}:channels`} title={t('shell.chat.channels')} add={channelAdd} current={openChannelIn(freeChannels)} badge={freeChannels.reduce((sum, channel) => sum + channel.unreadCount, 0)}>
-        {freeChannels.length === 0 && archivedChannels.length === 0 ? <p className="tree-empty">{t('tree.emptyChannels')}</p> : null}
+        {freeChannels.length === 0 && archivedChannels.length === 0 ? emptyLine(t('tree.emptyChannels')) : null}
         <ChannelList
           channels={freeChannels}
           currentId={openId}
@@ -339,7 +343,7 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
         canManageSettings={(channel) => canManageChannelSettings(channel, workspaceRole, space?.projects.find((item) => item.id === channel.projectId))}
       />
       <Fold id={`${workspaceId}:dms`} title={t('shell.chat.dms')} add={dmAdd} current={(() => { const dm = freeDms.find((item) => item.conversationId === openId); return dm ? dmRow(dm) : undefined })()} badge={freeDms.reduce((sum, dm) => sum + dm.unreadCount, 0)}>
-        {freeDms.length === 0 ? <p className="tree-empty">{t('tree.emptyDms')}</p> : null}
+        {freeDms.length === 0 ? emptyLine(t('tree.emptyDms')) : null}
         <ul className="conv-list">
           {freeDms.map((dm) => (
             <ConversationSlot key={dm.id} conversationId={dm.conversationId} onDrop={() => { if (drag.current?.kind === 'conversation') place(drag.current.id, null) }}>
@@ -457,8 +461,8 @@ function ChannelList({
           type="search"
           className="tree-filter"
           value={filter}
-          placeholder={t('shell.chat.filter', { total: String(channels.length) })}
-          aria-label={t('shell.chat.filter', { total: String(channels.length) })}
+          placeholder={t('shell.chat.filter', { total: channels.length })}
+          aria-label={t('shell.chat.filter', { total: channels.length })}
           onChange={(event) => setFilter(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Escape' && filter !== '') {
@@ -533,7 +537,7 @@ function FavoriteConversations({ workspaceId, space, sections, projectName }: { 
     if (missing) void queryClient.invalidateQueries({ queryKey: queryKeys.favorites(workspaceId) })
   }, [missing, queryClient, workspaceId])
   if (!favorites.data) {
-    if (favorites.isError) {
+    if (lostRead(favorites)) {
       return (
         <p className="tree-empty" role="alert">
           {t('saved.favorites.loadError')}{' '}
@@ -676,7 +680,7 @@ function SectionMenu({ onRename, onDelete }: { onRename: () => void; onDelete: (
 }
 
 export function ChannelLink({ workspaceId, channel, to, context, canManageSettings = false }: { workspaceId: string; channel: Channel; to?: string; context?: string; canManageSettings?: boolean }) {
-  const { t } = useI18n()
+  const { t, num } = useI18n()
   const navigate = useNavigate()
   const destination = to ?? `/w/${workspaceId}/c/${channel.conversationId}`
   return (
@@ -685,7 +689,7 @@ export function ChannelLink({ workspaceId, channel, to, context, canManageSettin
       <NavLink className="tree-link channel-row" to={destination} title={context && context !== channel.name ? `#${channel.name} · ${context}` : `#${channel.name}`}>
         <span className="hash">#</span>
         <span className="tree-name nav-name">{channel.name}{context && context !== channel.name ? <small className="tree-context"> · {context}</small> : null}</span>
-        {channel.unreadCount > 0 ? <span className="unread-count">{channel.unreadCount}</span> : null}
+        {channel.unreadCount > 0 ? <span className="unread-count">{num(channel.unreadCount)}</span> : null}
       </NavLink>
       {canManageSettings ? <button type="button" className="channel-settings-trigger" aria-label={t('channel.settings')} title={t('channel.settings')} onClick={() => { void navigate(`${destination}?settings=1`) }}>⚙</button> : null}
     </>
@@ -693,17 +697,19 @@ export function ChannelLink({ workspaceId, channel, to, context, canManageSettin
 }
 
 function DmLink({ workspaceId, dm, locale, fallback }: { workspaceId: string; dm: Dm; locale: string; fallback: string }) {
+  const { num } = useI18n()
   const name = dm.peers.map((peer) => peer.displayName).join(', ') || fallback
   return (
     <NavLink className="conv-row" to={`/w/${workspaceId}/c/${dm.conversationId}`} title={name}>
-      <Avatar name={name} />
+      {/* One other person has a face; a group keeps its letters. */}
+      <PersonAvatar userId={dm.peers.length === 1 ? dm.peers[0].id : undefined} name={name} initial />
       <span className="conv-copy">
         <strong>{name}</strong>
         {dm.lastMessagePreview ? <small>{dm.lastMessagePreview}</small> : null}
       </span>
       <span className="conv-meta">
         {dm.lastMessageAt ? <time dateTime={dm.lastMessageAt}>{formatMessageTime(dm.lastMessageAt, locale)}</time> : null}
-        {dm.unreadCount > 0 ? <span className="unread-count">{dm.unreadCount}</span> : null}
+        {dm.unreadCount > 0 ? <span className="unread-count">{num(dm.unreadCount)}</span> : null}
       </span>
     </NavLink>
   )

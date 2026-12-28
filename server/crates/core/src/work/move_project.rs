@@ -197,25 +197,139 @@ pub async fn move_to_project(
             "the Ticket changed; read it again",
         ));
     }
-    let archived: bool =
-        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id=$1")
-            .bind(target)
-            .fetch_one(&mut *tx)
-            .await?;
-    if archived {
-        return Err(CoreError::conflict(
-            "target_project_archived",
-            "the target project is archived",
+    crate::project_role::require_target_unarchived(&mut tx, target).await?;
+
+    let (plan, needs, loss) =
+        plan(&mut tx, actor_id, &input, workspace, source_project, &root).await?;
+    let mut notes: Vec<String> = Vec::new();
+    if plan.tickets.iter().any(|t| t.channel_id.is_some()) {
+        notes.push("channel_cleared".into());
+    }
+    let refs = |new_keys: &HashMap<Uuid, String>| -> Vec<MovedRef> {
+        plan.tickets
+            .iter()
+            .map(|t| MovedRef {
+                id: t.id,
+                old_key: t.key.clone(),
+                new_key: new_keys.get(&t.id).cloned().unwrap_or_default(),
+                title: t.title.clone(),
+            })
+            .collect()
+    };
+    let mut result = MoveResult {
+        dry_run: input.dry_run,
+        source_project_id: source_project,
+        target_project_id: target,
+        tickets: refs(&HashMap::new()),
+        needs,
+        loss,
+        notes,
+        ticket: None,
+    };
+    if input.dry_run {
+        return Ok((result, Vec::new()));
+    }
+    if !result.needs.is_empty() {
+        return Err(CoreError::rule_extra(
+            "mapping_required",
+            "the target needs choices before the move",
+            extra("needs", json!(result.needs)),
+        ));
+    }
+    if !result.loss.is_empty() && !input.acknowledge_loss {
+        return Err(CoreError::rule_extra(
+            "confirmation_required",
+            "the move drops Sprint, Milestone or pin links; acknowledge the loss",
+            extra("loss", json!(result.loss)),
         ));
     }
 
-    // The set that moves.
+    let moved = execute(&mut tx, actor_id, &input, &plan).await?;
+    result
+        .notes
+        .extend(on_tickets_moved(&mut tx, actor_id, &moved.triples).await?);
+    result.tickets = refs(&moved.new_keys);
+    result.ticket = moved.root;
+    platform::finish(&mut tx, workspace, actor_id, idem, 200, &result).await?;
+    tx.commit().await?;
+    Ok((result, moved.notices))
+}
+
+/// What a move would do and what it needs from the caller, read and mapped under the command's locks.
+struct Plan {
+    workspace: Uuid,
+    source_project: Uuid,
+    target: Uuid,
+    root_id: Uuid,
+    tickets: Vec<Ticket>,
+    set_ids: Vec<Uuid>,
+    states: Vec<TargetState>,
+    status_to: HashMap<Uuid, Uuid>,
+    type_to: HashMap<Uuid, Option<Uuid>>,
+    label_to: HashMap<Uuid, Option<Uuid>>,
+    target_unit: String,
+    keep_estimate: bool,
+    clear_assignees: HashSet<Uuid>,
+}
+
+/// What the move wrote.
+struct Moved {
+    notices: Vec<ChangeNotice>,
+    new_keys: HashMap<Uuid, String>,
+    triples: Vec<(Uuid, Uuid, Uuid)>,
+    root: Option<Ticket>,
+}
+
+/// Reads the set that moves and maps it onto the target. Refuses what no choice of the caller's can mend; what a
+/// choice can is returned as needs, and what the move would drop as loss.
+async fn plan(
+    tx: &mut PgConnection,
+    actor_id: Uuid,
+    input: &MoveInput,
+    workspace: Uuid,
+    source_project: Uuid,
+    root: &Ticket,
+) -> Result<(Plan, Vec<MoveNeed>, Vec<MoveLoss>), CoreError> {
+    let target = input.target_project_id;
+    let (set_ids, tickets) = moving_set(tx, actor_id, input, root).await?;
+    let mut needs: Vec<MoveNeed> = Vec::new();
+    let (states, status_to) = map_statuses(tx, input, &tickets, &mut needs).await?;
+    let type_to = map_types(tx, input, &tickets, &mut needs).await?;
+    let label_to = map_labels(tx, input, &tickets, &mut needs).await?;
+    let (target_unit, keep_estimate) = map_estimate(tx, input, &tickets, &mut needs).await?;
+    let clear_assignees = assignees_to_clear(tx, input, &tickets, &mut needs).await?;
+    let loss = losses(tx, source_project, &tickets).await?;
+    let plan = Plan {
+        workspace,
+        source_project,
+        target,
+        root_id: root.id,
+        tickets,
+        set_ids,
+        states,
+        status_to,
+        type_to,
+        label_to,
+        target_unit,
+        keep_estimate,
+        clear_assignees,
+    };
+    Ok((plan, needs, loss))
+}
+
+/// The root alone, or with its whole subtree, each Ticket locked and one the actor may see.
+async fn moving_set(
+    tx: &mut PgConnection,
+    actor_id: Uuid,
+    input: &MoveInput,
+    root: &Ticket,
+) -> Result<(Vec<Uuid>, Vec<Ticket>), CoreError> {
     let descendants: Vec<(Uuid, bool)> = sqlx::query_as(
         "WITH RECURSIVE d AS (SELECT id FROM penfii.tickets WHERE parent_id=$1 AND purged_at IS NULL
            UNION SELECT t.id FROM penfii.tickets t JOIN d ON t.parent_id=d.id WHERE t.purged_at IS NULL)
          SELECT t.id, t.trashed_at IS NOT NULL FROM penfii.tickets t JOIN d USING (id) ORDER BY t.created_at, t.id",
     )
-    .bind(ticket_id)
+    .bind(root.id)
     .fetch_all(&mut *tx)
     .await?;
     let mode = input.hierarchy_mode.as_deref();
@@ -267,8 +381,8 @@ pub async fn move_to_project(
         .fetch_one(&mut *tx)
         .await?;
         let mut value = ticket(row);
-        attach_labels(&mut tx, &mut value).await?;
-        if !channel_allowed(&mut tx, value.channel_id, actor_id).await? {
+        attach_labels(tx, &mut value).await?;
+        if !channel_allowed(tx, value.channel_id, actor_id).await? {
             return Err(CoreError::NotFound);
         }
         if let Some(channel) = value.channel_id {
@@ -287,7 +401,17 @@ pub async fn move_to_project(
         tickets.push(value);
     }
 
-    // Mapping.
+    Ok((set_ids, tickets))
+}
+
+/// A target state for every state of the set, open staying open and closed staying closed.
+async fn map_statuses(
+    tx: &mut PgConnection,
+    input: &MoveInput,
+    tickets: &[Ticket],
+    needs: &mut Vec<MoveNeed>,
+) -> Result<(Vec<TargetState>, HashMap<Uuid, Uuid>), CoreError> {
+    let target = input.target_project_id;
     let states: Vec<TargetState> = sqlx::query(
         "SELECT id,name,category,is_initial FROM penfii.workflow_statuses WHERE project_id=$1 AND retired_at IS NULL ORDER BY position,id",
     )
@@ -299,10 +423,9 @@ pub async fn move_to_project(
         Ok(TargetState { id: r.try_get("id")?, name: r.try_get("name")?, category: r.try_get("category")?, initial: r.try_get("is_initial")? })
     })
     .collect::<Result<_, _>>()?;
-    let mut needs: Vec<MoveNeed> = Vec::new();
     let mut status_to: HashMap<Uuid, Uuid> = HashMap::new();
     let mut seen: HashSet<Uuid> = HashSet::new();
-    for t in &tickets {
+    for t in tickets {
         if !seen.insert(t.status_id) {
             continue;
         }
@@ -364,13 +487,22 @@ pub async fn move_to_project(
                 .collect(),
         });
     }
-    // Types.
+    Ok((states, status_to))
+}
+
+async fn map_types(
+    tx: &mut PgConnection,
+    input: &MoveInput,
+    tickets: &[Ticket],
+    needs: &mut Vec<MoveNeed>,
+) -> Result<HashMap<Uuid, Option<Uuid>>, CoreError> {
+    let target = input.target_project_id;
     let target_types: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,name FROM penfii.ticket_types WHERE project_id=$1 AND retired_at IS NULL ORDER BY name,id")
         .bind(target)
         .fetch_all(&mut *tx)
         .await?;
     let mut type_to: HashMap<Uuid, Option<Uuid>> = HashMap::new();
-    for t in &tickets {
+    for t in tickets {
         let Some(kind) = &t.ticket_type else { continue };
         if type_to.contains_key(&kind.id)
             || needs
@@ -412,7 +544,16 @@ pub async fn move_to_project(
             });
         }
     }
-    // Labels.
+    Ok(type_to)
+}
+
+async fn map_labels(
+    tx: &mut PgConnection,
+    input: &MoveInput,
+    tickets: &[Ticket],
+    needs: &mut Vec<MoveNeed>,
+) -> Result<HashMap<Uuid, Option<Uuid>>, CoreError> {
+    let target = input.target_project_id;
     let target_labels: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,name FROM penfii.labels WHERE project_id=$1 AND retired_at IS NULL ORDER BY name,id")
         .bind(target)
         .fetch_all(&mut *tx)
@@ -459,7 +600,17 @@ pub async fn move_to_project(
             });
         }
     }
-    // Estimate unit.
+    Ok(label_to)
+}
+
+/// The target's estimate unit, and whether the values are kept under it.
+async fn map_estimate(
+    tx: &mut PgConnection,
+    input: &MoveInput,
+    tickets: &[Ticket],
+    needs: &mut Vec<MoveNeed>,
+) -> Result<(String, bool), CoreError> {
+    let target = input.target_project_id;
     let target_unit: String =
         sqlx::query_scalar("SELECT estimate_unit FROM penfii.projects WHERE id=$1")
             .bind(target)
@@ -500,14 +651,24 @@ pub async fn move_to_project(
             }
         }
     }
-    // Assignees.
+    Ok((target_unit, keep_estimate))
+}
+
+/// The assignees who cannot see the target.
+async fn assignees_to_clear(
+    tx: &mut PgConnection,
+    input: &MoveInput,
+    tickets: &[Ticket],
+    needs: &mut Vec<MoveNeed>,
+) -> Result<HashSet<Uuid>, CoreError> {
+    let target = input.target_project_id;
     let mut clear_assignees: HashSet<Uuid> = HashSet::new();
     for user in tickets
         .iter()
         .filter_map(|t| t.assignee_id)
         .collect::<HashSet<_>>()
     {
-        if !crate::access::in_share_scope(&mut tx, target, None, user).await? {
+        if !crate::access::in_share_scope(tx, target, None, user).await? {
             clear_assignees.insert(user);
         }
     }
@@ -525,9 +686,17 @@ pub async fn move_to_project(
         });
     }
 
-    // What the move loses.
+    Ok(clear_assignees)
+}
+
+/// The Sprint, Milestone and pin links the move drops.
+async fn losses(
+    tx: &mut PgConnection,
+    source_project: Uuid,
+    tickets: &[Ticket],
+) -> Result<Vec<MoveLoss>, CoreError> {
     let mut loss: Vec<MoveLoss> = Vec::new();
-    for t in &tickets {
+    for t in tickets {
         let sprints: Vec<String> = sqlx::query_scalar(
             "SELECT s.name FROM penfii.sprint_assignments a JOIN penfii.sprints s ON s.id=a.sprint_id WHERE a.ticket_id=$1 AND a.ended_at IS NULL",
         )
@@ -563,53 +732,37 @@ pub async fn move_to_project(
             });
         }
     }
-    let mut notes: Vec<String> = Vec::new();
-    if tickets.iter().any(|t| t.channel_id.is_some()) {
-        notes.push("channel_cleared".into());
-    }
-    let refs = |new_keys: &HashMap<Uuid, String>| -> Vec<MovedRef> {
-        tickets
-            .iter()
-            .map(|t| MovedRef {
-                id: t.id,
-                old_key: t.key.clone(),
-                new_key: new_keys.get(&t.id).cloned().unwrap_or_default(),
-                title: t.title.clone(),
-            })
-            .collect()
-    };
-    let mut result = MoveResult {
-        dry_run: input.dry_run,
-        source_project_id: source_project,
-        target_project_id: target,
-        tickets: refs(&HashMap::new()),
-        needs,
-        loss,
-        notes,
-        ticket: None,
-    };
-    if input.dry_run {
-        return Ok((result, Vec::new()));
-    }
-    if !result.needs.is_empty() {
-        return Err(CoreError::rule_extra(
-            "mapping_required",
-            "the target needs choices before the move",
-            extra("needs", json!(result.needs)),
-        ));
-    }
-    if !result.loss.is_empty() && !input.acknowledge_loss {
-        return Err(CoreError::rule_extra(
-            "confirmation_required",
-            "the move drops Sprint, Milestone or pin links; acknowledge the loss",
-            extra("loss", json!(result.loss)),
-        ));
-    }
+    Ok(loss)
+}
 
-    // Execute.
+/// Writes the planned move; the caller has refused a plan that still needs a choice.
+async fn execute(
+    tx: &mut PgConnection,
+    actor_id: Uuid,
+    input: &MoveInput,
+    plan: &Plan,
+) -> Result<Moved, CoreError> {
+    let &Plan {
+        workspace,
+        source_project,
+        target,
+        keep_estimate,
+        ref tickets,
+        ref set_ids,
+        ref status_to,
+        ref type_to,
+        ref label_to,
+        ref target_unit,
+        ref clear_assignees,
+        ..
+    } = plan;
+    let mode = input.hierarchy_mode.as_deref();
     let command_id = Uuid::new_v4();
-    let target_cats: HashMap<Uuid, String> =
-        states.iter().map(|s| (s.id, s.category.clone())).collect();
+    let target_cats: HashMap<Uuid, String> = plan
+        .states
+        .iter()
+        .map(|s| (s.id, s.category.clone()))
+        .collect();
     let mut notices: Vec<ChangeNotice> = Vec::new();
     let mut new_keys: HashMap<Uuid, String> = HashMap::new();
     let mut moved_triples: Vec<(Uuid, Uuid, Uuid)> = Vec::new();
@@ -618,7 +771,7 @@ pub async fn move_to_project(
     // Children that stay behind become independent Tasks (before the parent leaves).
     if mode == Some("DETACH") {
         let direct: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM penfii.tickets WHERE parent_id=$1 AND purged_at IS NULL ORDER BY created_at,id")
-            .bind(root.id)
+            .bind(plan.root_id)
             .fetch_all(&mut *tx)
             .await?;
         for child in direct {
@@ -626,9 +779,9 @@ pub async fn move_to_project(
                 .bind(child)
                 .execute(&mut *tx)
                 .await?;
-            let after = load_readable_ticket_any(&mut tx, child).await?;
-            save_snapshot(&mut tx, &after, actor_id, command_id, None).await?;
-            let (seq, _) = record_change(&mut tx, &after, actor_id, command_id, "ticket.updated", json!({"ticketId": child, "revisionNo": after.revision_no, "reason": "parent_moved"})).await?;
+            let after = load_readable_ticket_any(tx, child).await?;
+            save_snapshot(tx, &after, actor_id, command_id, None).await?;
+            let (seq, _) = record_change(tx, &after, actor_id, command_id, "ticket.updated", json!({"ticketId": child, "revisionNo": after.revision_no, "reason": "parent_moved"})).await?;
             notices.push(ChangeNotice::Ticket {
                 project_id: source_project,
                 change_seq: seq,
@@ -640,14 +793,14 @@ pub async fn move_to_project(
         }
     }
 
-    for old in &tickets {
+    for old in tickets {
         let counter = sqlx::query("UPDATE penfii.projects SET ticket_seq=ticket_seq+1 WHERE id=$1 RETURNING ticket_prefix,ticket_seq")
             .bind(target)
             .fetch_one(&mut *tx)
             .await?;
         let prefix: String = counter.try_get("ticket_prefix")?;
         let sequence: i64 = counter.try_get("ticket_seq")?;
-        let new_key = crate::ticket_key::format_key(&prefix, sequence);
+        let new_key = crate::work::ticket_key::format_key(&prefix, sequence);
         sqlx::query("INSERT INTO penfii.ticket_key_aliases(workspace_id,alias_key,ticket_id,from_project_id,moved_by) VALUES($1,upper($2),$3,$4,$5)")
             .bind(workspace)
             .bind(&old.key)
@@ -663,7 +816,7 @@ pub async fn move_to_project(
                 .fetch_one(&mut *tx)
                 .await?;
         if target_cats[&to_status] != old_category {
-            check_system_rules(&mut tx, old, &target_cats[&to_status]).await?;
+            check_system_rules(tx, old, &target_cats[&to_status]).await?;
         }
         // Sprint accounting while the Ticket still has its old state and estimate.
         let open: Vec<Uuid> = sqlx::query_scalar(
@@ -677,7 +830,7 @@ pub async fn move_to_project(
                 .bind(assignment)
                 .execute(&mut *tx)
                 .await?;
-            crate::planning::snapshot_assignment_end(&mut tx, assignment).await?;
+            crate::planning::snapshot_assignment_end(tx, assignment).await?;
         }
         sqlx::query("DELETE FROM penfii.ticket_milestones WHERE ticket_id=$1")
             .bind(old.id)
@@ -692,7 +845,7 @@ pub async fn move_to_project(
             .bind(old.id)
             .execute(&mut *tx)
             .await?;
-        crate::planning::append_order(&mut tx, target, old.id).await?;
+        crate::planning::append_order(tx, target, old.id).await?;
         sqlx::query("UPDATE penfii.ticket_dependencies SET project_id=$2 WHERE successor_id=$1")
             .bind(old.id)
             .bind(target)
@@ -703,9 +856,9 @@ pub async fn move_to_project(
             .as_ref()
             .and_then(|k| type_to.get(&k.id).copied().flatten());
         let assignee = old.assignee_id.filter(|u| !clear_assignees.contains(u));
-        let detached_root = old.id == root.id && mode == Some("DETACH");
+        let detached_root = old.id == plan.root_id && mode == Some("DETACH");
         let (estimate_value, estimate_unit) = match &old.estimate {
-            Some(e) if e.unit == target_unit => (Some(e.value.clone()), Some(e.unit.clone())),
+            Some(e) if e.unit == *target_unit => (Some(e.value.clone()), Some(e.unit.clone())),
             Some(e) if keep_estimate => (Some(e.value.clone()), Some(target_unit.clone())),
             _ => (None, None),
         };
@@ -735,11 +888,11 @@ pub async fn move_to_project(
                 .execute(&mut *tx)
                 .await?;
         }
-        let after = load_readable_ticket_any(&mut tx, old.id).await?;
-        save_snapshot(&mut tx, &after, actor_id, command_id, None).await?;
+        let after = load_readable_ticket_any(tx, old.id).await?;
+        save_snapshot(tx, &after, actor_id, command_id, None).await?;
         // The source Project's feed and activity learn only that the Ticket left, under its old key.
         let out_seq = project_change(
-            &mut tx,
+            tx,
             source_project,
             old.id,
             after.revision_no,
@@ -756,7 +909,7 @@ pub async fn move_to_project(
                            "oldKey": old.key, "newKey": new_key, "fromStatusId": old.status_id, "toStatusId": to_status,
                            "subtreeIds": set_ids});
         let (seq, _) = record_change(
-            &mut tx,
+            tx,
             &after,
             actor_id,
             command_id,
@@ -782,18 +935,16 @@ pub async fn move_to_project(
         });
         moved_triples.push((old.id, source_project, target));
         new_keys.insert(old.id, new_key);
-        if old.id == root.id {
+        if old.id == plan.root_id {
             root_after = Some(after);
         }
     }
-    result
-        .notes
-        .extend(on_tickets_moved(&mut tx, actor_id, &moved_triples).await?);
-    result.tickets = refs(&new_keys);
-    result.ticket = root_after;
-    platform::finish(&mut tx, workspace, actor_id, idem, 200, &result).await?;
-    tx.commit().await?;
-    Ok((result, notices))
+    Ok(Moved {
+        notices,
+        new_keys,
+        triples: moved_triples,
+        root: root_after,
+    })
 }
 
 /// A live or archived Ticket by id, whatever Project it is in now (the caller holds the locks and the rights).

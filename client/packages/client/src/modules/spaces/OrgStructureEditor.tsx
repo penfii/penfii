@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from 'react'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { TypedDialog } from '../../ui/TypedDialog'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Department, Team } from '@penfii/contracts'
@@ -7,7 +7,7 @@ import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { Badge, Button, Field, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { applyMoves, stageMove, subtreeIds, type OrgMove } from './orgTree'
 import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
 
@@ -16,6 +16,7 @@ type Drag = { kind: 'team' | 'department'; id: string }
 /** Why a move was refused, in words for the person editing. */
 function failureReason(caught: unknown, t: ReturnType<typeof useI18n>['t']): string {
   if (isApiError(caught)) {
+    if (caught.code === 'version_conflict') return t('conflict.reloaded')
     if (caught.code === 'department_cycle') return t('orgEdit.reason.cycle')
     if (caught.code === 'department_too_deep') return t('orgEdit.reason.deep')
     if (caught.code === 'team_archived') return t('orgEdit.reason.archived')
@@ -107,7 +108,7 @@ export function OrgStructureEditor({
       try {
         if (move.kind === 'department') {
           const current = departments.find((department) => department.id === move.id)
-          if (current) await api.updateDepartment(workspaceId, move.id, { name: current.name, parentId: move.to })
+          if (current) await api.updateDepartment(workspaceId, move.id, { name: current.name, parentId: move.to, expected: { name: move.name, parentId: move.from } })
         } else {
           await api.placeTeam(workspaceId, move.id, move.to)
         }
@@ -229,8 +230,8 @@ export function OrgStructureEditor({
       {messages.length > 0 ? <ul className="plain-list" role="alert">{messages.map((message) => <li key={message} className="form-error">{message}</li>)}</ul> : null}
       {applied ? <p className="hint" role="status">{t('orgEdit.applied')}</p> : null}
       {moves.length > 0 ? (
-        <div className="org-edit-changes" role="group" aria-label={t('orgEdit.changes', { count: String(moves.length) })}>
-          <strong>{t('orgEdit.changes', { count: String(moves.length) })}</strong>
+        <div className="org-edit-changes" role="group" aria-label={t('orgEdit.changes', { count: moves.length })}>
+          <strong>{t('orgEdit.changes', { count: moves.length })}</strong>
           <ul className="plain-list">
             {moves.map((move) => (
               <li key={`${move.kind}:${move.id}`} className="row-actions">
@@ -249,6 +250,8 @@ export function OrgStructureEditor({
         <DepartmentSettings
           workspaceId={workspaceId}
           department={settings}
+          latest={departments.find((item) => item.id === settings.id) ?? settings}
+          onReread={() => setSettings(queryClient.getQueryData<Department[]>(queryKeys.departments(workspaceId))?.find((item) => item.id === settings.id) ?? settings)}
           parentName={departments.find((item) => item.id === settings.parentId)?.name ?? t('orgEdit.top')}
           locked={moves.length > 0}
           onClose={() => setSettings(null)}
@@ -273,13 +276,18 @@ function TeamPlace({ team, departments, onMove }: { team: Team; departments: Dep
 function DepartmentSettings({
   workspaceId,
   department,
+  latest,
+  onReread,
   parentName,
   locked,
   onClose,
   onChanged,
 }: {
   workspaceId: string
+  /** As it was when the dialog was filled, or last read again after a refusal. */
   department: Department
+  latest: Department
+  onReread: () => void
   parentName: string
   locked: boolean
   onClose: () => void
@@ -299,6 +307,10 @@ function DepartmentSettings({
       await onChanged()
       if (close) onClose()
     } catch (caught) {
+      if (isApiError(caught) && caught.code === 'version_conflict') {
+        await onChanged()
+        onReread()
+      }
       fail(failureReason(caught, t))
     } finally {
       setBusy(false)
@@ -306,10 +318,10 @@ function DepartmentSettings({
   }
   return (
     <TypedDialog open title={t('orgEdit.settingsTitle', { name: department.name })} onClose={onClose} presentation="full">
-      <form
+      <form className="stack"
         onSubmit={(event) => {
           event.preventDefault()
-          void run(() => api.updateDepartment(workspaceId, department.id, { name: name.trim(), parentId: department.parentId }), true, setRenameError)
+          void run(() => api.updateDepartment(workspaceId, department.id, { name: name.trim(), parentId: latest.parentId, expected: { name: department.name, parentId: department.parentId } }), true, setRenameError)
         }}
       >
         <Field label={t('orgEdit.rename')} error={renameError} limit={{ value: name, max: SHORT_NAME_MAX }}>

@@ -1,10 +1,15 @@
 import { Suspense, forwardRef, lazy, useEffect, useId, useState, type ReactNode } from 'react'
-import { ShortCount } from './ShortCountLine'
-import { shortLength, shortState, type ShortState } from './shortCount'
+import { ShortCount } from '../../ui/ShortCountLine'
+import { shortLength, shortState, type ShortState } from '../../ui/shortCount'
 import type { MarkdownEditorHandle } from './types'
+import { withTexts } from '../../i18n/withTexts'
+import { useCatalogPart } from '../../i18n/I18nProvider'
+import { LazyMarkdownView, loadMarkdownView } from '../../markdown/LazyMarkdownView'
+import type { MarkdownViewProps } from '../../markdown/MarkdownView'
+import { RenderFailure } from '../../ui/RenderBoundary'
 
-const MarkdownView = lazy(() => import('../../markdown/MarkdownView').then((module) => ({ default: module.MarkdownView })))
-const MarkdownEditor = lazy(() => import('./MarkdownEditor').then((module) => ({ default: module.MarkdownEditor })))
+const loadEditor = withTexts(() => import('./MarkdownEditor'), 'MarkdownEditor')
+const MarkdownEditor = lazy(async () => ({ default: (await loadEditor()).MarkdownEditor }))
 
 /**
  * The short form of the shared Markdown Editor for the short text fields (PFI-106): a Sprint goal, a description, a
@@ -61,7 +66,7 @@ export const ShortMarkdownField = forwardRef<MarkdownEditorHandle, {
           autoFocus={autoFocus}
           label={label}
           placeholder={placeholder}
-          renderPreview={(source, context) => (preview ? preview(source) : <Suspense fallback={null}><MarkdownView source={source} context={context} /></Suspense>)}
+          renderPreview={(source, context) => (preview ? preview(source) : <ShortView source={source} context={context} pending={null} />)}
         />
       </Suspense>
       {maxChars !== undefined ? <ShortCount id={counterId} length={length} max={maxChars} state={state} shown={shown} quiet={counter === 'over' ? 'near' : null} /> : null}
@@ -69,13 +74,19 @@ export const ShortMarkdownField = forwardRef<MarkdownEditorHandle, {
   )
 })
 
+/** The Renderer with its texts, which are a part of the catalog: both are fetched side by side. */
+function ShortView({ source, context, pending }: { source: string; context: MarkdownViewProps['context']; pending: ReactNode }) {
+  const texts = useCatalogPart('pages')
+  useEffect(() => { void loadMarkdownView() }, [])
+  if (texts === 'failed') return <RenderFailure />
+  return texts === 'ready' ? <LazyMarkdownView source={source} context={context} pending={pending} /> : <>{pending}</>
+}
+
 /** What a short field reads as: the shared Renderer, with the text shown at once while it loads. */
 export function ShortMarkdownView({ source }: { source: string }) {
   return (
     <div className="short-markdown-view">
-      <Suspense fallback={<p>{source}</p>}>
-        <MarkdownView source={source} context="conversation" />
-      </Suspense>
+      <ShortView source={source} context="conversation" pending={<p>{source}</p>} />
     </div>
   )
 }

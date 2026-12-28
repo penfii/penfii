@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TICKET_MIN, maxTicketWidth, MAIN_MIN, MAIN_VISIBLE_MIN, RAIL_WIDTH, clampWidth, dragSample, maxContextNav, maxThreadWidth, NAV_DEFAULT, NAV_MIN, THREAD_DEFAULT, THREAD_MIN, detailColumnWidth, fittedThreadDefault, isSecondPress, NAV_EDGE_WIDTH, navRoom, navTrackWidth, paneRoom, shouldCollapseNav, THREAD_FIT_MIN, TICKET_DEFAULT } from './paneWidth'
+import { TICKET_MIN, maxTicketWidth, MAIN_MIN, MAIN_VISIBLE_MIN, RAIL_WIDTH, clampWidth, dragSample, maxContextNav, maxThreadWidth, NAV_DEFAULT, NAV_MIN, THREAD_DEFAULT, THREAD_MIN, detailColumnWidth, defaultThreadWidth, countedThreadWidth, isSecondPress, NAV_EDGE_WIDTH, navRoom, navTrackWidth, paneRoom, shouldCollapseNav, THREAD_FIT_MIN, TICKET_DEFAULT } from './paneWidth'
 
 describe('pane widths', () => {
   it('keeps a pane inside the room the window leaves', () => {
@@ -106,29 +106,29 @@ describe('detail column', () => {
   })
 })
 
-describe('the thread\'s first width', () => {
-  // With the nav put away, its "Show sidebar" strip stays beside the rail.
-  const fitted = (viewport: number, detail = 0) => fittedThreadDefault(viewport, navTrackWidth(NAV_DEFAULT, true), detail)
-
-  it('is 420 where the main column keeps 640 beside it, and only as much as leaves 640 where the window is narrower', () => {
-    expect(navTrackWidth(NAV_DEFAULT, true)).toBe(NAV_EDGE_WIDTH)
-    expect(navTrackWidth(NAV_DEFAULT, false)).toBe(NAV_DEFAULT)
-    expect(fitted(1920)).toBe(THREAD_DEFAULT)
-    expect(fitted(1180)).toBe(THREAD_DEFAULT)
-    expect(fitted(1100)).toBe(1100 - RAIL_WIDTH - NAV_EDGE_WIDTH - MAIN_MIN)
-    expect(fitted(1024)).toBe(284)
+describe('the thread\'s default width (PFI-280)', () => {
+  // The table of the ticket: window, sidebar shown or put away, main column / thread.
+  it.each([
+    [961, true, 581, 280], [1100, true, 640, 360], [1280, true, 640, 540], [1440, true, 670, 670], [1463, true, 682, 681],
+    [1464, false, 640, 500], [1536, false, 640, 572], [1680, false, 678, 678], [1920, false, 798, 798], [2560, false, 1118, 1118],
+  ])('at %i px (sidebar put away: %s) is %i beside %i', (viewport, away, main, thread) => {
+    const nav = navTrackWidth(NAV_DEFAULT, away)
+    // The sidebar steps aside by what an unset thread counts for, at most 420.
+    expect(shouldCollapseNav(viewport, NAV_DEFAULT, countedThreadWidth(defaultThreadWidth(viewport, NAV_DEFAULT, 0), true))).toBe(away)
+    expect(defaultThreadWidth(viewport, nav, 0)).toBe(thread)
+    expect(viewport - RAIL_WIDTH - nav - thread).toBe(main)
   })
 
-  it('never opens narrower than 280; below that the main column scrolls sideways as for a wider thread', () => {
+  it('counts an open Detail Panel and never goes under 280', () => {
     expect(THREAD_FIT_MIN).toBe(280)
-    expect(fitted(1020)).toBe(280)
-    expect(fitted(961)).toBe(THREAD_FIT_MIN)
+    expect(defaultThreadWidth(1440, NAV_EDGE_WIDTH, 480)).toBe(280)
+    expect(defaultThreadWidth(1920, NAV_EDGE_WIDTH, 480)).toBe(670)
   })
 
-  it('counts an open Detail Panel', () => {
-    expect(fitted(1440, 480)).toBe(THREAD_FIT_MIN)
-    expect(fitted(1500, 480)).toBe(1500 - RAIL_WIDTH - NAV_EDGE_WIDTH - MAIN_MIN - 480)
-    expect(fitted(1920, 480)).toBe(THREAD_DEFAULT)
+  it('counts a width the person set as it is shown', () => {
+    expect(countedThreadWidth(900, false)).toBe(900)
+    expect(countedThreadWidth(100, false)).toBe(280)
+    expect(countedThreadWidth(900, true)).toBe(420)
   })
 })
 

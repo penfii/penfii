@@ -9,6 +9,9 @@ import type { components } from './generated'
  */
 type Schema<Name extends keyof components['schemas']> = components['schemas'][Name]
 
+/** What a Workspace's files take (PFI-266). */
+export type WorkspaceStorage = Schema<'WorkspaceStorage'>
+
 /** A generated type with some values narrowed to the closed set they really take. Each narrowed key must exist and be a subtype. */
 type Narrow<Generated, Narrowed extends { [Key in keyof Narrowed]: Key extends keyof Generated ? (Narrowed[Key] extends Generated[Key] ? Narrowed[Key] : never) : never }> = Omit<Generated, keyof Narrowed> & Narrowed
 
@@ -104,6 +107,8 @@ export type ServerInfo = {
     fileMaxBytes: number | null
     sessionTtlSeconds: number | null
   }
+  /** The address an AI app connects to; only while the MCP gateway is on. */
+  mcpUrl?: string
 }
 
 /**
@@ -111,7 +116,7 @@ export type ServerInfo = {
  * optional here because other answers that replace this one in the cache (a profile save) do not carry it; the server
  * always sends it from `GET /v1/me`.
  */
-export type Me = User & { accessVersion?: string }
+export type Me = User & { accessVersion?: string; sessionId?: string }
 
 /** A workspace member as every other member may see them. */
 export type WorkspacePerson = {
@@ -126,6 +131,8 @@ export type WorkspacePerson = {
   statusText: string | null
   statusClearAt: string | null
   hasAvatar: boolean
+  /** Absent from a server of an earlier version. */
+  avatarRevision?: number
   teams: Array<{ id: string; name: string }>
 }
 
@@ -138,7 +145,7 @@ export type Workspace = {
 }
 
 /** The last e-mail delivery of an invitation link. It is separate from the invitation: FAILED never means the link does not work. */
-export type InvitationEmailStatus = 'NOT_CONFIGURED' | 'SENT' | 'FAILED'
+export type InvitationEmailStatus = 'NOT_CONFIGURED' | 'SENT' | 'FAILED' | 'PENDING'
 
 /** Why an invitation answer has no link. The first four say the service address (`PENFII_PUBLIC_URL`) cannot give one. */
 export type InvitationLinkProblem =
@@ -213,10 +220,10 @@ export type Project = {
   joinContacts?: ProjectJoinContacts
 }
 
-export type PrefixStatus = { value: string; valid: boolean; available: boolean }
+export type PrefixStatus = Schema<'PrefixStatus'>
 
 /** A Prefix suggested for a Project name, and whether a typed one can be used. */
-export type PrefixCheck = { suggestion: string | null; prefix: PrefixStatus | null }
+export type PrefixCheck = Schema<'PrefixCheck'>
 
 export type WorkflowState = {
   id: string
@@ -243,6 +250,32 @@ export type LabelSelection = LabelGroup['selection']
 
 export type HierarchyKind = 'EPIC' | 'TASK' | 'SUBTASK'
 
+export type WorkflowMode = 'FLEXIBLE' | 'CONTROLLED'
+/** Hand-written: the closed values (`atLeast`) are narrower than the schema's. */
+export type WorkflowRule =
+  | { kind: 'ROLE'; atLeast: 'EDITOR' | 'ADMIN' }
+  | { kind: 'USERS'; userIds: string[] }
+  | { kind: 'ASSIGNEE' }
+  | { kind: 'CREATOR' }
+  | { kind: 'REQUESTER' }
+  | { kind: 'INPUT'; fields: string[]; reason?: boolean; comment?: boolean }
+  | { kind: 'FIELD'; field: string; op: string; value?: unknown }
+  | { kind: 'WAS_IN_STATE'; statusId: string; negate?: boolean }
+  | { kind: 'CHILDREN_FINISHED' }
+  | { kind: 'NO_OPEN_BLOCKERS' }
+export type WorkflowTransition = Omit<Schema<'WorkflowTransition'>, 'rules' | 'position'> & { rules: WorkflowRule[] }
+/** What an admin edits: a transition without an `id` is new. */
+export type WorkflowDraftTransition = Omit<WorkflowTransition, 'id'> & { id?: string }
+export type WorkflowDraftBody = { mode: WorkflowMode; transitions: WorkflowDraftTransition[] }
+export type WorkflowDefinition = Omit<Schema<'WorkflowDefinition'>, 'states' | 'transitions' | 'draft'> & {
+  states: WorkflowState[]
+  transitions: WorkflowTransition[]
+  draft: { baseVersion: number; body: WorkflowDraftBody; updatedAt: string } | null
+}
+export type WorkflowIssue = Schema<'WorkflowIssue'>
+export type WorkflowWarning = Omit<Schema<'WorkflowWarning'>, 'details'> & { details: Record<string, unknown> }
+export type WorkflowValidation = Omit<Schema<'WorkflowValidation'>, 'errors' | 'warnings'> & { errors: WorkflowIssue[]; warnings: WorkflowWarning[] }
+
 export type TicketType = { id: string; name: string; color: string | null }
 
 /** A related Ticket the viewer can see, for example a parent. */
@@ -251,7 +284,7 @@ export type TicketRef = Narrow<Schema<'TicketRef'>, { hierarchyKind: HierarchyKi
 /** Direct children the viewer can see. Hidden children are never counted. */
 export type ChildSummary = Schema<'ChildSummary'>
 
-export type ProjectMember = { userId: string; displayName: string }
+export type ProjectMember = Schema<'ProjectMember'>
 
 export type EstimateUnit = 'NONE' | 'POINTS' | 'HOURS'
 
@@ -404,21 +437,7 @@ export type ProjectBoard = {
   columns: BoardColumn[]
 }
 
-export type TicketComment = {
-  version: number
-  id: string
-  ticketId: string
-  authorId: string
-  authorName: string | null
-  /** Markdown, exactly as written. */
-  bodyMd: string
-  createdAt: string
-  editedAt: string | null
-  attachments: TicketAttachment[]
-  /** What the requester may do: only the author edits; the author, a Project admin and a channel manager delete. */
-  canEdit: boolean
-  canDelete: boolean
-}
+export type TicketComment = Schema<'TicketComment'>
 
 /** A file on a Ticket's body (`commentId` null) or on one of its comments. Download it through `/v1/attachments/{id}/content`. */
 export type TicketAttachment = Schema<'TicketAttachment'>
@@ -441,52 +460,20 @@ export type TicketField =
  * `[value, unit]`, a schedule is `[plannedStartAt, durationMinutes, 'milestone' or '']`
  * with an empty string where a part is not set.
  */
-export type FieldChange = { field: TicketField; from: string | string[] | null; to: string | string[] | null }
+export type FieldChange = Narrow<Schema<'FieldChange'>, { field: TicketField }> & { from: string | string[] | null; to: string | string[] | null }
 
-export type TicketActivity = {
-  id: string
-  ticketId: string
-  revisionNo: number | null
-  activityKind: string
-  actorUserId: string | null
-  actorName: string | null
-  data: Record<string, unknown>
-  /** Name of the MCP client that did this on the person's behalf; absent for work done in Penfii. */
-  via?: string
-  changes: FieldChange[]
-  occurredAt: string
-}
+export type TicketActivity = Omit<Schema<'TicketActivity'>, 'changes' | 'data'> & { data: Record<string, unknown>; changes: FieldChange[] }
 
 export type ActivityPage = { items: TicketActivity[]; nextCursor: string | null }
 
 /** A History entry. Values stay on the server until one revision is opened. */
-export type RevisionSummary = {
-  revisionNo: number
-  actorUserId: string | null
-  actorName: string | null
-  recordedAt: string
-  changedFields: TicketField[]
-  restoreSourceRevisionNo: number | null
-  /** Name of the MCP client that made this version for the person, when one did. */
-  via?: string
-}
+export type RevisionSummary = Omit<Schema<'RevisionSummary'>, 'changedFields'> & { changedFields: TicketField[] }
 
 export type RevisionPage = { items: RevisionSummary[]; nextBefore: number | null }
 
-export type RestorableField = { field: TicketField; applicable: boolean; reason: string | null }
+export type RestorableField = Narrow<Schema<'RestorableField'>, { field: TicketField }>
 
-export type RevisionDetail = {
-  revisionNo: number
-  currentRevisionNo: number
-  actorUserId: string | null
-  actorName: string | null
-  recordedAt: string
-  restoreSourceRevisionNo: number | null
-  changesFromPrevious: FieldChange[]
-  /** `from` is the value at this revision, `to` the value now. */
-  changesToCurrent: FieldChange[]
-  restorable: RestorableField[]
-}
+export type RevisionDetail = Omit<Schema<'RevisionDetail'>, 'changesFromPrevious' | 'changesToCurrent' | 'restorable'> & { changesFromPrevious: FieldChange[]; changesToCurrent: FieldChange[]; restorable: RestorableField[] }
 
 export type ChannelVisibility = 'PUBLIC' | 'PRIVATE'
 
@@ -606,14 +593,7 @@ export type WebhookList = {
 
 export type MessageAttachment = Schema<'MessageAttachment'>
 
-export type FileObject = {
-  id: string
-  generation: number
-  filename: string
-  byteSize: number
-  mime: string | null
-  state: string
-}
+export type FileObject = Schema<'FileObject'>
 
 export type User = Schema<'User'>
 export type RichText = RichTextDoc
@@ -688,17 +668,42 @@ export type ClientHello = {
   afterChangeSeq: number
 }
 
-export type ServerFrame =
-  | {
-      v: 1
-      type: 'conversation.change'
-      conversationId: string
-      changeSeq: number
-      messageId: string
-      messageVersion: number
-      changeKind: string
-    }
-  | { v: 1; type: 'resync_required' }
+/** What the live sockets send, as the server's `ServerFrame` writes it (`server/crates/contracts/src/frames.rs`). */
+type Frame<Type extends string, Fields = unknown> = { v: 1; type: Type } & Fields
+
+/** Sent by the conversation, Project and Doc sockets while nothing else is. */
+export type HeartbeatFrame = Frame<'heartbeat', { heartbeatSec: number }>
+
+export type ConversationFrame =
+  | Frame<'conversation.change', { conversationId: string; changeSeq: number; messageId: string; messageVersion: number | null; changeKind: string }>
+  | Frame<'resync_required'>
+  | HeartbeatFrame
+
+export type ProjectFrame =
+  | Frame<'project.ready', { projectId: string; headSeq: number; heartbeatSec: number }>
+  | Frame<'project.resync_required', { projectId: string; changeSeq?: number; writeId?: string }>
+  | Frame<'project.ticket.change', { projectId: string; ticketId: string; ticketRevisionNo: number; changeKind: string; changeSeq: number; writeId?: string }>
+  | HeartbeatFrame
+
+export type DocFrame =
+  | Frame<'doc.ready', { docId: string; heartbeatSec: number }>
+  | Frame<'doc.changed', { docId: string }>
+  | Frame<'doc.gone', { docId: string }>
+  | HeartbeatFrame
+
+export type UserFrame =
+  | Frame<'user.ready' | 'user.heartbeat', { heartbeatSec: number; accessVersion?: string }>
+  | Frame<'unread.changed', { workspaceId?: string; conversationIds?: string[] }>
+  | Frame<'inbox.changed'>
+  | Frame<'space.changed'>
+  | Frame<'work.changed' | 'docs.changed', { workspaceId: string }>
+
+export type ServerFrame = ConversationFrame | ProjectFrame | DocFrame | UserFrame
+
+type FieldsOf<F> = F extends unknown ? keyof F : never
+
+/** A frame as it comes off the wire: the names and frame types are known, every value is still to be checked. */
+export type ReceivedFrame<F extends ServerFrame> = { type?: F['type'] } & Partial<Record<Exclude<FieldsOf<F>, 'type'>, unknown>>
 
 export type DraftPayload = {
   schemaVersion: 2
@@ -759,22 +764,9 @@ export type ThreadPage = {
   messages: Message[]
 }
 
-export type DirectoryPerson = {
-  id: string
-  displayName: string
-  username: string | null
-  email: string
-  organizationId: string
-  organizationName: string
-  affiliation: string[]
-}
+export type DirectoryPerson = Schema<'DirectoryPerson'>
 
-export type DirectoryOrganization = {
-  id: string
-  name: string
-  timeZone: string
-  memberCount: number
-}
+export type DirectoryOrganization = Schema<'DirectoryOrganization'>
 
 export type DirectoryMessageHit = {
   id: string
@@ -800,40 +792,22 @@ export type DirectorySearch = {
   results: DirectoryHit[]
 }
 
-export type OrganizationDirectory = {
-  organization: DirectoryOrganization
-  members: DirectoryPerson[]
-}
+export type OrganizationDirectory = Schema<'OrganizationDirectory'>
 
-export type DependencyEdge = {
-  id: string
+export type DependencyEdge = Omit<Schema<'DependencyEdge'>, 'ticket' | 'stateCategory' | 'kind'> & {
   ticket: TicketRef
-  stateName: string
   stateCategory: WorkflowState['category']
-  /** Whether this edge lets the waiting Ticket complete (predecessor DONE, or the relation is waived). */
-  satisfied: boolean
-  createdAt: string
   /** BLOCKS is a forced dependency; RELATED is a plain link that never blocks. */
   kind: 'BLOCKS' | 'RELATED'
-  waived: boolean
-  waiveReason: string | null
-  /** The predecessor was canceled: completion can never satisfy this edge. */
-  predecessorCanceled: boolean
-  /** The relation no longer fits the Tickets' visibility and needs a person to look at it. */
-  needsReview: boolean
 }
 
-export type TicketDependencies = {
-  ticketId: string
+export type TicketDependencies = Omit<Schema<'TicketDependencies'>, 'blockedBy' | 'blocks' | 'related'> & {
   /** Predecessors this Ticket waits for. */
   blockedBy: DependencyEdge[]
   /** Tickets that wait for this one. */
   blocks: DependencyEdge[]
   /** Plain RELATED links, in both directions. */
   related: DependencyEdge[]
-  canEdit: boolean
-  /** Whether the viewer may waive or restore a dependency here (a Project admin). */
-  canWaive: boolean
 }
 
 export type ViewFilter = {
@@ -896,24 +870,11 @@ export type ViewDefinition = {
 
 export type ViewTargetKind = 'PROJECT' | 'TEAM' | 'WORKSPACE'
 
-export type ProjectView = {
-  id: string
-  /** Null for a Team or Workspace View. */
-  projectId: string | null
+export type ProjectView = Omit<Schema<'ProjectView'>, 'targetKind' | 'layout' | 'scope' | 'definition'> & {
   targetKind: ViewTargetKind
-  teamId: string | null
-  name: string
   layout: ViewLayout
   scope: 'PERSONAL' | 'PROJECT'
-  ownerId: string
   definition: ViewDefinition
-  /** The Label group the stored View was grouped by, when it has been deleted: `definition` already shows the default grouping. */
-  missingLabelGroupId?: string | null
-  missingPlanningIds?: string[]
-  version: number
-  canEdit: boolean
-  createdAt: string
-  updatedAt: string
 }
 
 export type Sprint = {
@@ -928,9 +889,9 @@ export type Sprint = {
   startedAt: string | null
   endedAt: string | null
   /** IANA zone the Sprint's days are counted in; fixed when it starts. */
-  timeZone?: string
+  timeZone: string
   /** Copied from the Project when created; fixed when the Sprint starts. */
-  estimateUnit?: EstimateUnit
+  estimateUnit: EstimateUnit
 }
 
 export type Milestone = {
@@ -955,39 +916,26 @@ export type ProjectPlanning = {
 export type MovePlacement = { afterId?: string; beforeId?: string; position?: 'first' | 'last' }
 
 /** What closing a Sprint would do, shown before the person confirms. */
-export type SprintTarget = { id: string; name: string; state: SprintState; startsOn: string }
+export type SprintTarget = Narrow<Schema<'SprintTarget'>, { state: SprintState }>
 
-export type SprintClosePreview = {
-  sprintId: string
-  sprintVersion: number
+export type SprintClosePreview = Omit<Schema<'SprintClosePreview'>, 'done' | 'canceled' | 'unfinished' | 'targets'> & {
   done: TicketRef[]
   canceled: TicketRef[]
   /** Unfinished Tasks the viewer can see. Others are released and never listed or counted. */
   unfinished: TicketRef[]
   targets: SprintTarget[]
-  /** The next Sprint, or null (the backlog). */
-  defaultTargetId: string | null
 }
 
 export type SprintOutcome = 'DONE' | 'CANCELED' | 'NOT_DONE' | 'REMOVED'
 
-export type SprintResult = {
+export type SprintResult = Omit<Schema<'SprintResult'>, 'ticket' | 'outcome' | 'carriedTo' | 'carriedFrom'> & {
   ticket: TicketRef
   outcome: SprintOutcome | null
   carriedTo: SprintTarget | null
   carriedFrom: SprintTarget | null
-  needsNextAssignment: boolean
-  inBaseline: boolean
-  assignedAt: string
-  endedAt: string | null
 }
 
-export type SprintResults = {
-  sprint: Sprint
-  baselineCount: number | null
-  baselineRecordedAt: string | null
-  results: SprintResult[]
-}
+export type SprintResults = Omit<Schema<'SprintResults'>, 'sprint' | 'results'> & { sprint: Sprint; results: SprintResult[] }
 
 /** A Ticket in a Team or Workspace scope with the places it lives in. */
 export type ScopedTicket = Ticket & {
@@ -999,7 +947,7 @@ export type ScopedTicket = Ticket & {
   watching?: boolean
 }
 
-export type ScopeProject = { id: string; name: string; canEdit: boolean }
+export type ScopeProject = Schema<'ScopeProject'>
 
 export type ScopeDataset = {
   projects: ScopeProject[]
@@ -1021,8 +969,8 @@ export type BulkChange =
   | { type: 'ARCHIVE'; onlyFinished?: boolean }
   | { type: 'TRASH' }
 
-export type BulkItemResult = { ticketId: string; key: string | null; ok: boolean; code: string | null; message: string | null }
-export type BulkResult = { total: number; succeeded: number; failed: number; items: BulkItemResult[] }
+export type BulkItemResult = Schema<'BulkItemResult'>
+export type BulkResult = Schema<'BulkResult'>
 
 /** What a Favorite can point at. DM is the conversation id of a direct message; DOC a Doc page. */
 export type SavedKind = 'PROJECT' | 'TEAM' | 'TICKET' | 'VIEW' | 'CHANNEL' | 'DM' | 'DOC'
@@ -1030,33 +978,23 @@ export type SavedKind = 'PROJECT' | 'TEAM' | 'TICKET' | 'VIEW' | 'CHANNEL' | 'DM
 export type LaterKind = 'TICKET' | 'MESSAGE' | 'FILE'
 
 /** What a personal shortcut points at. A target the viewer can no longer open has no title. */
-export type SavedRef = {
+export type SavedRef = Omit<Schema<'SavedRef'>, 'kind' | 'viewTarget' | 'layout' | 'place'> & {
   kind: SavedKind | LaterKind
-  targetId: string
-  available: boolean
-  title: string | null
-  subtitle: string | null
-  projectId: string | null
-  teamId: string | null
   viewTarget: ViewTargetKind | null
   layout: ViewLayout | null
-  /** For a Message or File: where to open it. */
-  conversationId?: string | null
-  threadRootId?: string | null
-  messageId?: string | null
   /** For a Message: where it was written. */
   place?: MessagePlace
 }
 
 /** Where a message was written: a channel by name, or a DM, and whether it is a thread reply. */
-export type MessagePlace = { kind: 'CHANNEL' | 'DM'; name: string | null; thread: boolean }
+export type MessagePlace = Narrow<Schema<'MessagePlace'>, { kind: 'CHANNEL' | 'DM' }>
 
 type SavedRefBase = Omit<SavedRef, 'kind'>
 export type FavoriteItem = SavedRefBase & { kind: SavedKind; position: number; createdAt: string; folderId?: string | null }
-export type FavoriteFolder = { id: string; name: string; position: number }
+export type FavoriteFolder = Schema<'FavoriteFolder'>
 
 export type LaterState = 'ACTIVE' | 'DONE' | 'ARCHIVED'
-export type ReminderInfo = { id: string; dueAt: string; timeZone: string; state: 'SCHEDULED' | 'FIRED' | 'CANCELED'; version: number; firedAt: string | null }
+export type ReminderInfo = Narrow<Schema<'ReminderInfo'>, { state: 'SCHEDULED' | 'FIRED' | 'CANCELED' }>
 export type LaterItem = SavedRefBase & {
   kind: LaterKind
   id: string
@@ -1068,34 +1006,17 @@ export type LaterItem = SavedRefBase & {
   reminder?: ReminderInfo | null
 }
 
-export type PinItem = {
-  id: string
+export type PinItem = Omit<Schema<'PinItem'>, 'kind' | 'ticket' | 'doc'> & {
   kind: 'TICKET' | 'URL' | 'DOC'
-  title: string
-  url: string | null
   ticket: TicketRef | null
   /** A key doc: the page's live title, present only for someone who may read it. */
   doc?: { id: string; title: string } | null
-  position: number
-  pinnedBy: string
-  createdAt: string
 }
 
-export type ProjectPins = { canManage: boolean; pins: PinItem[] }
+export type ProjectPins = Omit<Schema<'ProjectPins'>, 'pins'> & { pins: PinItem[] }
 
 /** One unsent message of the caller, for the Drafts list. */
-export type DraftItem = {
-  id: string
-  contextKind: 'CHANNEL_COMPOSE' | 'THREAD_COMPOSE' | 'DM_COMPOSE'
-  contextId: string
-  conversationId: string
-  threadRootId: string | null
-  /** Channel name; null for a direct message. */
-  title: string | null
-  projectId: string | null
-  preview: string
-  updatedAt: string
-}
+export type DraftItem = Narrow<Schema<'DraftItem'>, { contextKind: 'CHANNEL_COMPOSE' | 'THREAD_COMPOSE' | 'DM_COMPOSE' }>
 
 export type StoredDraft = {
   id: string
@@ -1180,15 +1101,9 @@ export type InboxLink =
   | { type: 'message'; messageId: string; conversationId: string | null; threadRootId: string | null }
   | { type: 'project'; projectId: string }
   | { type: 'doc'; docId: string; commentId: string | null }
-export type InboxItem = {
-  id: string
+export type InboxItem = Omit<Schema<'InboxItem'>, 'kind' | 'state' | 'actor' | 'subject' | 'params' | 'link' | 'place'> & {
   kind: InboxKind
   state: 'UNREAD' | 'READ' | 'ARCHIVED'
-  snoozedUntil: string | null
-  /** When it was archived (only archived items; creation time for items archived before it was recorded). */
-  archivedAt: string | null
-  createdAt: string
-  version: number
   /** `kind` is `INTEGRATION` for a webhook, whose name is chosen by whoever made it. */
   actor: { id: string; name: string; kind?: 'HUMAN' | 'INTEGRATION' } | null
   subject: { kind: 'TICKET' | 'MESSAGE' | 'PROJECT' | 'FILE' | 'DOC'; id: string; title: string }
@@ -1197,29 +1112,17 @@ export type InboxItem = {
   /** For a message, or a file shared in one: where it was written. */
   place?: MessagePlace
 }
-export type InboxPage = { items: InboxItem[]; nextCursor: string | null; unreadCount: number; unreadCapped: boolean }
+export type InboxPage = Omit<Schema<'InboxPage'>, 'items'> & { items: InboxItem[] }
 
 /** One browser/device that receives Web Push for the signed-in person. The keys are never returned. */
-export type PushSubscriptionInfo = {
-  id: string
-  endpoint: string
-  label: string | null
-  userAgent: string | null
-  createdAt: string
-  lastSuccessAt: string | null
-  lastFailureAt: string | null
-}
-export type PushPublicKey = { configured: boolean; publicKey: string | null }
+export type PushSubscriptionInfo = Schema<'PushSubscription'>
+export type PushPublicKey = Schema<'VapidPublicKey'>
 
 export type WatchTargetKind = 'TICKET' | 'PROJECT' | 'THREAD'
-export type Subscription = { targetKind: WatchTargetKind; targetId: string; mode: 'AUTO' | 'EXPLICIT' | 'OPT_OUT' | 'NONE'; watching: boolean; version: number }
+export type Subscription = Narrow<Schema<'WatchSubscription'>, { targetKind: WatchTargetKind; mode: 'AUTO' | 'EXPLICIT' | 'OPT_OUT' | 'NONE' }>
 
-export type DndSettings = {
-  enabled: boolean
-  schedule: { days: number[]; start: string; end: string; timeZone: string } | null
-  snoozeUntil: string | null
-}
-export type NotificationPreferences = { level: 'ALL' | 'DIRECT_ONLY'; dnd: DndSettings; external: Record<string, unknown>; version: number; dndActive: boolean }
+export type DndSettings = Schema<'DoNotDisturb'>
+export type NotificationPreferences = Omit<Schema<'NotificationPreferences'>, 'level' | 'external' | 'dnd'> & { level: 'ALL' | 'DIRECT_ONLY'; dnd: DndSettings; external: Record<string, unknown> }
 
 // ---- Project permissions -------------------------------------------------------------------------------
 
@@ -1264,68 +1167,19 @@ export type DocAccessRole = 'MANAGER' | 'EDITOR' | 'VIEWER'
 /** DocContent v1 as the server stores it: the saved document. A draft is edited in the browser and replaces it on Save. */
 export type DocContent = { schema: 'penfii.doc'; version: 1; blocks: unknown[] }
 
-export type DocNode = {
-  id: string
-  parentId: string | null
-  title: string
-  position: number
-  visibility: DocVisibility
-  projectId: string | null
-  updatedAt: string
-  /** What the person may do with the page: `edit` also moves and renames it, `manage` deletes and shares it. */
-  rights: { edit: boolean; manage: boolean }
-}
+export type DocNode = Schema<'DocNode'>
 
-export type DocPage = {
-  id: string
-  workspaceId: string
-  projectId: string | null
-  parentId: string | null
-  title: string
-  visibility: DocVisibility
-  scopeProjectId: string | null
-  scopeTeamId: string | null
-  position: number
-  /** The saved content, Markdown. */
-  contentMd: string
-  /** The concurrency token Save compares. Unrelated to `latestVersionNo`. */
-  revisionNo: number
-  /** Only in the answer to a create sent with an Idempotency-Key: the revision the page was created at. `revisionNo` above it means someone has saved since. */
-  createdRevisionNo?: number
-  /** The page's layout: across the whole space between the panels instead of the reading column. A setting of the page, the same for every reader, apart from `content` and `revisionNo`. Absent from an older server: off. */
+export type DocPage = Omit<Schema<'DocPage'>, 'fullWidth' | 'myRole' | 'trash'> & {
+  /** Absent from an older server: off. */
   fullWidth?: boolean
-  /** The number of the latest Version a person created; null while the page has none. */
-  latestVersionNo: number | null
-  /** The saved page differs from the latest Version (or there is none yet). */
-  hasUnversionedChanges: boolean
-  materializedAt: string
-  updatedAt: string
-  updatedBy: string | null
-  createdBy: string
   liveEditing: boolean
   myRole: DocAccessRole | null
-  rights: { edit: boolean; manage: boolean }
-  /** Present only while the page is in the trash: it is then read-only (`rights.edit` is false) and this says what can be done with it. */
+  /** Present only while the page is in the trash. */
   trash?: DocTrash
 }
 
 /** What a person who may read a page in the trash is told about it. Docs are never removed automatically: there is no expiry. */
-export type DocTrash = {
-  trashedAt: string
-  trashedBy: { id: string; name: string } | null
-  /** A manager of the page, and its Project (if any) is open. */
-  canRestore: boolean
-  /** A manager of the page (erasing also needs a recent sign-in). */
-  canPurge: boolean
-  /** Why a manager cannot restore it now. */
-  restoreBlocked: 'project_archived' | null
-  /** How many pages a restore brings back, this one included. */
-  restorePages: number
-  /** Where a restore puts it when that place still works (the title only for a place the person may see); null: the person has to choose. */
-  restoreTo: { parentId: string | null; title: string | null } | null
-  needsPlace: boolean
-  purgeAt: null
-}
+export type DocTrash = Omit<Schema<'DocTrash'>, 'trashedAt'> & { trashedAt: string }
 
 /** One row of the Workspace's Doc trash: a page that was moved there (the pages that went with it are counted in `pages`). */
 export type DocTrashRow = {
@@ -1373,25 +1227,17 @@ export type DocVersionSummary = {
   createdAt: string
   /** The saved page equals this Version right now. */
   isCurrent: boolean
+  /** The AI app that made it. */
+  via: string | null
 }
 export type DocVersion = DocVersionSummary & { contentMd: string }
 
-export type DocParticipant = { userId: string; name: string; role: DocAccessRole }
+export type DocParticipant = Schema<'DocParticipant'>
 
-export type DocComment = {
-  version: number
-  id: string
-  pageId: string
-  authorId: string
-  authorName: string
-  bodyMd: string
-  createdAt: string
-  editedAt: string | null
-  attachments?: MessageAttachment[]
-}
+export type DocComment = Omit<Schema<'DocComment'>, 'attachments'> & { attachments?: MessageAttachment[] }
 
 /** `version` is what an edit names (`expectedVersion`); absent from an older server. */
-export type DocTemplate = { id: string; name: string; createdBy: string; version?: number }
+export type DocTemplate = Omit<Schema<'DocTemplate'>, 'version'> & { version?: number }
 /** A template with its content, for the preview before a page is made from it. */
 export type DocTemplateDetail = DocTemplate & { contentMd: string }
 
@@ -1420,25 +1266,12 @@ export type MarkdownConversion = {
   losses: Array<{ kind: string; count: number }>
 }
 
-export type TicketReference = {
-  sourceKind: 'DOC'
-  sourceId: string
-  title: string
-  context: { projectId?: string | null; parentTitlePath?: string[] }
-  updatedAt: string
-}
+export type TicketReference = Schema<'TicketReference'>
 
 /** One Doc or Ticket that names a Doc (PFI-095). Tickets carry their key. */
-export type DocBackrefItem = {
-  sourceKind: 'DOC' | 'TICKET'
-  sourceId: string
-  title: string
-  key?: string
-  context: { projectId?: string | null; parentTitlePath?: string[] }
-  updatedAt: string
-}
+export type DocBackrefItem = Schema<'DocBackrefItem'>
 /** A page of one group: `count` is every source the viewer may read, not only this page. */
-export type DocBackrefPage = { items: DocBackrefItem[]; nextCursor: string | null; count: number }
+export type DocBackrefPage = Schema<'DocBackrefPage'>
 
 /** One working interval of a day, `HH:MM` in the calendar's zone (`24:00` ends at midnight). */
 export type CalendarInterval = Schema<'CalendarInterval'>
@@ -1734,18 +1567,9 @@ export type MoveTicketInput = {
   acknowledgeLoss?: boolean
   dryRun?: boolean
 }
-export type MoveNeed = { kind: 'status' | 'type' | 'label' | 'estimate' | 'assignee'; sourceId: string | null; name: string; options: { id: string | null; name: string }[]; suggested: string | null; ticketKeys?: string[] }
-export type MoveLoss = { kind: 'sprint' | 'milestone' | 'pin'; ticketKey: string; name: string | null }
-export type MoveTicketResult = {
-  dryRun: boolean
-  sourceProjectId: string
-  targetProjectId: string
-  tickets: { id: string; oldKey: string; newKey: string; title: string }[]
-  needs: MoveNeed[]
-  loss: MoveLoss[]
-  notes: string[]
-  ticket: Ticket | null
-}
+export type MoveNeed = Omit<Narrow<Schema<'MoveNeed'>, { kind: 'status' | 'type' | 'label' | 'estimate' | 'assignee' }>, 'ticketKeys'> & { ticketKeys?: string[] }
+export type MoveLoss = Narrow<Schema<'MoveLoss'>, { kind: 'sprint' | 'milestone' | 'pin' }>
+export type MoveTicketResult = Omit<Schema<'MoveTicketResult'>, 'needs' | 'loss' | 'ticket'> & { needs: MoveNeed[]; loss: MoveLoss[]; ticket: Ticket | null }
 
 export type TicketWatcher = { userId: string; displayName: string; mode: 'AUTO' | 'EXPLICIT' }
 export type TicketWatchers = { ticketId: string; watchers: TicketWatcher[]; myMode: 'AUTO' | 'EXPLICIT' | 'OPT_OUT' | 'NONE'; canManage: boolean }
@@ -1757,16 +1581,7 @@ export type TicketFieldSettings = { version: number; groups: TicketFieldGroup[] 
 
 /** What I did with a page: opened, edited or commented. */
 export type DocRecentKind = 'VIEWED' | 'EDITED' | 'COMMENTED'
-export type DocRecentItem = {
-  docId: string
-  title: string
-  projectId: string | null
-  projectName: string | null
-  path: Array<{ id: string; title: string }>
-  pathTruncated: boolean
-  lastAt: string
-  kinds: Array<{ kind: DocRecentKind; at: string }>
-}
+export type DocRecentItem = Schema<'DocRecentItem'>
 export type DocActivityKind = 'CREATED' | 'EDITED' | 'COMMENTED' | 'VERSION'
 export type DocActivityItem = {
   kind: DocActivityKind
@@ -1780,6 +1595,8 @@ export type DocActivityItem = {
   firstAt: string
   count: number
   detail: { commentId?: string; versionNo?: number } | null
+  /** The AI app it was done through. */
+  via: string | null
 }
 export type DocFeedPage<T> = { items: T[]; nextCursor: string | null }
 
@@ -1800,16 +1617,10 @@ export type RecentVisit = {
 export type RecentVisitPage = { items: RecentVisit[]; nextCursor: string | null }
 export type RecentVisitRetention = 7 | 30 | 90
 export type RecentVisitSettings = { enabled: boolean; retentionDays: RecentVisitRetention; count: number; maxCount: number }
-export type DocHomeProject = {
-  projectId: string
-  name: string
-  docCount: number
-  latest: { docId: string; title: string; at: string } | null
-  keyDocs: Array<{ pinId: string; docId: string; title: string }>
-}
-export type DocHome = { projects: DocHomeProject[]; unassigned: { docCount: number; latest: { docId: string; title: string; at: string } | null } | null }
+export type DocHomeProject = Schema<'DocHomeProject'>
+export type DocHome = Schema<'DocHome'>
 /** What a move does or would do. */
-export type DocMovePlan = { pages: number; fromProjectId: string | null; toProjectId: string | null; changesProject: boolean; newParentId: string | null }
+export type DocMovePlan = Schema<'DocMovePlan'>
 export type DocMovePreview = { ok: true; plan: DocMovePlan } | { ok: false; code: string; message: string }
 
 /** A page whose Project differs from its parent's (a tree made before a tree was kept to one Project). */

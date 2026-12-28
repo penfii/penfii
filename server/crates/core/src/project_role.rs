@@ -167,8 +167,8 @@ async fn project_role_sources_in(
 }
 
 /// The gate a Ticket's origin channel puts on it: the person may read that channel. It is the same
-/// rule as every other channel read ([`crate::access::CHANNEL_READABLE`] plus an active Workspace
-/// membership); a Ticket with no origin channel has no gate.
+/// rule as every other channel read but for the trash ([`crate::access::CHANNEL_ACCESS`] plus an active
+/// Workspace membership); a Ticket with no origin channel has no gate.
 pub(crate) async fn channel_allowed(
     conn: &mut PgConnection,
     channel_id: Option<Uuid>,
@@ -214,6 +214,33 @@ pub(crate) async fn project_takes_writes(
     .fetch_optional(&mut *conn)
     .await?
     .unwrap_or(false))
+}
+
+/// Whether the Project is archived. A Project that does not exist is an error of the query.
+pub(crate) async fn project_is_archived(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<bool, CoreError> {
+    Ok(
+        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_one(&mut *conn)
+            .await?,
+    )
+}
+
+/// The Project a Ticket is copied, moved or mirrored into must not be archived.
+pub(crate) async fn require_target_unarchived(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<(), CoreError> {
+    if project_is_archived(conn, project_id).await? {
+        return Err(CoreError::conflict(
+            "target_project_archived",
+            "the target project is archived",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn can_manage(role: &str) -> bool {

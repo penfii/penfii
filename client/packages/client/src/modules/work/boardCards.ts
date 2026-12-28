@@ -1,8 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { BoardCards, ProjectBoard } from '@penfii/contracts'
 import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
-import { readAgain } from '../../app/readAgain'
+import { queryKeys } from '../../data/queryKeys'
+import { readAgain } from '../../data/readAgain'
 import { boardHeld, type TicketChange } from './refresh'
 
 /**

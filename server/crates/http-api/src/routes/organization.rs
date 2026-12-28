@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_contracts::CreateTeamRequest;
 use penfii_core::organization;
+use penfii_core::teams;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -53,6 +54,8 @@ struct UpdateTeamBody {
     /// Absent leaves the description; `null` or an empty string clears it.
     #[serde(default, deserialize_with = "present_or_null")]
     description: Option<Option<String>>,
+    #[serde(default)]
+    expected: Option<penfii_contracts::ExpectedTeam>,
 }
 
 async fn update_team(
@@ -61,13 +64,14 @@ async fn update_team(
     Actor(user_id): Actor,
     Body(body): Body<UpdateTeamBody>,
 ) -> Result<Response, ApiError> {
-    let team = organization::update_team(
+    let team = teams::update_team(
         &state.pool,
         user_id,
         id,
         team_id,
         body.name.as_deref(),
         body.description.as_ref().map(|text| text.as_deref()),
+        body.expected.as_ref(),
     )
     .await?;
     Ok(Json(team).into_response())
@@ -78,7 +82,7 @@ async fn archive_team(
     Path((id, team_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let team = organization::set_team_archived(&state.pool, user_id, id, team_id, true).await?;
+    let team = teams::set_team_archived(&state.pool, user_id, id, team_id, true).await?;
     Ok(Json(team).into_response())
 }
 
@@ -87,7 +91,7 @@ async fn restore_team(
     Path((id, team_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let team = organization::set_team_archived(&state.pool, user_id, id, team_id, false).await?;
+    let team = teams::set_team_archived(&state.pool, user_id, id, team_id, false).await?;
     Ok(Json(team).into_response())
 }
 
@@ -96,7 +100,7 @@ async fn team_projects(
     Path((id, team_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let items = organization::team_projects(&state.pool, user_id, id, team_id).await?;
+    let items = teams::team_projects(&state.pool, user_id, id, team_id).await?;
     Ok(Json(serde_json::json!({ "items": items })).into_response())
 }
 
@@ -106,7 +110,7 @@ async fn create_team(
     Actor(user_id): Actor,
     Body(body): Body<CreateTeamRequest>,
 ) -> Result<Response, ApiError> {
-    let team = organization::create_team(
+    let team = teams::create_team(
         &state.pool,
         user_id,
         id,
@@ -124,6 +128,17 @@ async fn create_team(
 struct DepartmentWrite {
     name: String,
     parent_id: Option<Uuid>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+struct UpdateDepartmentBody {
+    name: String,
+    /// Absent moves the department to the top level, as `null` does.
+    parent_id: Option<Uuid>,
+    #[serde(default)]
+    expected: Option<penfii_contracts::ExpectedDepartment>,
 }
 
 #[derive(serde::Deserialize)]
@@ -158,7 +173,7 @@ async fn update_department(
     State(state): State<AppState>,
     Path((id, department_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
-    Body(body): Body<DepartmentWrite>,
+    Body(body): Body<UpdateDepartmentBody>,
 ) -> Result<Response, ApiError> {
     let department = organization::update_department(
         &state.pool,
@@ -167,6 +182,7 @@ async fn update_department(
         department_id,
         &body.name,
         body.parent_id,
+        body.expected.as_ref(),
     )
     .await?;
     Ok(Json(department).into_response())

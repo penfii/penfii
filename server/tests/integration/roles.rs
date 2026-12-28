@@ -86,7 +86,17 @@ async fn a_non_superuser_owner_applies_every_migration_and_the_runtime_role_cann
             .fetch_one(&owner_pool)
             .await
             .unwrap();
-    assert_eq!(applied, 11);
+    let files = std::fs::read_dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../database/migrations"
+    ))
+    .unwrap()
+    .filter(|file| {
+        let path = file.as_ref().unwrap().path();
+        path.extension().is_some_and(|extension| extension == "sql")
+    })
+    .count();
+    assert_eq!(usize::try_from(applied).unwrap(), files);
     // Again: nothing to do.
     apply_migrations(&owner_pool).await.unwrap();
 

@@ -362,7 +362,8 @@ pub async fn recent(
             Some((at, Uuid::parse_str(tie).map_err(|_| bad_cursor())?))
         }
     };
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     scope_checks(&mut conn, actor, workspace_id, project_id).await?;
     let names = my_projects(&mut conn, actor, workspace_id).await?;
     let mut items: Vec<Value> = Vec::new();
@@ -457,7 +458,7 @@ pub async fn recent(
 
 /// The Workspace's feed: one walk of `domain_events_doc_feed_idx`.
 pub const WORKSPACE_FEED_SQL: &str = "
-    SELECT e.seq, e.target_id, e.event_kind, e.facts, e.actor_user_id, e.occurred_at
+    SELECT e.seq, e.target_id, e.event_kind, e.facts, e.actor_user_id, e.occurred_at, e.command_id
       FROM penfii.domain_events e
      WHERE e.workspace_id=$1 AND e.target_kind='DOC'
        AND e.event_kind IN ('doc.created','doc.updated','doc.version_created','doc.comment_created')
@@ -472,10 +473,10 @@ pub const WORKSPACE_FEED_SQL: &str = "
 /// (`domain_events_doc_target_feed_idx`), merged. Walking the Workspace's feed for them instead reads the whole window
 /// when the Project has little activity.
 pub const PROJECT_FEED_SQL: &str = "
-    SELECT x.seq, x.target_id, x.event_kind, x.facts, x.actor_user_id, x.occurred_at
+    SELECT x.seq, x.target_id, x.event_kind, x.facts, x.actor_user_id, x.occurred_at, x.command_id
       FROM penfii.doc_pages p
      CROSS JOIN LATERAL (
-        SELECT e.seq, e.target_id, e.event_kind, e.facts, e.actor_user_id, e.occurred_at
+        SELECT e.seq, e.target_id, e.event_kind, e.facts, e.actor_user_id, e.occurred_at, e.command_id
           FROM penfii.domain_events e
          WHERE e.target_id=p.id AND e.target_kind='DOC'
            AND e.event_kind IN ('doc.created','doc.updated','doc.version_created','doc.comment_created')
@@ -497,13 +498,16 @@ struct FeedRow {
     first_at: DateTime<Utc>,
     count: i64,
     detail: Value,
+    /// The AI app it was done through.
+    via: Option<String>,
     last_event: (DateTime<Utc>, i64),
 }
 
 /// What happened to the pages the person can read: a page made (`CREATED`), its content changed (`EDITED`), a
 /// comment written (`COMMENTED`) or a version made on request (`VERSION`), newest first. Views, deletions, moves
 /// and changes of title, sharing, layout or Project are not in it. One person's edits to one page within thirty
-/// minutes (collaborative autosave) are one row with a count. Pages are judged by what is true now: deleted
+/// minutes (collaborative autosave) are one row with a count; edits through an AI app (`via`) are not put in one
+/// row with edits made without it or through another. Pages are judged by what is true now: deleted
 /// pages, pages outside the Project asked for, and pages the person cannot read are absent, and so are deleted
 /// comments. A comment row carries a link target, never the comment's text.
 pub async fn activity(
@@ -540,7 +544,8 @@ pub async fn activity(
             _ => "doc.version_created",
         })
         .collect();
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     scope_checks(&mut conn, actor, workspace_id, project_id).await?;
     let names = my_projects(&mut conn, actor, workspace_id).await?;
     let mut rows: Vec<FeedRow> = Vec::new();
@@ -593,6 +598,11 @@ pub async fn activity(
             .into_iter()
             .collect()
         };
+        let commands: Vec<Uuid> = events
+            .iter()
+            .map(|e| e.try_get("command_id"))
+            .collect::<Result<_, _>>()?;
+        let apps = crate::work::client_names(&mut conn, &commands).await?;
         for event in &events {
             let seq: i64 = event.try_get("seq")?;
             let at: DateTime<Utc> = event.try_get("occurred_at")?;
@@ -634,11 +644,13 @@ pub async fn activity(
             if !wanted.contains(&kind) {
                 continue;
             }
+            let via = apps.get(&event.try_get::<Uuid, _>("command_id")?).cloned();
             if kind == "EDITED"
                 && let Some(prev) = rows.last_mut()
                 && prev.kind == "EDITED"
                 && prev.doc == doc
                 && prev.actor == actor_id
+                && prev.via == via
                 && prev.first_at - at <= Duration::minutes(EDIT_GROUP_MINUTES)
             {
                 prev.count += 1;
@@ -658,6 +670,7 @@ pub async fn activity(
                 first_at: at,
                 count: 1,
                 detail,
+                via,
                 last_event: (at, seq),
             });
         }
@@ -705,6 +718,7 @@ pub async fn activity(
                 "firstAt": r.first_at,
                 "count": r.count,
                 "detail": r.detail,
+                "via": r.via,
             }))
         })
         .collect();
@@ -756,7 +770,8 @@ pub async fn home(
     workspace_id: Uuid,
     project_id: Option<Uuid>,
 ) -> Result<Value, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     scope_checks(&mut conn, actor, workspace_id, project_id).await?;
     let names = my_projects(&mut conn, actor, workspace_id).await?;
     let rows = sqlx::query(

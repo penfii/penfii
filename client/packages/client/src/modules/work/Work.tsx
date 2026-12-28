@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useKeepRowFocus } from './useKeepRowFocus'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { isApiError, newIdempotencyKey } from '@penfii/api-client'
@@ -6,8 +7,8 @@ import type { BulkResult, ScopeLens, ScopeProject, ViewDefinition, ViewLayout, V
 import { api } from '../../api'
 import { Button, EmptyState } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { BoardLayout } from './Board'
 import { ArchivedTickets } from './ArchivedTickets'
 import { BulkBar } from './BulkBar'
@@ -29,9 +30,10 @@ import { buildSections, siblingIds, tableColumns, workTicketsFromBoard, type Sec
 import { useIsMobile } from '../../design/useIsMobile'
 import { useCompactWidth } from './useCompactWidth'
 import { useScrollMemory } from './useScrollMemory'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 import { useProjectBoard } from './useProjectBoard'
 import { isArchived } from '../spaces/lifecycle'
+import { lostRead } from '../../ui/QueryError'
 
 /**
  * Work: one Ticket dataset shown as a Board, a List or a Table, from wherever the person is. A
@@ -39,6 +41,17 @@ import { isArchived } from '../spaces/lifecycle'
  * columns are one Project's States. The View decides which Tickets, how grouped and how shown;
  * the layout only draws them.
  */
+/** "Select all" on a phone chooses, or releases, what the View shows; a chosen Ticket it does not show stays as it is (PFI-228). */
+function toggleInView(current: Set<string>, inView: ReadonlySet<string>): Set<string> {
+  const all = [...inView].every((id) => current.has(id))
+  const next = new Set(current)
+  for (const id of inView) {
+    if (all) next.delete(id)
+    else next.add(id)
+  }
+  return next
+}
+
 export function Work({ target, lens = 'ALL', title }: { target: WorkTarget; lens?: ScopeLens; title?: string }) {
   const { t } = useI18n()
   const [message, setMessage] = useState('')
@@ -126,10 +139,10 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
   }, [layout, projectId, choiceKey])
 
   if (board.isPending) return <div className="board-loading" aria-label={t('loading')}><span /><span /><span /></div>
-  if (board.isError || !data) {
+  if (lostRead(board) || !data) {
     return (
       <EmptyState title={t('shell.project.work')} body={isApiError(board.error) && board.error.status === 403 ? t('projects.boardPermissionError') : t('work.board.loadError')}>
-        <Button variant="secondary" onClick={() => void board.refetch()}>{t('message.retry')}</Button>
+        <Button variant="secondary" onClick={() => void board.refetch()}>{t('query.retry')}</Button>
       </EmptyState>
     )
   }
@@ -213,6 +226,8 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
       : undefined
 
   const chosen = tickets.filter((ticket) => selection.has(ticket.id))
+  const inView = new Set(sections.flatMap((section) => section.tickets.map((ticket) => ticket.id)))
+  const hidden = chosen.filter((ticket) => !inView.has(ticket.id)).length
 
   function setSort(field: ViewSortField) {
     const same = definition.sort.field === field
@@ -275,7 +290,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
       />
       <div className="board-toolbar">
         {!data.canEdit && !archivedProject ? <p className="board-note" role="note">{t('work.board.readOnly')}</p> : <span />}
-        {shown !== total ? <small className="field-hint">{t('view.filter.result', { shown: String(shown), total: String(total) })}</small> : null}
+        {shown !== total ? <small className="field-hint">{t('view.filter.result', { shown: shown, total: total })}</small> : null}
         {layout === 'TABLE' && labelGroup?.selection === 'MULTIPLE' ? <small className="field-hint">{t('labelGroups.view.overlap')}</small> : null}
         {data.canEdit && layout !== 'BOARD' ? <Button type="button" variant="secondary" onClick={() => openCreate({ projectId })}>{t('work.addTicket')}</Button> : null}
         <Button type="button" variant="ghost" aria-pressed={showArchive} onClick={() => setShowArchive((on) => !on)}>{t('archive.open')}</Button>
@@ -292,12 +307,13 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
       ) : (
         <>
           {message ? <p className="board-error" role="alert">{message}</p> : null}
-          {layout === 'TABLE' && !mobile && (chosen.length > 0 || bulkResult) ? <BulkBar workspaceId={workspaceId} selected={chosen} result={bulkResult} names={new Map(tickets.map((ticket) => [ticket.id, { key: ticket.key, title: ticket.title }]))} onClear={() => { setSelection(new Set()); setBulkResult(null) }} onResult={afterBulk} canArchive={() => data.canManageWorkflow} scope={t('bulk.lifecycle.scopeTable')} onRefresh={afterUndo} /> : null}
+          {layout === 'TABLE' && !mobile && (chosen.length > 0 || bulkResult) ? <BulkBar hidden={hidden} workspaceId={workspaceId} selected={chosen} result={bulkResult} names={new Map(tickets.map((ticket) => [ticket.id, { key: ticket.key, title: ticket.title }]))} onClear={() => { setSelection(new Set()); setBulkResult(null) }} onResult={afterBulk} canArchive={() => data.canManageWorkflow} scope={t('bulk.lifecycle.scopeTable')} onRefresh={afterUndo} /> : null}
           {total === 0 && !data.columns.some((column) => (column.mirrors?.length ?? 0) > 0) ? <p className="board-empty">{t('work.board.empty')}</p> : null}
           {total > 0 && sections.length === 0 ? <p className="board-empty">{t('work.list.noMatch')}</p> : null}
           <div className="work-scroll" ref={scrollMemory}>
             {compactRows ? (
               <ListLayout
+                capKey={choiceKey}
                 sections={sections}
                 selectedId={selectedId}
                 wide={false}
@@ -316,6 +332,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
               />
             ) : (
               <TableLayout
+                capKey={choiceKey}
                 sections={sections}
                 columns={tableColumns(definition, false)}
                 sort={definition.sort}
@@ -341,7 +358,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
               }}
             />
           </div>
-          {selecting && mobile && layout === 'TABLE' ? <PhoneBulk workspaceId={workspaceId} selected={chosen} result={bulkResult} names={new Map(tickets.map((ticket) => [ticket.id, { key: ticket.key, title: ticket.title }]))} onAll={() => setSelection((current) => (current.size >= shown ? new Set() : new Set(sections.flatMap((section) => section.tickets).map((ticket) => ticket.id))))} onDone={() => { setSelecting(false); setSelection(new Set()); setBulkResult(null) }} onResult={afterBulk} canArchive={() => data.canManageWorkflow} onRefresh={afterUndo} /> : null}
+          {selecting && mobile && layout === 'TABLE' ? <PhoneBulk hidden={hidden} workspaceId={workspaceId} selected={chosen} result={bulkResult} names={new Map(tickets.map((ticket) => [ticket.id, { key: ticket.key, title: ticket.title }]))} onAll={() => setSelection((current) => toggleInView(current, inView))} onDone={() => { setSelecting(false); setSelection(new Set()); setBulkResult(null) }} onResult={afterBulk} canArchive={() => data.canManageWorkflow} onRefresh={afterUndo} /> : null}
         </>
       )}
     </WorkflowUiProvider>
@@ -415,6 +432,14 @@ function WideWork({
   const manageable = useMemo(() => new Map((space.data?.projects ?? []).map((project) => [project.id, project.canManage])), [space.data])
 
   const tickets: WorkTicket[] = useMemo(() => dataset.data?.tickets ?? [], [dataset.data])
+  // A Ticket that left the list (given to someone else, say) leaves the choice too, and passes its focus on (PFI-276).
+  useEffect(() => {
+    setSelection((current) => {
+      const kept = [...current].filter((id) => tickets.some((ticket) => ticket.id === id))
+      return kept.length === current.size ? current : new Set(kept)
+    })
+  }, [tickets])
+  useKeepRowFocus()
   const projects: ScopeProject[] = dataset.data?.projects ?? []
   const people = useMemo(() => {
     const seen = new Map<string, string>()
@@ -423,10 +448,10 @@ function WideWork({
   }, [tickets])
 
   if (dataset.isPending) return <div className="board-loading" aria-label={t('loading')}><span /><span /><span /></div>
-  if (dataset.isError || !dataset.data) {
+  if (lostRead(dataset) || !dataset.data) {
     return (
       <EmptyState title={title ?? t('work.wide.title')} body={t('work.wide.loadError')}>
-        <Button variant="secondary" onClick={() => void dataset.refetch()}>{t('message.retry')}</Button>
+        <Button variant="secondary" onClick={() => void dataset.refetch()}>{t('query.retry')}</Button>
       </EmptyState>
     )
   }
@@ -461,6 +486,8 @@ function WideWork({
   }
 
   const chosen = tickets.filter((ticket) => selection.has(ticket.id))
+  const inView = new Set(sections.flatMap((section) => section.tickets.map((ticket) => ticket.id)))
+  const hidden = chosen.filter((ticket) => !inView.has(ticket.id)).length
   function refreshWide() {
     void refreshOwn(queryClient, [queryKeys.all.scopeDataset, queryKeys.all.ticket])
   }
@@ -510,13 +537,14 @@ function WideWork({
       />
       <div className="board-toolbar">
         <small className="field-hint">{t('work.wide.hint')}</small>
-        {shown !== tickets.length ? <small className="field-hint">{t('view.filter.result', { shown: String(shown), total: String(tickets.length) })}</small> : null}
+        {shown !== tickets.length ? <small className="field-hint">{t('view.filter.result', { shown: shown, total: tickets.length })}</small> : null}
         {mobile && layout === 'TABLE' && tickets.length > 0 ? <Button type="button" variant="secondary" aria-pressed={selecting} onClick={() => { setSelecting((on) => !on); setSelection(new Set()); setBulkResult(null) }}>{t('bulk.select')}</Button> : null}
       </div>
       {dataset.data.truncated ? <p className="board-note" role="note">{t('work.wide.truncated')}</p> : null}
       {message ? <p className="board-error" role="alert">{message}</p> : null}
       {layout === 'TABLE' && !mobile && (chosen.length > 0 || bulkResult) ? (
         <BulkBar
+          hidden={hidden}
           workspaceId={target.workspaceId}
           selected={chosen}
           result={bulkResult}
@@ -536,6 +564,7 @@ function WideWork({
       <div className="work-scroll" ref={scrollMemory}>
         {compactRows ? (
           <ListLayout
+            capKey={choiceKey}
             sections={sections as Section[]}
             selectedId={selectedId}
             wide
@@ -552,6 +581,7 @@ function WideWork({
           />
         ) : (
           <TableLayout
+            capKey={choiceKey}
             sections={sections}
             columns={tableColumns(definition, true)}
             sort={definition.sort}
@@ -571,13 +601,14 @@ function WideWork({
       </div>
       {selecting && mobile && layout === 'TABLE' ? (
         <PhoneBulk
+          hidden={hidden}
           workspaceId={target.workspaceId}
           selected={chosen}
           result={bulkResult}
           names={new Map(tickets.map((ticket) => [ticket.id, { key: ticket.key, title: ticket.title }]))}
           onAll={() => setSelection((current) => {
             const all = sections.flatMap((section) => section.tickets).filter((ticket) => editable.get(ticket.projectId)).map((ticket) => ticket.id)
-            return current.size >= all.length ? new Set() : new Set(all)
+            return toggleInView(current, new Set(all))
           })}
           onDone={() => { setSelecting(false); setSelection(new Set()); setBulkResult(null) }}
           onResult={afterWideBulk}

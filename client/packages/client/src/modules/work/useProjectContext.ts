@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import type { ProjectContext } from './projectContext'
 import { useProjectBoard } from './useProjectBoard'
 

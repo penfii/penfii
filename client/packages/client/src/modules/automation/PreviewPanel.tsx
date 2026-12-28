@@ -3,11 +3,12 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../../api'
 import { Button, Field, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { saidNote } from './saidByServer'
+import { queries } from '../../data/queries'
 import { PersonPicker } from '../spaces/PersonPicker'
-import { automationKeys } from './keys'
 import { describeParams } from './summary'
 import type { MessageKey } from '../../i18n/messages'
+import { automationQueries } from './queries'
 
 type ExampleField = '' | 'status' | 'priority' | 'assignee'
 type Picked = { value: string | null; label: string }
@@ -19,7 +20,7 @@ const PRIORITY = ['LOW', 'MEDIUM', 'HIGH', 'URGENT']
  * its link); the preview says whether the caller may read it and what the rule would do.
  */
 export function PreviewPanel({ ruleId, workspaceId, dirty, isEvent, projectId }: { ruleId: string; workspaceId: string; dirty: boolean; isEvent: boolean; projectId: string }) {
-  const { t } = useI18n()
+  const { t, has } = useI18n()
   const [field, setField] = useState<ExampleField>('')
   const [before, setBefore] = useState<Picked>(NONE)
   const [after, setAfter] = useState<Picked>(NONE)
@@ -27,8 +28,7 @@ export function PreviewPanel({ ruleId, workspaceId, dirty, isEvent, projectId }:
   const [picked, setPicked] = useState('')
   const [q, setQ] = useState('')
   const found = useQuery({
-    queryKey: automationKeys.ticketSearch(workspaceId, q),
-    queryFn: () => api.search(workspaceId, { q, kind: 'ticket', limit: 8 }),
+    ...automationQueries.ticketSearch(workspaceId, q),
     enabled: q.trim().length >= 2,
   })
   const board = useQuery({ ...queries.projectBoard(projectId), enabled: isEvent && field === 'status' && projectId !== '' })
@@ -62,6 +62,7 @@ export function PreviewPanel({ ruleId, workspaceId, dirty, isEvent, projectId }:
       <Field label={t('automation.preview.search')} hint={t('automation.preview.searchHint')}>
         <input value={q} onChange={(event) => setQ(event.target.value)} />
       </Field>
+      {found.data && found.data.results.length === 0 ? <p className="hint" role="status">{t('automation.preview.noTicket')}</p> : null}
       {found.data?.results.length ? (
         <ul className="automation-rules" aria-label={t('automation.preview.results')}>
           {found.data.results.map((hit) => (
@@ -92,7 +93,7 @@ export function PreviewPanel({ ruleId, workspaceId, dirty, isEvent, projectId }:
       {run.data ? (
         <div className="automation-preview" aria-live="polite">
           <p><strong>{t(`automation.preview.${run.data.outcome}` as MessageKey)}</strong>{run.data.ticketKey ? ` · ${run.data.ticketKey}` : ''}</p>
-          {run.data.note ? <p className="hint">{run.data.note}</p> : null}
+          {run.data.note ? <p className="hint">{saidNote(run.data.note, run.data.noteCode, { t, has })}</p> : null}
           <ol>
             {run.data.actions.map((action) => (
               <li key={action.stepNo}>

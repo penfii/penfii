@@ -217,3 +217,21 @@ async fn a_nul_character_has_one_code_per_kind_of_field_on_both_interfaces(pool:
         messages_before
     );
 }
+
+/// A NUL inside a value that is stored as JSON is refused by the database with another code (SQLSTATE 22P05) than one in
+/// a text column; to the person it is the same mistake.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_nul_character_inside_stored_json_is_the_same_refusal(pool: PgPool) {
+    let env = setup(pool).await;
+    let path = "/v1/me/notification-preferences";
+    let before = count(&env, "SELECT count(*) FROM penfii.notification_preferences").await;
+    for external in [json!({"mail": "a\u{0}b"}), json!({"a\u{0}b": true})] {
+        let body = json!({"level": "ALL", "dnd": {"enabled": false, "schedule": null, "snoozeUntil": null},
+                          "external": external, "expectedVersion": 0});
+        let (status, reply) = refused(&env, "PUT", path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(reply["code"], "validation", "{reply}");
+    }
+    let after = count(&env, "SELECT count(*) FROM penfii.notification_preferences").await;
+    assert_eq!(after, before);
+}

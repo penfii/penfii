@@ -95,7 +95,7 @@ export const lifecycleScreenKo = {
   'life.trash.channelPublic': '작업공간 공개 채널',
   'life.trash.channelPrivate': '비공개 채널',
   'life.trash.empty': '휴지통이 비어 있습니다.',
-  'life.trash.emptyBody': '휴지통으로 옮긴 프로젝트·채널·티켓이 여기에 모입니다.',
+  'life.trash.emptyBody': '휴지통으로 옮긴 프로젝트·채널·티켓·문서가 여기에 모입니다.',
   'life.trash.noMatch': '찾는 항목이 없습니다.',
   'life.trash.clearFilters': '검색과 필터 지우기',
   'life.trash.loadError': '휴지통을 불러오지 못했습니다.',

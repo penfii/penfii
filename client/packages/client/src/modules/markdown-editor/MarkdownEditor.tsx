@@ -2,13 +2,14 @@ import './markdownEditor.css'
 import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
+import { PaperclipIcon } from '../../design/icons'
 import { useElementWidth } from '../../design/useElementWidth'
 import { isImeKey } from '../../ui/ime'
 import { useShortcutHelp } from '../help/ShortcutHelp'
 import { applyState } from './apply'
 import { inFence, isActive, linkAddress, runFormat, templateCaret, type EditState, type FormatCommand, type FormatLabels } from './format'
 import { UploadFailure, failureText } from '../files/UploadFailure'
-import { failureOf, type UploadFailure as UploadFailureKind } from '../files/useFileUploads'
+import { canRetryUpload, failureOf, type UploadFailure as UploadFailureKind } from '../files/useFileUploads'
 import { EmojiPicker } from '../emoji/EmojiPicker'
 import { caretBox } from './caret'
 import { belowStickyTools, caretScrollDelta, fitHeight, keyboardIsUp, scrollParent } from './scroll'
@@ -31,6 +32,7 @@ const EMOJI = { search: filterEmoji }
 import { dropStaleRestricted, snapSelection, tokenAtCaret } from './restricted'
 import { wrapSelection } from './wrap'
 import { useShortConflict } from './conflict'
+import { useShowRefusal } from '../../ui/useShowRefusal'
 import { markdownContextOf, type Candidate, type EmojiItem, type MarkdownEditorHandle, type MarkdownEditorProps, type UploadSummary } from './types'
 
 type ToolItem = { id: string; label: MessageKey; glyph: string; command?: FormatCommand; special?: 'attach' | 'mention' | 'emoji' | 'template' | 'heading' | 'help' }
@@ -716,7 +718,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           const caret = start + templateCaret(noFiles.text)
           live.setSelectionRange(caret, caret)
           const dropped = noRefs.dropped + noFiles.dropped
-          if (dropped > 0) setNotice(t('mdEditor.template.stripped', { count: String(dropped) }))
+          if (dropped > 0) setNotice(t('mdEditor.template.stripped', { count: dropped }))
         },
         () => setNotice(t('mdEditor.template.failed')),
       )
@@ -1131,7 +1133,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         {/* A glyph with a letter or digit in it ("1.") is drawn by CSS, so the visible text of the button is its name (WCAG 2.5.3). */}
         {item.id === 'ordered'
           ? <span aria-hidden="true" className={`md-glyph md-glyph-${item.id}`} data-glyph={inMenu ? `${item.glyph} ` : item.glyph} />
-          : <span aria-hidden="true" className={`md-glyph md-glyph-${item.id}`}>{inMenu ? `${item.glyph} ` : item.glyph}</span>}
+          : <span aria-hidden="true" className={`md-glyph md-glyph-${item.id}`}>{item.special === 'attach' ? <PaperclipIcon /> : inMenu ? `${item.glyph} ` : item.glyph}</span>}
         {inMenu ? <span>{name}</span> : null}
       </button>
     )
@@ -1142,7 +1144,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const menuOpen = Boolean(view) && tab === 'write'
   // The textarea cannot be a combobox (ARIA in HTML allows it no role), so the menu is told in a polite live message (CC-20).
   // The chosen row is the textarea's aria-activedescendant; the message carries the count only, no text shown elsewhere.
-  const menuNews = !menuOpen || (view?.kind !== '/' && source.status !== 'ok') ? '' : t('mdEditor.menu.count', { count: String(rowsShown.length) })
+  const menuNews = !menuOpen || (view?.kind !== '/' && source.status !== 'ok') ? '' : t('mdEditor.menu.count', { count: rowsShown.length })
   // The menu sits at the caret (the trigger character), below it when it fits and above otherwise, inside the visual viewport.
   useLayoutEffect(() => {
     const el = area.current
@@ -1190,19 +1192,21 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   // not under the text, where in a long Doc it was tens of thousands of pixels away from the person.
   // M63: nothing here drops what the person wrote unless its label says so and it is asked once more.
   const conflict = props.conflict ?? null
+  const staleRef = useRef<HTMLDivElement>(null)
+  useShowRefusal(conflict !== null, staleRef)
   async function reapplyConflict() {
     if (!conflict) return
     const result = await conflict.onReapply()
     if (!result) return
     const notes = [
-      result.conflicts > 0 ? t('mdEditor.conflict.marked', { count: String(result.conflicts), mine: shortConflict.labels.mine, theirs: shortConflict.labels.theirs }) : '',
-      result.dropped > 0 ? t('mdEditor.conflict.refsDropped', { count: String(result.dropped) }) : '',
+      result.conflicts > 0 ? t('mdEditor.conflict.marked', { count: result.conflicts, mine: shortConflict.labels.mine, theirs: shortConflict.labels.theirs }) : '',
+      result.dropped > 0 ? t('mdEditor.conflict.refsDropped', { count: result.dropped }) : '',
     ].filter(Boolean)
     setNotice(notes.length > 0 ? notes.join(' ') : null)
     area.current?.focus()
   }
   const staleNotice = conflict ? (
-    <div className="md-stale" role="alert">
+    <div className="md-stale" role="alert" ref={staleRef} tabIndex={-1}>
       {askDiscard ? (
         <>
           <p>{t('mdEditor.conflict.discardAsk')}</p>
@@ -1329,7 +1333,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         <div className="md-row-tools">
           {props.attach ? <span ref={attachSlot} className="md-attach-slot">{props.attach}</span> : (files ? (
             <button type="button" className="md-row-button" aria-label={t('mdEditor.cmd.attach')} title={t('mdEditor.cmd.attach')} aria-disabled={files.canAttach !== true || undefined} disabled={disabled} onClick={() => inWrite(openFiles)}>
-              <span aria-hidden="true">📎</span>
+              <PaperclipIcon />
             </button>
           ) : null)}
           <button type="button" className="md-row-button md-format" aria-label={t('mdEditor.format')} aria-expanded={formatOpen} aria-controls={`${id}-toolbar`} title={t(formatOpen ? 'mdEditor.toolbarHide' : 'mdEditor.toolbarShow')}
@@ -1370,7 +1374,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
                 <UploadFailure
                   text={u.text ?? failureText(u.failure ?? 'transfer', null, t)}
                   filename={u.file.name}
-                  canRetry={(u.failure ?? 'transfer') === 'transfer'}
+                  canRetry={canRetryUpload(u.failure ?? 'transfer')}
                   onRetry={() => startUpload(u.file, u)}
                   onRemove={() => updateUploads((list) => list.filter((x) => x.key !== u.key))}
                 />

@@ -737,7 +737,7 @@ pub async fn apply(
         facts.clone(),
     )
     .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace_id,
         Some(actor_id),

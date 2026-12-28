@@ -286,6 +286,20 @@ describe('New rule', () => {
     expect(api.createAutomationRule.mock.calls[0]![0]).toMatchObject({ name: 'Alpha automation rule 2', description: 'Escalates', ownerUserId: undefined })
   })
 
+  it('starts a new rule in its maker\'s time zone (UI-3 A-1)', async () => {
+    api.me.mockResolvedValue({ id: 'u', displayName: 'Mina', timeZone: 'Pacific/Chatham' })
+    api.createAutomationRule.mockResolvedValue({ id: 'new' })
+    api.getAutomationRule.mockReturnValue(new Promise(() => {}))
+    renderAt('/w/w/automation')
+    fireEvent.click(await screen.findByRole('button', { name: 'New rule' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText(/Owner: you \(Mina\)/)
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: 'Zoned' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(api.createAutomationRule).toHaveBeenCalled())
+    expect(api.createAutomationRule.mock.calls[0]![0]).toMatchObject({ definition: { settings: { timeZone: 'Pacific/Chatham' } } })
+  })
+
   it('says the server\'s own 400 sentence under the description when the server refuses it (PFI-140)', async () => {
     api.createAutomationRule.mockRejectedValueOnce(new ApiError(400, 'validation_failed', 'description must be at most 2000 characters'))
     api.getAutomationRule.mockReturnValue(new Promise(() => {}))
@@ -328,6 +342,7 @@ describe('New rule', () => {
 })
 
 describe('New rule from a template (M28)', () => {
+  const templateDescription = 'When a ticket reaches the chosen status, places a Mirror of it in the first column of the chosen project\'s board. The ticket stays here; the Mirror counts nothing there.'
   const catalog = { templates: [
     { id: 'assign_on_status', name: 'Assign', description: 'd', triggerKind: 'EVENT', inputs: [{ name: 'statusId', kind: 'STATUS', required: true }, { name: 'assigneeId', kind: 'USER', required: true }] },
     { id: 'recurring_task', name: 'Recurring task', description: 'd', triggerKind: 'SCHEDULE', inputs: [{ name: 'title', kind: 'TEXT', required: true }, { name: 'assigneeId', kind: 'USER', required: false }, { name: 'timeZone', kind: 'TEXT', required: false }] },
@@ -357,6 +372,10 @@ describe('New rule from a template (M28)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createAutomationRuleFromTemplate).toHaveBeenCalled())
     expect(api.createAutomationRuleFromTemplate.mock.calls[0]).toEqual(['qa_mirror', expect.objectContaining({ projectId: 'p1', inputs: { projectId: 'p2', statusId: 's2' } })])
+    // UI-2 R-17: nor an English name of the server's beside the translated description: the suggested one is sent.
+    expect((api.createAutomationRuleFromTemplate.mock.calls[0]![1] as { name?: string }).name).toBe('Show on the QA board at a status')
+    // UI-1-S-10: with no description of the person's own, the rule keeps the one they read here, not the server's English.
+    expect((api.createAutomationRuleFromTemplate.mock.calls[0]![1] as { description?: string }).description).toBe(templateDescription)
   })
 
   it('does not offer a cross-project template to someone who manages only a project', async () => {

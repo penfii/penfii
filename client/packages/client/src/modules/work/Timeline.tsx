@@ -7,8 +7,8 @@ import { newIdempotencyKey } from '@penfii/api-client'
 import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { axisLabelDays, buildAxis, dayAtX, edgePath, fitDayWidth, ganttRows, nonWorkingSpans, planBar, planConflict, planConflicts, resizeDuration, scheduleBody, shiftStart, unplannedReason, workDayMinutes, type GanttRow } from './ganttModel'
 import { useTicketPanel } from './panelParam'
 import { useNow } from '../../ui/useNow'
@@ -19,8 +19,9 @@ import { errorCode } from './ticketModel'
 import { browserZone, formatZoned, localInputToInstant } from './zonedTime'
 import { CalendarView } from './CalendarView'
 import { useUrlText } from '../../app/useUrlText'
-import { addDays, filterItems, isDay, isMonth, middleOf, type Day, type Filters } from './calendarModel'
-import { refreshOwn } from './ownWrites'
+import { addDays, dayInZone, filterItems, isDay, isMonth, middleOf, type Day, type Filters } from './calendarModel'
+import { refreshOwn } from '../../data/ownWrites'
+import { lostRead } from '../../ui/QueryError'
 
 const ROW_FINE = 30
 /** A finger needs more room than a pointer: rows are taller where the pointer is coarse. */
@@ -314,7 +315,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
   useEffect(() => () => window.clearTimeout(settle.current), [])
 
   if (schedule.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (schedule.isError || !data) {
+  if (lostRead(schedule) || !data) {
     return (
       <div className="timeline-error" role="alert">
         <p className="board-error">{t('timeline.loadError')}</p>
@@ -449,7 +450,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
       {!data.canEdit ? <p className="board-note" role="note">{t('timeline.readOnly')}</p> : null}
       {conflicts.length > 0 ? (
         <div className="board-note conflict-note" role="note">
-          <p>{t('timeline.planConflict', { count: String(conflicts.length) })}</p>
+          <p>{t('timeline.planConflict', { count: conflicts.length })}</p>
           <ul className="conflict-list">
             {conflicts.map((edge) => {
               const before = ticketOf(edge.predecessorId)
@@ -621,7 +622,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
           <small className="hint">{t('timeline.hint', { day: formatMinutes(dayMinutes, labels) })}</small>
         </>
       ) : null}
-      {data.nextCursor ? <p className="hint" role="note">{t('timeline.more', { count: String(data.items.length) })}</p> : null}
+      {data.nextCursor ? <p className="hint" role="note">{t('timeline.more', { count: data.items.length })}</p> : null}
 
       <section className="timeline-unplanned" aria-label={t('timeline.unplanned')}>
         <h3>{t('timeline.unplanned')}</h3>
@@ -686,12 +687,11 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
  * Each Sprint's planned period (the band) and, where it differs, the actual start/end already recorded.
  * One line per Sprint; nothing here is a baseline or a snapshot.
  */
-function SprintPeriods({ sprints }: { sprints: Array<{ id: string; name: string; state: Sprint['state']; startsOn: string; endsOn: string; startedAt: string | null; endedAt: string | null }> }) {
+function SprintPeriods({ sprints }: { sprints: Array<{ id: string; name: string; state: Sprint['state']; startsOn: string; endsOn: string; startedAt: string | null; endedAt: string | null; timeZone: string }> }) {
   const { t } = useI18n()
-  const day = (iso: string) => iso.slice(0, 10)
   const rows = sprints.filter((sprint) => {
     if (!sprint.startedAt) return false
-    return day(sprint.startedAt) !== sprint.startsOn || (sprint.endedAt !== null && day(sprint.endedAt) !== sprint.endsOn)
+    return dayInZone(sprint.startedAt, sprint.timeZone) !== sprint.startsOn || (sprint.endedAt !== null && dayInZone(sprint.endedAt, sprint.timeZone) !== sprint.endsOn)
   })
   if (rows.length === 0) return null
   return (
@@ -701,8 +701,8 @@ function SprintPeriods({ sprints }: { sprints: Array<{ id: string; name: string;
           <strong>{sprint.name}</strong>{' · '}{t(`planning.sprint.state.${sprint.state}`)}{' · '}
           {t('timeline.sprintPlanned', { start: sprint.startsOn, end: sprint.endsOn })}{' · '}
           {sprint.endedAt
-            ? t('timeline.sprintActual', { start: day(sprint.startedAt ?? ''), end: day(sprint.endedAt) })
-            : t('timeline.sprintActualOngoing', { start: day(sprint.startedAt ?? '') })}
+            ? t('timeline.sprintActual', { start: dayInZone(sprint.startedAt!, sprint.timeZone), end: dayInZone(sprint.endedAt, sprint.timeZone) })
+            : t('timeline.sprintActualOngoing', { start: dayInZone(sprint.startedAt!, sprint.timeZone) })}
         </li>
       ))}
     </ul>

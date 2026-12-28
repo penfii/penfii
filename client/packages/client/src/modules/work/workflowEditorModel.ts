@@ -1,5 +1,6 @@
 import type { WorkflowDefinition, WorkflowDraftBody, WorkflowDraftTransition, WorkflowIssue, WorkflowRule } from '@penfii/api-client'
 import type { WorkflowState } from '@penfii/contracts'
+import { localDay } from '../../format'
 
 /*
  * The pure part of the Workflow editor: what the editor holds, how a transition's rules are grouped for the person (who may
@@ -101,7 +102,7 @@ export const isValueless = (op: string) => op === 'NOT_EMPTY' || op === 'EMPTY'
 /** A rule for `field` and `op` with a value that fits it (the first choice, or today for a date), so it is valid as soon as it is made. */
 export function fieldRule(field: string, op: string, first: string | null): WorkflowRule {
   if (isValueless(op)) return { kind: 'FIELD', field, op }
-  const one = field === 'dueOn' ? new Date().toISOString().slice(0, 10) : field === 'priority' ? 'HIGH' : first
+  const one = field === 'dueOn' ? localDay(new Date()) : field === 'priority' ? 'HIGH' : first
   return { kind: 'FIELD', field, op, value: op === 'IN' ? (one ? [one] : []) : one }
 }
 

@@ -9,7 +9,14 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use penfii_core::{ChangeNotice, admin, conversation, docs, project_access, ticket_lifecycle};
+use penfii_core::accounts;
+use penfii_core::audit;
+use penfii_core::files;
+use penfii_core::invitations;
+use penfii_core::teams;
+use penfii_core::{
+    ChangeNotice, admin, conversation, docs, project_access, work::ticket_lifecycle,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
@@ -82,6 +89,7 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/v1/tickets/{id}/commands/purge", post(purge_ticket))
         .route("/v1/projects/{id}/archive", get(project_archive))
+        .route("/v1/workspaces/{id}/storage", get(workspace_storage))
         .route(
             "/v1/workspaces/{id}/ticket-trash",
             get(workspace_ticket_trash),
@@ -124,9 +132,12 @@ async fn list_members(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TeamMemberBody {
     role: String,
+    /// PFI-239: the Team role that was read (`null`: not a member). Absent compares nothing.
+    #[serde(default, deserialize_with = "crate::extract::present_or_null")]
+    expected_role: Option<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -171,7 +182,7 @@ async fn set_account_disabled(
     RecentActor(user_id): RecentActor,
     Body(body): Body<AccountBody>,
 ) -> Result<Response, ApiError> {
-    admin::set_account_disabled(&state.pool, user_id, id, target, body.disabled).await?;
+    accounts::set_account_disabled(&state.pool, user_id, id, target, body.disabled).await?;
     if body.disabled {
         // The sessions first: a socket that hears the access notice first only closes, with no reason.
         state.session_ended(target);
@@ -263,7 +274,7 @@ pub(crate) async fn list_invitations(
     Path(id): Path<Uuid>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let items = admin::list_invitations(&state.pool, user_id, id).await?;
+    let items = invitations::list_invitations(&state.pool, user_id, id).await?;
     Ok(Json(json!({ "items": items })).into_response())
 }
 
@@ -272,7 +283,7 @@ async fn revoke_invitation(
     Path((id, invitation_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    admin::revoke_invitation(&state.pool, user_id, id, invitation_id).await?;
+    invitations::revoke_invitation(&state.pool, user_id, id, invitation_id).await?;
     Ok(no_content())
 }
 
@@ -281,7 +292,7 @@ async fn list_team_members(
     Path((id, team_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let items = admin::list_team_members(&state.pool, user_id, id, team_id).await?;
+    let items = teams::list_team_members(&state.pool, user_id, id, team_id).await?;
     Ok(Json(json!({ "items": items })).into_response())
 }
 
@@ -291,8 +302,16 @@ async fn add_team_member(
     Actor(user_id): Actor,
     Body(body): Body<TeamMemberBody>,
 ) -> Result<Response, ApiError> {
-    let (_, notices) =
-        admin::add_team_member(&state.pool, user_id, id, team_id, target, &body.role).await?;
+    let (_, notices) = teams::add_team_member(
+        &state.pool,
+        user_id,
+        id,
+        team_id,
+        target,
+        &body.role,
+        body.expected_role.as_ref().map(|read| read.as_deref()),
+    )
+    .await?;
     state.publish(notices);
     Ok(no_content())
 }
@@ -302,7 +321,7 @@ async fn remove_team_member(
     Path((id, team_id, target)): Path<(Uuid, Uuid, Uuid)>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let notices = admin::remove_team_member(&state.pool, user_id, id, team_id, target).await?;
+    let notices = teams::remove_team_member(&state.pool, user_id, id, team_id, target).await?;
     state.publish(notices);
     Ok(no_content())
 }
@@ -320,7 +339,7 @@ async fn list_audit(
     Q(query): Q<AuditQuery>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let page = admin::list_audit(
+    let page = audit::list_audit(
         &state.pool,
         user_id,
         id,
@@ -357,8 +376,7 @@ async fn purge_ticket(
     Path(id): Path<Uuid>,
     RecentActor(user_id): RecentActor,
 ) -> Result<Response, ApiError> {
-    let change =
-        ticket_lifecycle::purge_ticket(&state.pool, state.objects.as_ref(), user_id, id).await?;
+    let change = ticket_lifecycle::purge_ticket(&state.pool, user_id, id).await?;
     state.publish([change]);
     Ok(no_content())
 }
@@ -429,6 +447,16 @@ async fn project_trash(
 ) -> Result<Response, ApiError> {
     let page = ticket_lifecycle::list_trash(&state.pool, user_id, id, &params.into()).await?;
     Ok(Json(page).into_response())
+}
+
+/// What the Workspace's files take, and the limits that bound it (PFI-266).
+async fn workspace_storage(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    let storage = files::workspace_storage(&state.pool, &state.limits, user_id, id).await?;
+    Ok(Json(storage).into_response())
 }
 
 /// The Tickets in the trash of every Project of the Workspace that the person administers (PFI-194).

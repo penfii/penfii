@@ -98,6 +98,18 @@ describe('Copy dialog', () => {
     expect(status.value).toBe('s-doing-1')
   })
 
+  it.each([
+    [403, 'forbidden', 'You cannot create Tickets in the target Project.'],
+    [404, 'not_found', 'You cannot create Tickets in the target Project.'],
+    [500, 'internal', 'The copy failed. What you entered is kept; try again.'],
+  ])('words a refused copy (%i %s)', async (status, code, text) => {
+    api.copyTicket.mockRejectedValueOnce(new ApiError(status, code, 'x'))
+    copyDialog()
+    await screen.findByLabelText('Priority')
+    fireEvent.click(submitButton())
+    expect((await screen.findByRole('alert')).textContent).toBe(text)
+  })
+
   it('does not submit twice while the first copy is running', async () => {
     let finish: (value: unknown) => void = () => undefined
     api.copyTicket.mockReturnValue(new Promise((resolve) => { finish = resolve }))

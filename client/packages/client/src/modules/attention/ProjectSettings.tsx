@@ -1,3 +1,4 @@
+import { isApiError } from '@penfii/api-client'
 import { ChosenSelect } from '../../design/ChosenSelect'
 import { useFocusStays } from '../../design/useFocusStays'
 import { activeTeams } from '../spaces/teamState'
@@ -10,8 +11,8 @@ import { api } from '../../api'
 import { Button, EmptyState, Select, useConfirm } from '../../design/ui'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { ProjectPrivateChannels } from './ProjectPrivateChannels'
 import { TrashSection } from '../admin/TrashSection'
 import { ProjectLifecycleCard } from '../spaces/ProjectLifecycleCard'
@@ -23,6 +24,7 @@ import { ProjectAutomationCard } from '../automation/ProjectAutomationCard'
 import { WorkflowIcon } from '../work/workflowUi'
 import { LabelsCard } from '../work/LabelsCard'
 import { TicketTemplatesCard } from '../work/TicketTemplatesCard'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 /**
  * Whether the person is a Project admin. The Board's `canManageWorkflow` is false for everyone while the Project is archived
@@ -170,7 +172,7 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
   const access = useMutation({
     mutationFn: (change: () => Promise<void>) => change(),
     onMutate: () => setError(''),
-    onError: () => setError(t('permissions.accessError')),
+    onError: (caught) => setError(t(isApiError(caught) && caught.code === 'version_conflict' ? 'conflict.reloaded' : 'permissions.accessError')),
     onSettled: changed,
   })
   const designation = useMutation({
@@ -185,7 +187,7 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
   // What the person just chose shows at once; the server's answer replaces it when it arrives.
   const chosen = designation.isPending ? designation.variables : undefined
   if (permissions.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (permissions.isError || !permissions.data) return <p className="board-error" role="alert">{t('permissions.loadError')}</p>
+  if (lostRead(permissions) || !permissions.data) return <QueryError query={permissions} message={t('permissions.loadError')} compact />
   const data: ProjectPermissions = permissions.data
 
   return (
@@ -222,7 +224,7 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
                   onChoose={(next) => {
                     const role = next as ProjectRole
                     // The promise ends the hold exactly when the save ends; the refusal is shown once the mutation is not pending (below).
-                    return access.mutateAsync(() => api.setProjectGrant(projectId, member.userId, role)).catch(() => undefined)
+                    return access.mutateAsync(() => api.setProjectGrant(projectId, member.userId, role, member.role)).catch(() => undefined)
                   }}
                 >
                   {PROJECT_ROLES.map((role) => <option key={role} value={role}>{t(`permissions.role.${role}`)}</option>)}
@@ -266,7 +268,7 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
           workspaceId={workspaceId}
           taken={new Set(data.members.map((member) => member.userId))}
           label={t('permissions.addPerson')}
-          onPick={(person) => access.mutate(() => api.setProjectGrant(projectId, person.id, newRole))}
+          onPick={(person) => access.mutate(() => api.setProjectGrant(projectId, person.id, newRole, null))}
         />
       </div>
       {error && !access.isPending ? <p className="board-error" role="alert">{error}</p> : null}
@@ -277,14 +279,14 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
       <ul className="plain-list">
         {data.teams.map((team) => (
           <li key={team.teamId} className="row-actions">
-            <span>{team.name}{team.archivedAt ? ` (${t('teams.archivedTag')})` : ''} · {t('permissions.members', { count: String(team.memberCount) })}</span>
+            <span>{team.name}{team.archivedAt ? ` (${t('teams.archivedTag')})` : ''} · {t('permissions.members', { count: team.memberCount })}</span>
             <ChosenSelect
               aria-label={`${team.name}: ${t('permissions.teamRole')}`}
               value={team.role ?? ''}
               disabled={access.isPending}
               onChoose={(next) => {
                 const role = next === '' ? null : (next as ProjectRole)
-                if (role === null && team.role !== null) void removeAccess(t('permissions.loseAccess.team', { name: team.name, count: String(team.memberCount) }), () => api.setProjectTeamRole(projectId, team.teamId, null))
+                if (role === null && team.role !== null) void removeAccess(t('permissions.loseAccess.team', { name: team.name, count: team.memberCount }), () => api.setProjectTeamRole(projectId, team.teamId, null))
                 else access.mutate(() => api.setProjectTeamRole(projectId, team.teamId, role))
               }}
             >
@@ -293,7 +295,7 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
             </ChosenSelect>
             <Button variant="ghost" disabled={access.isPending} aria-label={`${t('permissions.unlink')} ${team.name}`} onClick={() => {
               const unlink = () => api.unlinkProjectTeam(projectId, team.teamId)
-              if (team.role !== null) void removeAccess(t('permissions.loseAccess.team', { name: team.name, count: String(team.memberCount) }), unlink)
+              if (team.role !== null) void removeAccess(t('permissions.loseAccess.team', { name: team.name, count: team.memberCount }), unlink)
               else access.mutate(unlink)
             }}>
               {t('permissions.unlink')}
@@ -313,7 +315,7 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
       {data.viaGroups.length > 0 ? (
         <>
           <h4>{t('permissions.viaGroups')}</h4>
-          <ul>{data.viaGroups.map((group) => <li key={group.groupId}>{group.name} · {group.role} · {t('permissions.members', { count: String(group.memberCount) })}</li>)}</ul>
+          <ul>{data.viaGroups.map((group) => <li key={group.groupId}>{group.name} · {group.role} · {t('permissions.members', { count: group.memberCount })}</li>)}</ul>
         </>
       ) : null}
       <h4>{t('permissions.recent')}</h4>

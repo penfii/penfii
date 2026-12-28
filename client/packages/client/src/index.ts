@@ -1,6 +1,8 @@
 import { Suspense, createElement, forwardRef, lazy } from 'react'
 import type { MarkdownEditorHandle, MarkdownEditorProps } from './modules/markdown-editor/types'
 
+import { withTexts } from './i18n/withTexts'
+
 export { App } from './app/App'
 export { claimTab } from './app/tabDrafts'
 export { startPushOwner } from './app/userBoundary'
@@ -12,7 +14,8 @@ export { encodeDraft, decodeDraft } from './modules/markdown-editor/draft'
 export type { MarkdownDraft, DecodedDraft } from './modules/markdown-editor/draft'
 export { markdownContextOf } from './modules/markdown-editor/types'
 
-const LazyMarkdownEditor = lazy(() => import('./modules/markdown-editor/MarkdownEditor').then((module) => ({ default: module.MarkdownEditor })))
+const loadEditor = withTexts(() => import('./modules/markdown-editor/MarkdownEditor'), 'MarkdownEditor')
+const LazyMarkdownEditor = lazy(async () => ({ default: (await loadEditor()).MarkdownEditor }))
 
 export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor(props, ref) {
   return createElement(Suspense, null, createElement(LazyMarkdownEditor, { ...props, ref }))

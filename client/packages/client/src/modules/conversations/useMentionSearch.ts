@@ -1,10 +1,10 @@
 import { createContext, useCallback, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { ChannelMember, ConversationPeer } from '@penfii/contracts'
-import { isAccessRefusal } from '../../app/accessRefusal'
+import { isAccessRefusal } from '../../ui/accessRefusal'
 import { api } from '../../api'
-import { queries } from '../../queries'
-import { retryCancelledRead } from '../../queryRead'
+import { queries } from '../../data/queries'
+import { retryCancelledRead } from '../../data/queryRead'
 
 /** A person the `@` menu of a conversation can offer. */
 export type MentionCandidate = { id: string; name: string; detail?: string; member: boolean }

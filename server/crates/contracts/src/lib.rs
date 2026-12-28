@@ -1,5 +1,8 @@
 //! JSON contracts for the chat slice. No database types.
 
+mod frames;
+pub use frames::ServerFrame;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +30,9 @@ pub struct User {
     /// Whether this account has a profile photo. The bytes are a separate request.
     #[serde(default)]
     pub has_avatar: bool,
+    /// The version of the profile photo: it grows with every upload and removal. A page adds it to the photo's address.
+    #[serde(default)]
+    pub avatar_revision: i64,
 }
 
 /// What `GET /v1/me` returns: the person, and the version of their access (PFI-137). The client keeps the version and
@@ -38,6 +44,9 @@ pub struct Me {
     pub user: User,
     /// Opaque; compare for equality only.
     pub access_version: String,
+    /// The web session that asks. Only a session cookie has one; a sign-out that could not reach the server names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +55,9 @@ pub struct ServerInfo {
     pub api_version: String,
     pub features: Vec<String>,
     pub limits: ServerLimits,
+    /// The address an AI app connects to; only when the MCP gateway is on (PFI-229).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1234,6 +1246,45 @@ pub struct UpdateChannelRequest {
     pub visibility: Option<String>,
     pub description: Option<String>,
     pub allow_member_invites: Option<bool>,
+    #[serde(default)]
+    pub expected: Option<ExpectedChannel>,
+}
+
+/// What the client had read of the values it now changes (PFI-239): a field that names a value which is
+/// neither the stored one nor the requested one refuses the write with `version_conflict`. A field that is
+/// left out is not compared; `null` means "I read that it was empty".
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedChannel {
+    #[serde(default, deserialize_with = "double_option")]
+    pub description: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedWorkspace {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedTeam {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub description: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedDepartment {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub parent_id: Option<Option<Uuid>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2071,6 +2122,9 @@ pub struct WorkspacePerson {
     pub status_text: Option<String>,
     pub status_clear_at: Option<DateTime<Utc>>,
     pub has_avatar: bool,
+    /// The version of the profile photo: it grows with every upload and removal. A page adds it to the photo's address.
+    #[serde(default)]
+    pub avatar_revision: i64,
     pub teams: Vec<MemberTeam>,
 }
 
@@ -2365,6 +2419,12 @@ pub struct AutomationProblem {
     pub pointer: String,
     pub code: String,
     pub message: String,
+    /// Which sentence `message` is, for a client that says it in the person's language; absent on a problem it has no
+    /// code for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_values: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2573,6 +2633,9 @@ pub struct AutomationPreview {
     pub branches: Vec<serde_json::Value>,
     pub actions: Vec<AutomationPreviewAction>,
     pub note: Option<String>,
+    /// Which sentence `note` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2844,6 +2907,9 @@ pub struct JoinGuideContact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub has_avatar: bool,
+    /// The version of the profile photo: it grows with every upload and removal. A page adds it to the photo's address.
+    #[serde(default)]
+    pub avatar_revision: i64,
 }
 
 /// What the screen of a Project the person cannot enter shows: the Project's name, whether it is archived, and up to three

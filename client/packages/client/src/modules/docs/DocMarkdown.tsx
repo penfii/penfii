@@ -1,15 +1,14 @@
-import { lazy, Suspense, useCallback, useMemo, type ReactNode } from 'react'
+import { useCallback, useMemo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { resolveDocReferences } from './markdownProviders'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MarkdownViewProps } from '../../markdown/MarkdownView'
 import { fileContentUrl, type FileResolution } from '../../markdown/reference'
 import { parseRefs } from '../../markdown/excerpt'
 import { useSession } from '../identity/useSession'
+import { LazyMarkdownView } from '../../markdown/LazyMarkdownView'
 import { previewKind } from '../files/kind'
-
-const MarkdownView = lazy(() => import('../../markdown/MarkdownView').then((module) => ({ default: module.MarkdownView })))
 
 /** The element id a heading link `#slug` points at in a body whose heading ids start with `prefix`. */
 /** A smooth ride farther than this many screens is a long wait: the page jumps instead (L22). */
@@ -89,12 +88,12 @@ export function DocMarkdown({ workspaceId, anchorPrefix, ...props }: MarkdownVie
   })
   const resolveFile = useCallback((id: string): FileResolution => {
     if (files.isFetching) return { state: 'loading' }
-    const found = files.isSuccess ? files.data.find((file) => file.id === id) : undefined
+    const found = files.data?.find((file) => file.id === id)
     if (!found?.available || !found.filename) return { state: 'missing' }
     const preview = previewKind(found.mime)
     const kind = preview === 'csv' ? 'file' : preview
     return { state: 'ok', kind, name: found.filename, url: fileContentUrl(id), mime: found.mime ?? undefined, size: found.byteSize }
-  }, [files.isFetching, files.isSuccess, files.data])
+  }, [files.isFetching, files.data])
   const prefix = anchorPrefix ?? props.headingIdPrefix
   const outer = props.renderLink
   const renderLink = useCallback((href: string, children: ReactNode): ReactNode | undefined => {
@@ -117,8 +116,6 @@ export function DocMarkdown({ workspaceId, anchorPrefix, ...props }: MarkdownVie
     return outer?.(href, children)
   }, [prefix, outer])
   return (
-    <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
-      <MarkdownView {...props} resolveFile={resolveFile} renderLink={renderLink} />
-    </Suspense>
+    <LazyMarkdownView {...props} resolveFile={resolveFile} renderLink={renderLink} pending={<p className="hint" role="status">{t('loading')}</p>} />
   )
 }

@@ -59,7 +59,7 @@ rh() {
     --env-file "$dir/source.env" --env-file "$state/rehearsal.env" "$@"
 }
 marker_volume() { echo "${REHEARSAL_PROJECT}_rehearsal-marker"; }
-abs() { (cd "$1" && pwd -P); }
+abs() { (cd "$1" 2>/dev/null && pwd -P); }
 
 pg() { "$1" exec -T postgres "${@:2}"; }
 psql_in() { pg "$1" psql -X -U penfii -d penfii -v ON_ERROR_STOP=1 -qAt -c "$2"; }

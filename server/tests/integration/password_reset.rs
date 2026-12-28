@@ -161,6 +161,15 @@ async fn a_mailed_link_sets_a_new_password_once_and_signs_the_account_out_everyw
     assert!(
         !text.contains(&token) && !text.contains(NEW_PASSWORD) && !text.contains("penfii.test")
     );
+    // Whole rows: nobody is signed in on either step, so there is no actor.
+    let row = |action| common::account_audit(action, None, member.id, json!({"via": "email"}));
+    assert_eq!(
+        common::audit_rows(&env.pool, "user.password_reset%").await,
+        [
+            row("user.password_reset_requested"),
+            row("user.password_reset")
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]

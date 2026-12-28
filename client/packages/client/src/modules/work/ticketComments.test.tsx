@@ -249,6 +249,20 @@ describe('Ticket comment into an archived Project (PFI-178)', () => {
   })
 })
 
+// PFI-266: full storage and a server that is away refuse a save; what was typed is not lost.
+describe('Ticket comment the server cannot save', () => {
+  it.each([[507, 'storage_full'], [503, 'db_unavailable']])('keeps the text when the post answers %i', async (status, code) => {
+    api.getTicketComments.mockResolvedValue([])
+    api.createTicketComment.mockRejectedValue(new ApiError(status, code, 'refused'))
+    renderWithProviders(<CommentsTab ticketId="t1" workspaceId="w1" projectId="p1" />)
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Write a comment' }), { target: { value: 'kept text' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect((screen.getByRole('textbox', { name: 'Write a comment' }) as HTMLTextAreaElement).value).toBe('kept text')
+    expect((screen.getByRole('button', { name: 'Comment' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+})
+
 describe('Ticket comment offline (SI-11)', () => {
   function setOnline(value: boolean) {
     Object.defineProperty(navigator, 'onLine', { configurable: true, value })

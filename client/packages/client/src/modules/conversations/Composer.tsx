@@ -10,7 +10,7 @@ import { AttachButton } from '../files/AttachButton'
 import { FileDropZone } from '../files/FileDropZone'
 import { UploadCards } from '../files/AttachmentList'
 import { useFileUploads } from '../files/useFileUploads'
-import { ChatBody, isBlankMarkdown, markdownBytes, useChatMentions } from './chatMarkdown'
+import { ChatBody, isBlankMarkdown, markdownBytes, preloadChatMarkdown, useChatMentions } from './chatMarkdown'
 import { editLastMessage } from './editLast'
 import { useSendKey } from './chatPreferences'
 
@@ -18,6 +18,7 @@ export function Composer({
   value,
   onChange,
   onSend,
+  keepAs,
   messageBodyMaxBytes,
   busy,
   label,
@@ -35,6 +36,8 @@ export function Composer({
   value: string
   onChange: (value: string) => void
   onSend: (fileIds: string[]) => Promise<boolean>
+  /** The place this composer writes to: its finished attachments stay with it when it is left. */
+  keepAs?: string
   messageBodyMaxBytes: number | null | undefined
   busy: boolean
   label: string
@@ -61,9 +64,10 @@ export function Composer({
   const [sendKey] = useSendKey()
   const touch = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
   const submit = touch ? 'enter' : sendKey
-  const { uploads, readyIds, failed, blocking, addFiles, retry, remove, settle, release } = useFileUploads({ workspaceId, busy })
+  const { uploads, readyIds, failed, blocking, addFiles, retry, remove, settle, release } = useFileUploads({ workspaceId, busy, keepAs })
   const releaseRef = useRef(release)
   releaseRef.current = release
+  useEffect(preloadChatMarkdown, [])
   useEffect(() => {
     if (sentFiles) releaseRef.current(sentFiles.ids)
   }, [sentFiles])
@@ -94,9 +98,10 @@ export function Composer({
 
   async function send() {
     if (!canSend) return
-    const sent = await onSend(readyIds)
+    const ids = readyIds
+    const sent = await onSend(ids)
     if (!sent) return
-    settle()
+    settle(ids)
   }
 
   return (

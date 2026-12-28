@@ -347,6 +347,13 @@ fn error_of(r: &Reply) -> String {
         .unwrap_or_default()
 }
 
+/// The provider's answer to a reauthentication that did ask the person again.
+fn google_token_proven(env: &Env, code: &str, nonce: &str, sub: &str, email: &str) {
+    let extra = json!({"email": email, "email_verified": true, "auth_time": now()});
+    let token = sign("k1", &claims(GOOGLE_ISS, "g-client", sub, nonce, extra));
+    env.fake.code(code, json!({"id_token": token}));
+}
+
 fn google_token(env: &Env, code: &str, nonce: &str, sub: &str, email: &str, verified: bool) {
     let token = sign(
         "k1",
@@ -740,7 +747,15 @@ async fn external_sign_in_flows(pool: PgPool) {
     )
     .await;
     google_token(&env, "c5", &nonce, "g-alice", "alice@penfii.test", true);
+    // The browser's subscription is bob's: someone else signing in here removes it (PFI-254).
+    let bind_latest =
+        "INSERT INTO penfii.push_subscriptions(id, user_id, session_id, endpoint, p256dh, auth)
+         SELECT gen_random_uuid(), user_id, id, 'https://push.example.com/' || id, 'p', 'a'
+         FROM penfii.sessions WHERE revoked_at IS NULL ORDER BY created_at DESC LIMIT 1";
+    let subscriptions = "SELECT count(*) FROM penfii.push_subscriptions";
+    sqlx::query(bind_latest).execute(&env.pool).await.unwrap();
     let r = finish(&env, "google", "c5", &state, Some(&bob)).await;
+    assert_eq!(count(&env, subscriptions).await, 0);
     assert_eq!(
         r.location.as_deref(),
         Some("/"),
@@ -762,6 +777,15 @@ async fn external_sign_in_flows(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(method, "google");
+    // The same person again in the same browser: the subscription moves to the new session.
+    sqlx::query(bind_latest).execute(&env.pool).await.unwrap();
+    let (state, nonce, _) = begin(&env, "google", "login", None, json!({})).await;
+    google_token(&env, "c6", &nonce, "g-alice", "alice@penfii.test", true);
+    let again = finish(&env, "google", "c6", &state, Some(&alice_google)).await;
+    let alice_google = again.cookie.expect("a new session");
+    let moved = "SELECT count(*) FROM penfii.push_subscriptions p
+         JOIN penfii.sessions s ON s.id = p.session_id AND s.revoked_at IS NULL";
+    assert_eq!(count(&env, moved).await, 1);
     let bob = password_login(&env, "bob@penfii.test", "user-test-passphrase").await;
 
     // Tampering: nonce, audience, expiry, unknown key, wrong provider's state, provider error.
@@ -888,7 +912,7 @@ async fn external_sign_in_flows(pool: PgPool) {
     );
     let (state, nonce, url) = begin_reauth(&env, "google", &alice_google).await;
     assert!(url.contains("prompt=login") && url.contains("max_age=0"));
-    google_token(&env, "r2", &nonce, "g-alice", "alice@penfii.test", true);
+    google_token_proven(&env, "r2", &nonce, "g-alice", "alice@penfii.test");
     let r = finish(&env, "google", "r2", &state, Some(&alice_google)).await;
     assert!(r.location.unwrap().contains("auth=reauthenticated"));
     let r = call(
@@ -1136,6 +1160,20 @@ async fn external_sign_in_flows(pool: PgPool) {
         )
         .await,
         1
+    );
+    let alice: Uuid =
+        sqlx::query_scalar("SELECT id FROM penfii.users WHERE email_key = 'alice@penfii.test'")
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        common::audit_rows(&env.pool, "user.password_set").await,
+        [common::account_audit(
+            "user.password_set",
+            None,
+            alice,
+            json!({"via": "admin-cli"})
+        )]
     );
     assert!(matches!(
         identity::admin_set_password(&env.pool, "nobody@penfii.test", "recovered-test-passphrase")
@@ -1941,7 +1979,7 @@ async fn a_provider_sign_in_is_not_asked_for_the_password_code_and_cannot_turn_i
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(r.body["methods"], json!(["password", "provider:google"]));
     let (state, nonce, _) = begin_reauth(&env, "google", &by_google).await;
-    google_token(&env, "mfa3", &nonce, "g-alice", "alice@penfii.test", true);
+    google_token_proven(&env, "mfa3", &nonce, "g-alice", "alice@penfii.test");
     let r = finish(&env, "google", "mfa3", &state, Some(&by_google)).await;
     assert!(
         !r.location
@@ -2125,4 +2163,302 @@ async fn a_provider_sign_in_is_ordinary_when_long_sessions_are_off(pool: PgPool)
     );
     let providers = call(&env.app, "GET", "/v1/auth/providers", None, None).await;
     assert_eq!(providers.body["longSession"]["enabled"], false);
+}
+
+// PFI-282: whether the person really signed in again at the provider.
+
+const ALICE: &str = "alice@penfii.test";
+
+/// An ID token for alice from `provider` (one of the OIDC ones of `setup`), with `auth_time` as given
+/// (`Value::Null` leaves the claim out).
+fn alice_token(env: &Env, provider: &str, code: &str, nonce: &str, auth_time: Value) {
+    let (issuer, audience, sub) = match provider {
+        "google" => (GOOGLE_ISS.to_string(), "g-client", "g-alice"),
+        "microsoft" => (
+            format!("https://login.microsoftonline.com/{MS_TENANT}/v2.0"),
+            "m-client",
+            "ms-alice",
+        ),
+        _ => (GENERIC_ISS.to_string(), "c-client", "c-alice"),
+    };
+    let mut extra = json!({"email": ALICE, "email_verified": true, "tid": MS_TENANT});
+    if !auth_time.is_null() {
+        extra["auth_time"] = auth_time;
+    }
+    let token = sign("k1", &claims(&issuer, audience, sub, nonce, extra));
+    env.fake.code(code, json!({"id_token": token}));
+}
+
+/// Alice with a password and the given providers linked; returns the session of the password sign-in.
+async fn alice_with(env: &Env, providers: &[&str]) -> String {
+    let session = new_user(env, ALICE).await;
+    for provider in providers {
+        let (state, nonce, _) = begin(env, provider, "link", Some(&session), json!({})).await;
+        let code = format!("link-{provider}");
+        if *provider == "github" {
+            github_alice(env, &code);
+        } else {
+            alice_token(env, provider, &code, &nonce, Value::Null);
+        }
+        let r = finish(env, provider, &code, &state, Some(&session)).await;
+        assert!(r.location.unwrap().contains("auth=linked"));
+    }
+    session
+}
+
+fn github_alice(env: &Env, code: &str) {
+    env.fake.code(code, json!({"access_token": "gho"}));
+    env.fake.serve(
+        "https://api.github.com/user",
+        json!({"id": 77, "login": "alice"}),
+    );
+}
+
+async fn drop_password(env: &Env) {
+    sqlx::query(
+        "DELETE FROM penfii.password_credentials
+         WHERE user_id = (SELECT id FROM penfii.users WHERE email_key = $1)",
+    )
+    .bind(ALICE)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+}
+
+/// Makes every session old, so that a sensitive action asks again.
+async fn age_sessions(env: &Env) {
+    sqlx::query("UPDATE penfii.sessions SET last_reauth_at = now() - interval '1 hour'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+}
+
+/// A sensitive action: 200 for a recently authenticated session, 403 `reauth_required` otherwise.
+async fn sensitive(env: &Env, cookie: &str) -> Reply {
+    call(&env.app, "DELETE", "/v1/me/sessions", Some(cookie), None).await
+}
+
+async fn attempt_created(env: &Env) -> f64 {
+    sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM created_at)::float8 FROM penfii.auth_attempts
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .unwrap()
+}
+
+/// What `auth_time` the provider sends, measured against the moment the attempt was made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sent {
+    Now,
+    /// The oldest second that is still within the allowed clock difference.
+    AtTheBorder,
+    /// One second past it.
+    PastTheBorder,
+    AnHourBefore,
+    InAnHour,
+    NotANumber,
+    Nothing,
+}
+
+async fn reauth_with(env: &Env, cookie: &str, provider: &str, sent: Sent) -> Reply {
+    let (state, nonce, _) = begin_reauth(env, provider, cookie).await;
+    let created = attempt_created(env).await;
+    let oldest = (created - 60.0).ceil() as i64;
+    let auth_time = match sent {
+        Sent::Now => json!(now()),
+        Sent::AtTheBorder => json!(oldest),
+        Sent::PastTheBorder => json!(oldest - 2),
+        Sent::AnHourBefore => json!(created as i64 - 3600),
+        Sent::InAnHour => json!(created as i64 + 3600),
+        Sent::NotANumber => json!("just now"),
+        Sent::Nothing => Value::Null,
+    };
+    alice_token(env, provider, "again", &nonce, auth_time);
+    finish(env, provider, "again", &state, Some(cookie)).await
+}
+
+async fn reauth_outcomes(env: &Env, cookie: &str, with_password: bool) {
+    for (sent, accepted) in [
+        (Sent::Now, true),
+        (Sent::AtTheBorder, true),
+        (Sent::PastTheBorder, false),
+        (Sent::AnHourBefore, false),
+        (Sent::InAnHour, false),
+        // No proof at all: enough only for a person who has no other way.
+        (Sent::NotANumber, !with_password),
+        (Sent::Nothing, !with_password),
+    ] {
+        age_sessions(env).await;
+        let r = reauth_with(env, cookie, "google", sent).await;
+        let location = r.location.clone().unwrap_or_default();
+        if accepted {
+            assert!(
+                location.contains("auth=reauthenticated"),
+                "{sent:?} {location}"
+            );
+            assert_eq!(sensitive(env, cookie).await.status, StatusCode::OK);
+        } else {
+            assert_eq!(error_of(&r), "reauth_stale", "{sent:?} {location}");
+            let untouched: bool = sqlx::query_scalar(
+                "SELECT bool_and(last_reauth_at < now() - interval '30 minutes')
+                 FROM penfii.sessions",
+            )
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+            assert!(untouched, "{sent:?}");
+            let refused = sensitive(env, cookie).await;
+            assert_eq!(refused.body["code"], "reauth_required", "{sent:?}");
+        }
+    }
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_reauthentication_needs_a_new_sign_in_at_the_provider(pool: PgPool) {
+    let env = setup(pool).await;
+    let session = alice_with(&env, &["google"]).await;
+    reauth_outcomes(&env, &session, true).await;
+    // The password still works after a refusal.
+    age_sessions(&env).await;
+    let r = call(
+        &env.app,
+        "POST",
+        "/v1/me/reauth/password",
+        Some(&session),
+        Some(json!({"password": "user-test-passphrase"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(sensitive(&env, &session).await.status, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_account_with_only_a_provider_is_not_locked_out_by_a_missing_auth_time(pool: PgPool) {
+    let env = setup(pool).await;
+    let session = alice_with(&env, &["google"]).await;
+    drop_password(&env).await;
+    let logs = common::capture_logs();
+    reauth_outcomes(&env, &session, false).await;
+    let warned: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains("the provider sent no auth_time"))
+        .collect();
+    // Once for each of the two answers without the claim, and with the provider's key only.
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(warned.iter().all(|line| line.starts_with("WARN")
+        && line.contains("provider=\"google\"")
+        && !line.contains("alice")));
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_reauthentication_asks_the_provider_for_auth_time(pool: PgPool) {
+    let env = setup(pool).await;
+    let session = alice_with(&env, &["google", "microsoft", "oidc:corp"]).await;
+    for (provider, asks) in [("google", true), ("oidc:corp", true), ("microsoft", false)] {
+        let (_, _, url) = begin_reauth(&env, provider, &session).await;
+        let url = url::Url::parse(&url).unwrap();
+        let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            q.get("max_age").map(String::as_str),
+            Some("0"),
+            "{provider}"
+        );
+        let claims = q
+            .get("claims")
+            .map(|text| serde_json::from_str::<Value>(text).unwrap());
+        assert_eq!(
+            claims,
+            asks.then(|| json!({"id_token": {"auth_time": {"essential": true}}})),
+            "{provider}"
+        );
+    }
+    // An ordinary sign-in asks for nothing of this.
+    let (_, _, url) = begin(&env, "google", "login", None, json!({})).await;
+    assert!(
+        !url.contains("claims=") && !url.contains("max_age"),
+        "{url}"
+    );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_new_provider_sign_in_is_recent_only_when_it_proves_itself_or_nothing_else_can(
+    pool: PgPool,
+) {
+    let env = setup(pool).await;
+    alice_with(&env, &["google"]).await;
+    let sign_in = async |sent: Value| {
+        let (state, nonce, _) = begin(&env, "google", "login", None, json!({})).await;
+        alice_token(&env, "google", "in", &nonce, sent);
+        let r = finish(&env, "google", "in", &state, None).await;
+        assert_eq!(r.location.as_deref(), Some("/"), "{:?}", r.location);
+        r.cookie.unwrap()
+    };
+    for (sent, recent) in [
+        (json!(now()), true),
+        (json!(now() - 3600), false),
+        (Value::Null, false),
+    ] {
+        let session = sign_in(sent.clone()).await;
+        // The sign-in itself is a sign-in as before.
+        let me = call(&env.app, "GET", "/v1/me", Some(&session), None).await;
+        assert_eq!(me.status, StatusCode::OK);
+        let r = sensitive(&env, &session).await;
+        if recent {
+            assert_eq!(r.status, StatusCode::OK, "{sent}");
+        } else {
+            assert_eq!(r.body["code"], "reauth_required", "{sent}");
+            assert_eq!(r.body["methods"], json!(["password", "provider:google"]));
+        }
+    }
+    drop_password(&env).await;
+    let session = sign_in(Value::Null).await;
+    assert_eq!(sensitive(&env, &session).await.status, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn github_stands_in_for_no_password(pool: PgPool) {
+    let env = setup(pool).await;
+    let session = alice_with(&env, &["github"]).await;
+    age_sessions(&env).await;
+    let r = sensitive(&env, &session).await;
+    assert_eq!(r.body["methods"], json!(["password"]));
+    let start = call(
+        &env.app,
+        "POST",
+        "/v1/me/reauth/github/start",
+        Some(&session),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(start.status, StatusCode::NOT_FOUND, "{}", start.body);
+
+    // A sign-in with GitHub is one, but proves nothing for an account with a password.
+    let sign_in = async || {
+        let (state, _, _) = begin(&env, "github", "login", None, json!({})).await;
+        github_alice(&env, "in");
+        finish(&env, "github", "in", &state, None)
+            .await
+            .cookie
+            .unwrap()
+    };
+    let by_github = sign_in().await;
+    let r = sensitive(&env, &by_github).await;
+    assert_eq!(r.body["methods"], json!(["password"]));
+
+    // Without a password GitHub is all there is.
+    drop_password(&env).await;
+    let by_github = sign_in().await;
+    assert_eq!(sensitive(&env, &by_github).await.status, StatusCode::OK);
+    age_sessions(&env).await;
+    assert_eq!(
+        sensitive(&env, &by_github).await.body["methods"],
+        json!(["provider:github"])
+    );
+    let (state, _, _) = begin_reauth(&env, "github", &by_github).await;
+    github_alice(&env, "again");
+    let r = finish(&env, "github", "again", &state, Some(&by_github)).await;
+    assert!(r.location.unwrap().contains("auth=reauthenticated"));
 }

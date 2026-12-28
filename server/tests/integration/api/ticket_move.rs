@@ -1,7 +1,9 @@
 //! Moving a Ticket to another Project (6th round, PFI-057).
 
-use super::{World, get_as, make_ticket, new_project, post_as};
+use super::{World, call, get_as, make_ticket, new_project, post_as, workspace};
 use axum::http::StatusCode;
+use penfii_core::platform::ChangeNotice;
+use penfii_core::work::{MoveInput, move_to_project};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -560,4 +562,325 @@ async fn a_move_is_one_notice_for_those_who_can_read_it_in_the_target(pool: PgPo
         !hidden.contains(&"ticket.field_changed".to_owned()),
         "{hidden:?}: no access to the target, no notice"
     );
+}
+
+/// The command is refused with `status` and `code`, and the Ticket stays where it was, as it was.
+async fn refuses(world: &World, id: &str, body: Value, status: StatusCode, code: &str) {
+    let path = format!("/v1/tickets/{id}");
+    let (_, before) = get_as(world, &world.owner_cookie, &path).await;
+    let mut body = body;
+    if body.get("expectedRevision").is_none() {
+        body["expectedRevision"] = before["revisionNo"].clone();
+    }
+    let (got, refused) = mv(world, id, body).await;
+    assert_eq!(got, status, "{refused}");
+    assert_eq!(refused["code"], code, "{refused}");
+    let (_, after) = get_as(world, &world.owner_cookie, &path).await;
+    for field in ["projectId", "key", "revisionNo"] {
+        assert_eq!(after[field], before[field], "{field} {after}");
+    }
+}
+
+async fn task(world: &World, project: &str, title: &str) -> String {
+    let value = made(
+        world,
+        project,
+        json!({"title": title, "hierarchyKind": "TASK"}),
+    )
+    .await;
+    value["id"].as_str().unwrap().to_owned()
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_move_is_refused_for_a_target_that_cannot_take_tickets(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let (a, _) = new_project(world, ws, "Source").await;
+    let (archived, _) = new_project(world, ws, "Archived").await;
+    let (closed, _) = new_project(world, ws, "No open state").await;
+    let other = workspace(world, "Elsewhere").await;
+    let (foreign, _) = new_project(world, other, "Foreign").await;
+    let id = task(world, &a, "Stays").await;
+
+    let (status, _, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/projects/{archived}/commands/archive"),
+        Some(&world.owner_cookie),
+        Some("mv-archive"),
+        Some(json!({})),
+    )
+    .await;
+    assert!(status.is_success());
+    refuses(
+        world,
+        &id,
+        json!({"targetProjectId": archived}),
+        StatusCode::CONFLICT,
+        "target_project_archived",
+    )
+    .await;
+    refuses(
+        world,
+        &id,
+        json!({"targetProjectId": foreign}),
+        StatusCode::BAD_REQUEST,
+        "validation",
+    )
+    .await;
+    sql(
+        world,
+        "UPDATE penfii.workflow_statuses SET retired_at = now(), is_initial = false WHERE project_id=$1 AND category IN ('NOT_STARTED','IN_PROGRESS')",
+        &closed,
+    )
+    .await;
+    refuses(
+        world,
+        &id,
+        json!({"targetProjectId": closed}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "no_compatible_state",
+    )
+    .await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_move_is_refused_for_a_hierarchy_it_cannot_take(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let (a, _) = new_project(world, ws, "Source").await;
+    let (b, _) = new_project(world, ws, "Target").await;
+    let parent = task(world, &a, "Parent").await;
+    let child = made(
+        world,
+        &a,
+        json!({"title": "Child", "hierarchyKind": "SUBTASK", "parentId": parent}),
+    )
+    .await;
+    let child = child["id"].as_str().unwrap();
+
+    refuses(
+        world,
+        &parent,
+        json!({"targetProjectId": b, "hierarchyMode": "ALL"}),
+        StatusCode::BAD_REQUEST,
+        "validation",
+    )
+    .await;
+    refuses(
+        world,
+        child,
+        json!({"targetProjectId": b, "hierarchyMode": "SUBTREE"}),
+        StatusCode::BAD_REQUEST,
+        "validation",
+    )
+    .await;
+    let (status, trashed) = post_as(
+        world,
+        &world.owner_cookie,
+        &format!("/v1/tickets/{child}/commands/trash"),
+        "mv-trash-child",
+        json!({}),
+    )
+    .await;
+    assert!(status.is_success(), "{trashed}");
+    refuses(
+        world,
+        &parent,
+        json!({"targetProjectId": b, "hierarchyMode": "SUBTREE"}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "subtree_has_trashed",
+    )
+    .await;
+    // A Ticket in the trash is not found by the command at all.
+    let (status, refused) = mv(
+        world,
+        child,
+        json!({"targetProjectId": b, "expectedRevision": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_subtree_over_the_limit_is_not_moved(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let (a, _) = new_project(world, ws, "Source").await;
+    let (b, _) = new_project(world, ws, "Target").await;
+    let epic = made(world, &a, json!({"title": "Big", "hierarchyKind": "EPIC"})).await;
+    let epic = epic["id"].as_str().unwrap();
+    // With the Epic itself, one more than the limit of 200.
+    for number in 0..200 {
+        made(
+            world,
+            &a,
+            json!({"title": format!("Part {number}"), "hierarchyKind": "TASK", "parentId": epic}),
+        )
+        .await;
+    }
+    refuses(
+        world,
+        epic,
+        json!({"targetProjectId": b, "hierarchyMode": "SUBTREE"}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "subtree_too_large",
+    )
+    .await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_mapping_that_names_nothing_of_the_target_is_refused(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let (a, _) = new_project(world, ws, "Source").await;
+    let (b, _) = new_project(world, ws, "Target").await;
+    sql(
+        world,
+        "UPDATE penfii.projects SET estimate_unit='POINTS' WHERE id=$1",
+        &a,
+    )
+    .await;
+    sql(
+        world,
+        "UPDATE penfii.projects SET estimate_unit='NONE' WHERE id=$1",
+        &b,
+    )
+    .await;
+    let (_, types) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!("/v1/projects/{a}/ticket-types"),
+    )
+    .await;
+    let kind = types.as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, label, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/projects/{a}/labels"),
+        Some(&world.owner_cookie),
+        None,
+        Some(json!({"name": "only-in-source"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{label}");
+    let label = label["id"].as_str().unwrap();
+    let source = made(
+        world,
+        &a,
+        json!({"title": "Mapped", "hierarchyKind": "TASK", "typeId": kind, "labelIds": [label],
+               "estimate": {"value": "3", "unit": "POINTS"}}),
+    )
+    .await;
+    let id = source["id"].as_str().unwrap();
+    let nothing = Uuid::new_v4().to_string();
+
+    for body in [
+        json!({"targetProjectId": b, "typeMap": {kind.clone(): nothing}}),
+        json!({"targetProjectId": b, "labelMap": {label: nothing}}),
+        json!({"targetProjectId": b, "estimate": "KEEP_VALUE"}),
+    ] {
+        refuses(world, id, body, StatusCode::BAD_REQUEST, "validation").await;
+    }
+}
+
+/// What the caller of the command in `core` gets back: the live notices in the order the Tickets were written, and the
+/// new numbers in the order of the set.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_move_numbers_and_announces_its_tickets_in_order(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let (a, _) = new_project(world, ws, "From").await;
+    let (b, _) = new_project(world, ws, "Into").await;
+    let tree = |title: &'static str, parent: Option<Value>| {
+        let mut body = json!({"title": title, "hierarchyKind": "EPIC"});
+        if let Some(parent) = parent {
+            body["hierarchyKind"] = json!("TASK");
+            body["parentId"] = parent;
+        }
+        body
+    };
+    let parent = made(world, &a, tree("parent", None)).await;
+    let first = made(world, &a, tree("first", Some(parent["id"].clone()))).await;
+    let second = made(world, &a, tree("second", Some(parent["id"].clone()))).await;
+    let leftover = made(world, &a, tree("left behind", None)).await;
+    let child = made(world, &a, tree("child", Some(leftover["id"].clone()))).await;
+    let id = |ticket: &Value| Uuid::parse_str(ticket["id"].as_str().unwrap()).unwrap();
+    let (source, target) = (Uuid::parse_str(&a).unwrap(), Uuid::parse_str(&b).unwrap());
+    let input = |ticket: &Value, mode: &str| MoveInput {
+        target_project_id: target,
+        expected_revision: ticket["revisionNo"].as_i64().unwrap(),
+        hierarchy_mode: Some(mode.to_owned()),
+        ..MoveInput::default()
+    };
+    let told = |notices: &[ChangeNotice]| -> Vec<(Uuid, Uuid, String)> {
+        notices
+            .iter()
+            .map(|notice| match notice {
+                ChangeNotice::Ticket {
+                    project_id,
+                    ticket_id,
+                    change_kind,
+                    ..
+                } => (*project_id, *ticket_id, change_kind.clone()),
+                other => panic!("not a Ticket notice: {other:?}"),
+            })
+            .collect()
+    };
+    let left_and_arrived = |ticket: &Value| {
+        [
+            (source, id(ticket), "ticket.moved_out".to_owned()),
+            (target, id(ticket), "ticket.project_moved".to_owned()),
+        ]
+    };
+
+    let (done, notices) = move_to_project(
+        &world.pool,
+        world.owner_id,
+        id(&parent),
+        input(&parent, "SUBTREE"),
+        "subtree",
+    )
+    .await
+    .unwrap();
+    let set = [&parent, &first, &second];
+    assert_eq!(told(&notices), set.map(left_and_arrived).concat());
+    let moved: Vec<Uuid> = done.tickets.iter().map(|t| t.id).collect();
+    assert_eq!(moved, set.map(id));
+    let numbers: Vec<i64> = done
+        .tickets
+        .iter()
+        .map(|t| t.new_key.rsplit_once('-').unwrap().1.parse().unwrap())
+        .collect();
+    assert_eq!(numbers, [1, 2, 3]);
+
+    // The same key again answers as before and announces nothing.
+    let (again, notices) = move_to_project(
+        &world.pool,
+        world.owner_id,
+        id(&parent),
+        input(&parent, "SUBTREE"),
+        "subtree",
+    )
+    .await
+    .unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(again.tickets.len(), 3);
+
+    // A child left behind is told first, in the Project it stays in.
+    let (_, notices) = move_to_project(
+        &world.pool,
+        world.owner_id,
+        id(&leftover),
+        input(&leftover, "DETACH"),
+        "detach",
+    )
+    .await
+    .unwrap();
+    let mut expected = vec![(source, id(&child), "ticket.updated".to_owned())];
+    expected.extend(left_and_arrived(&leftover));
+    assert_eq!(told(&notices), expected);
 }

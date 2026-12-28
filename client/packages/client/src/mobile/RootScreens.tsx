@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useI18n } from '../i18n/I18nProvider'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { SEARCH_TABS } from '../modules/search/resultHref'
 import { useManagesSpaces, useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { isWorkspaceManager } from '../modules/spaces/capabilities'
@@ -59,7 +59,7 @@ export function ResumeBand({ workspaceId }: { workspaceId: string }) {
   const drafts = useQuery({ ...queries.drafts(workspaceId), enabled: workspaceId.length > 0 })
   const count = drafts.data?.length ?? 0
   if (count === 0) return null
-  return <Link className="mobile-resume" to={`/w/${workspaceId}/drafts`}>{t('mobile.resume', { count: String(count) })}<span aria-hidden="true">›</span></Link>
+  return <Link className="mobile-resume" to={`/w/${workspaceId}/drafts`}>{t('mobile.resume', { count: count })}<span aria-hidden="true">›</span></Link>
 }
 
 /** Search root: the field first, then the kinds it can be narrowed to. Submitting pushes the results. */

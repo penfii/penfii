@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryObserver } from '@tanstack/react-query'
+import { QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { FakeWebSocket, installFakeWebSocket } from '../../test/fakeWebSocket'
 import { acquireProjectLive, closeAllProjectLive } from './live'
 import { clearProjectGone } from './projectGone'
-import { noteWriteSent, noteWriteSettled } from './ownWrites'
+import { noteWriteSent, noteWriteSettled } from '../../data/ownWrites'
 import { refreshTicket } from './refresh'
 import { BATCH_MS, handleProjectFrame, helloFor, newSyncState } from './projectSync'
+import { createQueryClient } from '../../data/queryClient'
 
 function spy() {
-  const client = new QueryClient()
+  const client = createQueryClient()
   const invalidate = vi.spyOn(client, 'invalidateQueries')
   const keys = () => invalidate.mock.calls.map(([filter]) => JSON.stringify(filter?.queryKey))
   return { client, invalidate, keys, reset: () => invalidate.mockClear() }
@@ -40,7 +41,7 @@ describe('applying the frames of a Project socket', () => {
 
   // PFI-221 (e): a read with no answer yet is shared by an invalidation, so the one sent before the socket listened would stand.
   it('reads the Board anew when the first connection is ready while its first read is still on the wire', async () => {
-    const client = new QueryClient()
+    const client = createQueryClient()
     const answers: Array<(board: string) => void> = []
     const signals: AbortSignal[] = []
     const observer = new QueryObserver(client, { queryKey: queryKeys.projectBoard('p'), queryFn: ({ signal }) => { signals.push(signal); return new Promise<string>((resolve) => answers.push(resolve)) } })

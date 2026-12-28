@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::{require_admin, version_conflict};
 use crate::error::CoreError;
 use crate::project_role;
-use crate::ticket_lifecycle::{self, ArchiveOutcome};
+use crate::work::ticket_lifecycle::{self, ArchiveOutcome};
 
 /// When the finished work of a Sprint being completed is archived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +175,8 @@ pub async fn archive_schedule(
     actor: Uuid,
     sprint_id: Uuid,
 ) -> Result<Option<SprintArchiveSchedule>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let project_id: Uuid = sqlx::query_scalar(
         "SELECT project_id FROM penfii.sprints WHERE id = $1 AND deleted_at IS NULL",
     )

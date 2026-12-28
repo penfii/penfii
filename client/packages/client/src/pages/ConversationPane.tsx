@@ -1,29 +1,33 @@
+import type { Message } from '@penfii/contracts'
+import { bodyAsSent, moveOutbound, takeHandedOver, useHandedOver, draftArrived, draftWasRead, outboundDelivered, outboundRead, outboundTarget, rememberArrived, restoredText, useUnseenFailure, pendingDmTarget, typedOn } from '../modules/conversations/useOutboundMessage'
+import { useReplaceQuestion } from '../modules/conversations/useReplaceQuestion'
+import { forgetSentUploads, moveUploads } from '../modules/files/useFileUploads'
 import { ResizeHandle } from '../shell/ResizeHandle'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
 import { REPLY_FOCUS_STATE } from '../modules/conversations/messageHref'
 import { api } from '../api'
 import { useI18n } from '../i18n/I18nProvider'
-import { queryKeys } from '../queryKeys'
+import { queryKeys } from '../data/queryKeys'
 import { ChannelReadOnlyBar } from '../modules/spaces/ArchivedBanner'
 import { canChangeChannel } from '../modules/spaces/capabilities'
 import { channelReadOnlyBy } from '../modules/spaces/lifecycle'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { JoinPrefillNotice, type DmPrefill } from '../modules/spaces/JoinGuide'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import type { DisplayNames } from '../markdown/env'
 import { isBlankMarkdown, markdownBytes } from '../modules/conversations/chatMarkdown'
 import { usePaneWidth } from '../shell/usePaneWidth'
-import { MAIN_MIN } from '../shell/paneWidth'
+import { MAIN_MIN, THREAD_FIT_MIN } from '../shell/paneWidth'
 import { useStacked } from '../shell/stackedNav'
 import { useIsMobile } from '../design/useIsMobile'
 import { useLeaveOverlay } from '../shell/overlayTrail'
 import { Button } from '../design/ui'
 import { shouldOfferJoin } from '../modules/spaces/joinPolicy'
 import { ConversationUnavailable, ThreadUnavailable } from '../modules/conversations/ConversationUnavailable'
-import { useUnsent } from '../app/unsent'
+import { settleUnsent, useUnsent } from '../app/unsent'
 import {
   Composer,
   ConversationLiveProvider,
@@ -38,6 +42,7 @@ import { DraftNoticeBar } from '../modules/conversations/DraftNoticeBar'
 import type { DraftNotice } from '../modules/conversations/draftController'
 import { MentionSearchContext, useMentionSearch, type MentionScope } from '../modules/conversations/useMentionSearch'
 import { TARGET_MESSAGE_PARAM, targetMessageOf, withoutTargetMessage } from '../modules/conversations/messageHref'
+import { QueryError } from '../ui/QueryError'
 
 export function ConversationPane({
   workspaceId,
@@ -127,6 +132,16 @@ export function ConversationPane({
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const channel = space.data?.channels.find((item) => item.conversationId === conversationId)
   const dm = space.data?.dms.find((item) => item.conversationId === conversationId)
+  // A new direct message that failed to send before this conversation existed waits here now.
+  const pendingPlace = dm ? pendingDmTarget(currentUserId, workspaceId, [currentUserId, ...dm.memberIds]) : null
+  const pendingPhase = useOutboundMessage(pendingPlace ?? '').attempt?.phase
+  useEffect(() => {
+    // What is on its way is still the pending message's: it comes over once it failed.
+    if (!pendingPlace || pendingPhase === 'sending') return
+    const to = outboundTarget(currentUserId, workspaceId, conversationId, null)
+    moveOutbound(pendingPlace, to)
+    moveUploads(pendingPlace, to)
+  }, [pendingPlace, pendingPhase, currentUserId, workspaceId, conversationId])
   const mentionScope: MentionScope | null = channel ? { kind: 'channel', channelId: channel.id } : dm ? { kind: 'dm', peers: dm.peers } : null
   const searchMentions = useMentionSearch(workspaceId, mentionScope, currentUserId)
   const mustJoin = channel ? shouldOfferJoin(channel) : false
@@ -162,8 +177,20 @@ export function ConversationPane({
   // M53: kept for the "cannot open" view should the person lose the conversation while typing.
   useUnsent(`conversation:${conversationId}`, 'message', channelDoc)
   useUnsent(`conversation:${conversationId}`, 'reply', threadDoc)
-  const channelOutbound = useOutboundMessage()
-  const threadOutbound = useOutboundMessage()
+  const channelTarget = outboundTarget(currentUserId, workspaceId, conversationId, null)
+  const threadTarget = outboundTarget(currentUserId, workspaceId, conversationId, threadRootId)
+  const channelOutbound = useOutboundMessage(channelTarget)
+  const threadOutbound = useOutboundMessage(threadTarget)
+  const channelUnseen = useUnseenFailure(channelTarget, channelDoc, channelOutbound.attempt)
+  const threadUnseen = useUnseenFailure(threadTarget, threadDoc, threadOutbound.attempt)
+  const { confirmReplace, dialog: replaceDialog } = useReplaceQuestion()
+  // What is on screen now, for an answer that arrives after the person has gone elsewhere.
+  const shown = useRef({ channel: channelTarget, thread: threadTarget })
+  shown.current = { channel: channelTarget, thread: threadTarget }
+  // A thread come back to with a failed "comment on" reply keeps replying to the same message, so sending it again from
+  // the box is that message and not another.
+  const replyOfFailed = useRef<string | null>(null)
+  replyOfFailed.current = threadOutbound.extras?.replyToId ?? null
   const timelineRef = useRef<TimelineHandle>(null)
   const threadRef = useRef<ThreadHandle>(null)
   const [commentOnId, setCommentOnId] = useState<string | null>(null)
@@ -174,10 +201,17 @@ export function ConversationPane({
   const [joinNotice, setJoinNotice] = useState<'inserted' | 'kept' | null>(null)
   useEffect(() => {
     setChannelDoc('')
-    setCommentOnId(null)
     setNotFound(false)
     setJoinNotice(null)
   }, [conversationId])
+
+  // Declared after the emptying above, which runs for the same new conversation.
+  const handedOver = useHandedOver(outboundTarget(currentUserId, workspaceId, conversationId, null))
+  useEffect(() => {
+    if (handedOver === undefined) return
+    const text = takeHandedOver(outboundTarget(currentUserId, workspaceId, conversationId, null))
+    if (text) setChannelDoc((current) => (current.trim() === '' ? text : current))
+  }, [handedOver, currentUserId, workspaceId, conversationId])
 
   // A DM opened from the access guide (PFI-124, PFI-171) brings a sentence for the composer, written for the person and never
   // sent by itself. It is put in once (the address's state is then cleared) and only when the box is empty; a notice above the
@@ -197,77 +231,171 @@ export function ConversationPane({
 
   useEffect(() => {
     setThreadDoc('')
-    setCommentOnId(null)
+    setCommentOnId(replyOfFailed.current)
     setThreadGone(false)
-  }, [threadRootId])
+  }, [threadTarget])
 
   // No draft is read for a channel nobody can write to (the server has none to give), nor before the Space says which it is.
   // Nor where the composer is a Join action: the server answers a draft request for a conversation the caller cannot write with 404.
-  const draftsOpen = space.isSuccess && !readOnly && !mustJoin && !notFound
+  const draftsOpen = space.data !== undefined && !readOnly && !mustJoin && !notFound
   // Another tab changed a box's Draft in a way that was not simply taken (QA1-E2E-004).
   const [channelNotice, setChannelNotice] = useState<DraftNotice | null>(null)
   const [threadNotice, setThreadNotice] = useState<DraftNotice | null>(null)
-  const channelDraft = useServerDraft('CHANNEL_COMPOSE', draftsOpen ? conversationId : null, channelDoc, setChannelDoc, setChannelNotice, currentUserId)
-  const threadDraft = useServerDraft('THREAD_COMPOSE', draftsOpen && !threadGone ? (threadRootId ?? null) : null, threadDoc, setThreadDoc, setThreadNotice, currentUserId)
+  // Whose Draft each box has read: an arrival before that is remembered, so that the Draft does not undo it.
+  const draftRead = useRef({ channel: '', thread: '' })
+  const fillRestored = (which: 'channel' | 'thread', target: string) => {
+    const text = restoredText(target)
+    if (text !== null) (which === 'channel' ? setChannelDoc : setThreadDoc)((current) => (isBlankMarkdown(current) ? text : current))
+  }
+  const sendsOf = (which: 'channel' | 'thread', target: string) => ({
+    // The box is set up anew: its Draft is read again.
+    opened: () => { draftRead.current[which] = '' },
+    arrived: (body: string) => draftArrived(target, body),
+    read: () => {
+      draftRead.current[which] = target
+      draftWasRead(target)
+      fillRestored(which, target)
+    },
+    unread: () => fillRestored(which, target),
+  })
+  const channelDraft = useServerDraft('CHANNEL_COMPOSE', draftsOpen ? conversationId : null, channelDoc, setChannelDoc, setChannelNotice, currentUserId, sendsOf('channel', channelTarget))
+  const threadDraft = useServerDraft('THREAD_COMPOSE', draftsOpen && !threadGone ? (threadRootId ?? null) : null, threadDoc, setThreadDoc, setThreadNotice, currentUserId, sendsOf('thread', threadTarget))
 
   const maxBytes: number | null | undefined = serverInfo.data
     ? serverInfo.data.limits.messageBodyMaxBytes
     : undefined
 
-  const channelFiles = useRef<string[]>([])
-  const threadFiles = useRef<string[]>([])
   // The files of the last message that went out, for its composer to take out of the tray (whichever control sent it).
   const [channelSent, setChannelSent] = useState<{ ids: readonly string[] } | null>(null)
   const [threadSent, setThreadSent] = useState<{ ids: readonly string[] } | null>(null)
+
+  /** The newest messages of the conversation or the thread, as the server has them now. */
+  async function newest(which: 'channel' | 'thread'): Promise<Message[]> {
+    return which === 'thread' && threadRootId
+      ? (await api.listThread(threadRootId, { beforeSeq: Number.MAX_SAFE_INTEGER, limit: 100 })).messages
+      : api.listMessages(conversationId, { limit: 50 })
+  }
 
   async function send(which: 'channel' | 'thread', fileIds?: string[]): Promise<boolean> {
     const outbound = which === 'channel' ? channelOutbound : threadOutbound
     const text = which === 'channel' ? channelDoc : threadDoc
     const setText = which === 'channel' ? setChannelDoc : setThreadDoc
-    const files = which === 'channel' ? channelFiles : threadFiles
-    if (fileIds) files.current = fileIds
+    const target = which === 'channel' ? channelTarget : threadTarget
+    // "Send again" on the failed row brings no files of its own. It sends what the row shows (its text, files and reply
+    // target) and nothing else: what the box holds by now is not that message.
+    const again = fileIds === undefined
+    if (again && outbound.attempt?.phase !== 'failed') return false
+    const kept = again ? null : outbound.sameAsArrived(text)
+    const extras = kept ?? {
+      fileIds: fileIds ?? outbound.extras?.fileIds ?? [],
+      replyToId: which === 'thread' ? (fileIds ? commentOnId : outbound.extras?.replyToId ?? null) : null,
+    }
     if (outbound.attempt?.phase === 'sending') return false
     if (typeof maxBytes !== 'number') return false
     const textAtSend =
-      isBlankMarkdown(text) && outbound.attempt?.phase === 'failed' ? outbound.attempt.text : text
-    if (textAtSend !== text) setText(textAtSend)
-    if ((isBlankMarkdown(textAtSend) && files.current.length === 0) || markdownBytes(textAtSend) > maxBytes) return false
+      outbound.attempt?.phase === 'failed' && (again || isBlankMarkdown(text)) ? outbound.attempt.text : text
+    if (outbound.held) return false
+    if (!again && textAtSend !== text) setText(textAtSend)
+    // A box that holds something else keeps it, and its Draft.
+    const fromBox = !again || bodyAsSent(text) === bodyAsSent(textAtSend)
+    if ((isBlankMarkdown(textAtSend) && extras.fileIds.length === 0) || markdownBytes(textAtSend) > maxBytes) return false
+    if (!again && (which === 'channel' ? channelUnseen : threadUnseen)(textAtSend)) {
+      if (!(await confirmReplace(outbound.attempt?.text ?? ''))) return false
+      // The person has gone elsewhere while being asked.
+      if (shown.current[which] !== target) return false
+    }
     // The Draft this text was typed in ends with the send itself on the server (FEA-094): the box is emptied only once the
     // answer is here, and a reload or a closed tab in between must not bring the sent text back.
-    const draftSession = (which === 'channel' ? channelDraft : threadDraft)()
-    return outbound.submit(textAtSend, async (idempotencyKey) => {
+    const draftSession = fromBox ? (which === 'channel' ? channelDraft : threadDraft)() : null
+    const attached = async (fileIds: string[]) => {
+      const latest = await newest(which)
+      const mine = new Set(latest.flatMap((message) => (message.authorId === currentUserId ? (message.attachments ?? []).map((file) => file.fileId) : [])))
+      return fileIds.filter((id) => mine.has(id))
+    }
+    const sending = outbound.submit(textAtSend, extras, async (idempotencyKey, fileIds) => {
       const message = await api.sendMessage(
         conversationId,
         {
-          // A line break left at the end (Shift+Enter, then Enter) is not part of the message.
-          bodyMd: textAtSend.replace(/\s+$/u, ''),
+          bodyMd: bodyAsSent(textAtSend),
           threadRootId: which === 'thread' ? threadRootId : null,
-          replyToId: which === 'thread' ? commentOnId : null,
-          fileIds: files.current,
+          replyToId: extras.replyToId,
+          fileIds,
           ...(draftSession ? { expectedDraft: { generation: draftSession } } : {}),
         },
         idempotencyKey,
       )
+      // Sent: no longer unsent, even when this box is gone and cannot empty itself.
+      settleUnsent(`conversation:${conversationId}`, which === 'channel' ? 'message' : 'reply', textAtSend)
+      forgetSentUploads(extras.fileIds)
+      void queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
+      // The person has gone to another conversation or thread: its box, attachments and lists are not this message's.
+      if (shown.current[which] !== target) return
       // Text typed ahead while the send was in flight stays; the sent part goes. At once (flushSync): a key typed before a
       // deferred render would come in with the whole old text in the box, and as a later update it would win over this one.
-      flushSync(() => {
-        setText((current) => (current === textAtSend ? '' : current.startsWith(textAtSend) ? current.slice(textAtSend.length) : current))
-      })
-      const sentIds = files.current
-      files.current = []
-      if (sentIds.length > 0) (which === 'channel' ? setChannelSent : setThreadSent)({ ids: sentIds })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
+      if (fromBox) {
+        flushSync(() => {
+          setText((current) => typedOn(current, textAtSend))
+        })
+      }
+      if (extras.fileIds.length > 0) (which === 'channel' ? setChannelSent : setThreadSent)({ ids: extras.fileIds })
       if (which === 'thread') {
         threadRef.current?.noteOwnSeq(message.streamSeq)
         threadRef.current?.upsert(message)
         if (threadRootId) timelineRef.current?.noteReply(threadRootId)
-        setCommentOnId(null)
+        // A reply target chosen for the next message stays when the row was sent again.
+        setCommentOnId((current) => (again && current !== extras.replyToId ? current : null))
       } else {
         timelineRef.current?.noteOwnSeq(message.streamSeq)
         timelineRef.current?.upsert(message)
       }
+    }, attached)
+    // A composer takes what it offered out of its tray when the send succeeds; this one did not send those files.
+    return kept ? sending.then(() => false) : sending
+  }
+
+  // A send whose answer was lost shows here as its message: its failed row, files and unchanged text go. The message
+  // can also be on screen before the send is given up on, so a send that turns out failed is looked for again: the new
+  // callback makes the lists tell what they show once more.
+  const channelPhase = channelOutbound.attempt?.phase
+  const threadPhase = threadOutbound.attempt?.phase
+  const delivered = useCallback((messages: Message[]) => {
+    for (const { target, text } of outboundDelivered(currentUserId, messages)) {
+      const unchanged = (current: string) => (bodyAsSent(current) === bodyAsSent(text) ? '' : current)
+      if (draftRead.current.channel !== target && draftRead.current.thread !== target) rememberArrived(target, text)
+      if (target === channelTarget) setChannelDoc(unchanged)
+      if (target === threadTarget) setThreadDoc(unchanged)
+    }
+  }, [currentUserId, channelTarget, threadTarget, channelPhase, threadPhase]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A file of a failed send turned out to be attached: the newest messages say at once whether the send arrived.
+  const latest = useRef({ newest, delivered })
+  latest.current = { newest, delivered }
+  // An answer that comes back after the person has gone elsewhere is not applied: the box that would be emptied with the
+  // row is not there, so the send stays unread and is read for again when they return.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  function readFor(which: 'channel' | 'thread', target: string) {
+    const here = () => mounted.current && shown.current[which] === target
+    void latest.current.newest(which).then((messages) => {
+      if (!here()) return
+      latest.current.delivered(messages)
+      outboundRead(target)
+    }, () => {
+      if (here()) outboundRead(target)
     })
   }
+  const channelReading = channelOutbound.reading
+  useEffect(() => {
+    if (channelReading) readFor('channel', channelTarget)
+  }, [channelReading, channelTarget])
+  const threadReading = threadOutbound.reading
+  useEffect(() => {
+    // Without an open thread its place is the conversation's own, which the effect above reads for.
+    if (threadReading && threadRootId) readFor('thread', threadTarget)
+  }, [threadReading, threadTarget]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (notFound) return <ConversationUnavailable workspaceId={workspaceId} projectId={projectId} conversationId={conversationId} forMessage={targetMessageId !== null} />
 
@@ -277,8 +405,9 @@ export function ConversationPane({
       <div
         ref={frame}
         className={threadRootId ? 'conversation' : 'conversation no-thread'}
-        style={{ ['--thread-width' as string]: `${String(threadPane.width)}px`, ['--chat-main-min' as string]: `${String(MAIN_MIN)}px` }}
+        style={{ ['--thread-width' as string]: `${String(threadPane.width)}px`, ['--chat-main-min' as string]: threadPane.unset ? `min(${String(MAIN_MIN)}px, 100% - ${String(THREAD_FIT_MIN)}px)` : `${String(MAIN_MIN)}px` }}
       >
+        {replaceDialog}
         <div className="column" inert={overlaid}>
           {/* QA1-E2E-005: the first stop in the conversation goes straight to writing (or to Join), past every message's
               own controls, which stay in the order for whoever wants them. Shown only while it has the focus. */}
@@ -308,17 +437,20 @@ export function ConversationPane({
             activeThreadId={threadRootId}
             attempt={channelOutbound.attempt}
             onRetry={() => void send('channel')}
+            onMessages={delivered}
             onNotFound={() => setNotFound(true)}
             targetMessageId={targetMessageId}
             onLeaveTarget={leaveTarget}
             watchMessageId={threadRootId}
             onWatchedInView={setOriginInView}
           />
-          {serverInfo.isError ? <p className="form-error">{t('error.generic')}</p> : null}
+          {serverInfo.isError ? <QueryError query={serverInfo} message={t('error.generic')} compact /> : null}
           {readOnly || mustJoin ? null : <DraftNoticeBar notice={channelNotice} onDismiss={() => setChannelNotice(null)} />}
           {readOnly || mustJoin || !joinNotice ? null : <JoinPrefillNotice kind={joinNotice} onDismiss={() => setJoinNotice(null)} />}
           {readOnly ? readOnlyBar : mustJoin ? joinBar : (
             <Composer
+              key={channelTarget}
+              keepAs={channelTarget}
               value={channelDoc}
               onChange={setChannelDoc}
               workspaceId={workspaceId}
@@ -349,7 +481,7 @@ export function ConversationPane({
               leaveThread(`${threadBase}${keepTarget}`)
             } : undefined}
           >
-            <ResizeHandle pane={threadPane} label={t('layout.resizeThread')} resetLabel={t('layout.resetWidth')} />
+            <ResizeHandle ends pane={threadPane} label={t('layout.resizeThread')} resetLabel={t('layout.resetWidth')} />
             {threadGone ? (
               <ThreadUnavailable conversationHref={threadBase} />
             ) : (
@@ -366,6 +498,7 @@ export function ConversationPane({
                   conversationHref={`${threadBase}${keepTarget}`}
                   attempt={threadOutbound.attempt}
                   onRetry={() => void send('thread')}
+                  onMessages={delivered}
                   onNotFound={() => setThreadGone(true)}
                   commentOnId={commentOnId}
                   onComment={setCommentOnId}
@@ -380,6 +513,8 @@ export function ConversationPane({
                 {readOnly || mustJoin ? null : <DraftNoticeBar notice={threadNotice} onDismiss={() => setThreadNotice(null)} />}
                 {readOnly ? readOnlyBar : mustJoin ? joinBar : (
                   <Composer
+                    key={threadTarget}
+                    keepAs={threadTarget}
                     value={threadDoc}
                     onChange={setThreadDoc}
                     workspaceId={workspaceId}

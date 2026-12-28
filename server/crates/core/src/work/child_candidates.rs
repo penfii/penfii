@@ -52,9 +52,11 @@ pub async fn child_candidates(
         return Err(CoreError::validation("limit must be between 1 and 20"));
     }
     let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     // A parent that is archived or trashed is not found: nothing can be added to it.
-    let parent = load_live_ticket(&mut conn, parent_id, false).await?;
-    require_ticket_editor(&mut conn, parent.project_id, parent.channel_id, actor).await?;
+    let parent = load_live_ticket(&mut tx, parent_id, false).await?;
+    require_ticket_editor(&mut tx, parent.project_id, parent.channel_id, actor).await?;
     let child_kind = match parent.hierarchy_kind.as_str() {
         "EPIC" => "TASK",
         "TASK" => "SUBTASK",
@@ -64,11 +66,8 @@ pub async fn child_candidates(
             ));
         }
     };
-    let project_archived: bool =
-        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id=$1")
-            .bind(parent.project_id)
-            .fetch_one(&mut *conn)
-            .await?;
+    let project_archived =
+        crate::project_role::project_is_archived(&mut tx, parent.project_id).await?;
     if project_archived {
         return Err(CoreError::project_not_writable("project_archived"));
     }
@@ -80,7 +79,7 @@ pub async fn child_candidates(
          WHERE a.ended_at IS NULL AND a.ticket_id=$1",
     )
     .bind(parent.id)
-    .fetch_optional(&mut *conn)
+    .fetch_optional(&mut *tx)
     .await?;
     let rows = sqlx::query(&format!(
         "SELECT t.id, t.public_key, t.title, t.hierarchy_kind, ws.name AS status_name, ws.category AS status_category,
@@ -134,7 +133,7 @@ pub async fn child_candidates(
     .bind(prefix.as_deref())
     .bind(q.unwrap_or_default())
     .bind(limit + 1)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await?;
     let has_more = rows.len() > limit as usize;
     let mut items = Vec::with_capacity(rows.len().min(limit as usize));

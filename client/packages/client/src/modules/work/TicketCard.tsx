@@ -2,13 +2,13 @@ import { useState, type DragEvent, type KeyboardEvent } from 'react'
 import { LabelChip } from './LabelChip'
 import { useLabelGroups } from './labelGroups'
 import type { BoardTicket, WorkflowState } from '@penfii/contracts'
-import { Avatar } from '../../design/ui'
 import { Sheet, SheetRow } from '../../design/Sheet'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useI18n } from '../../i18n/I18nProvider'
 import { formatDue, isOverdue, isPriority } from './ticketModel'
 import { formatEstimate } from './planValues'
 import { FavoriteButton } from '../personal/SavedButtons'
+import { PersonAvatar } from '../people/faces'
 
 export const TICKET_DRAG_TYPE = 'application/x-penfii-ticket'
 
@@ -32,6 +32,7 @@ export function TicketCard({
   onReorder,
   onMoveToTop,
   pick,
+  place,
 }: {
   ticket: BoardTicket
   state: WorkflowState | undefined
@@ -52,6 +53,8 @@ export function TicketCard({
   onMoveToTop?: () => void
   /** A checkbox to choose the card for a bulk archive/trash; absent where that is not offered. */
   pick?: { checked: boolean; onToggle: () => void }
+  /** Where the card stands in its whole column, of which only the first may be drawn (PFI-228). */
+  place?: { at: number; of: number }
 }) {
   const { t, locale } = useI18n()
   const mobile = useIsMobile()
@@ -97,6 +100,8 @@ export function TicketCard({
       className={['task-card', 'ticket-card', selected ? 'selected' : '', done ? 'is-done' : ''].filter(Boolean).join(' ')}
       aria-busy={moving}
       data-ticket-id={ticket.id}
+      aria-posinset={place ? place.at + 1 : undefined}
+      aria-setsize={place?.of}
       draggable={draggable && !moving}
       onDragStart={onDragStart}
     >
@@ -129,8 +134,8 @@ export function TicketCard({
           ) : null}
           {isPriority(ticket.priority) ? <span className={`priority-chip priority-${ticket.priority.toLowerCase()}`}>{t(`work.priority.${ticket.priority}`)}</span> : null}
           {open > 0 ? (
-            <span className={waiting ? 'blocked-chip' : 'blocked-chip recheck'} title={t(waiting ? 'work.card.blockedHelp' : 'work.card.recheckHelp', { count: String(open) })}>
-              {t(waiting ? 'work.card.blocked' : 'work.card.recheck', { count: String(open) })}
+            <span className={waiting ? 'blocked-chip' : 'blocked-chip recheck'} title={t(waiting ? 'work.card.blockedHelp' : 'work.card.recheckHelp', { count: open })}>
+              {t(waiting ? 'work.card.blocked' : 'work.card.recheck', { count: open })}
             </span>
           ) : null}
         </span>
@@ -143,7 +148,7 @@ export function TicketCard({
         <span className="ticket-card-foot">
           {ticket.assigneeName ? (
             <span className="ticket-assignee" title={ticket.assigneeName}>
-              <Avatar name={ticket.assigneeName} />
+              <PersonAvatar userId={ticket.assigneeId} name={ticket.assigneeName} initial />
               <span>{ticket.assigneeName}</span>
             </span>
           ) : null}
@@ -158,7 +163,7 @@ export function TicketCard({
               <span className="progress-mini" aria-hidden="true">
                 <span style={{ width: `${String(Math.round((ticket.childSummary.done / ticket.childSummary.total) * 100))}%` }} />
               </span>
-              {t(childKey, { done: String(ticket.childSummary.done), total: String(ticket.childSummary.total) })}
+              {t(childKey, { done: ticket.childSummary.done, total: ticket.childSummary.total })}
             </span>
           ) : null}
           {showSprint && ticket.sprint ? <span className="sprint-chip" title={ticket.sprint.name}>{ticket.sprint.name}</span> : null}

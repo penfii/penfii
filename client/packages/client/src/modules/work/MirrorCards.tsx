@@ -6,10 +6,10 @@ import { newIdempotencyKey } from '@penfii/api-client'
 import type { MirrorCard, MovePlacement } from '@penfii/contracts'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { api } from '../../api'
 import { placementForStep } from './boardMoves'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 
 /** The drag data of a Mirror card: its source Ticket id. Not a Ticket drag, so no real column takes it as a status change. */
 export const MIRROR_DRAG_TYPE = 'application/x-penfii-mirror'

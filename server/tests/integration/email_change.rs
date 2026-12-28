@@ -187,6 +187,16 @@ async fn the_new_address_counts_only_after_its_link_is_opened(pool: PgPool) {
     .unwrap();
     assert_eq!(audit.len(), 2, "{audit:?}");
     assert!(!audit.iter().any(|(_, data)| data.to_string().contains('@')));
+    let row = |action, via| {
+        common::account_audit(action, Some(member.id), member.id, json!({"via": via}))
+    };
+    assert_eq!(
+        common::audit_rows(&pool, "user.email_change%").await,
+        [
+            row("user.email_change_requested", "web"),
+            row("user.email_changed", "email")
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -391,6 +401,15 @@ async fn the_operators_change_is_unverified_until_the_person_confirms_it(pool: P
     .await
     .unwrap();
     assert_eq!(audit, 1);
+    assert_eq!(
+        common::audit_rows(&pool, "user.email_set").await,
+        [common::account_audit(
+            "user.email_set",
+            None,
+            member.id,
+            json!({"via": "admin-cli"})
+        )]
+    );
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]

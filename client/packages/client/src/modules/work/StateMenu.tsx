@@ -3,8 +3,9 @@ import type { WorkflowState } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
 import { Popover } from './Popover'
 import type { WorkTicket } from './viewModel'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { useStateGate } from './statePaths'
+import { QueryError } from '../../ui/QueryError'
 
 /** What the menu needs of a Ticket: a row of the List or Table, or the Ticket open in the panel. */
 type StateTicket = Pick<WorkTicket, 'id' | 'key' | 'projectId' | 'statusId' | 'stateName' | 'stateCategory' | 'hierarchyKind' | 'ticketType'>
@@ -44,7 +45,7 @@ function StateChoices({ ticket, known, title, onPick }: { ticket: StateTicket; k
   const query = useQuery({ ...queries.projectWorkflow(projectId), enabled: !known, staleTime: 30_000 })
   const states = known ?? query.data?.states ?? []
   if (!known && query.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (!known && query.isError) return <p className="board-error" role="alert">{t('work.state.loadError')}</p>
+  if (!known && query.isError) return <QueryError query={query} message={t('work.state.loadError')} compact />
   return (
     <div className="state-choices" role="group" aria-label={title}>
       {[...states]

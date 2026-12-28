@@ -89,9 +89,9 @@
 
 .mobile-resume { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 var(--space-4); background: var(--accent-soft); color: var(--accent-strong); font-size: .9rem; font-weight: 650; text-decoration: none; }
 
-/* Offline: say so on top and dim the main write controls. The writes themselves are stopped in the API client (setWriteBlocker). */
-.mobile-offline { flex: 0 0 auto; margin: 0; padding: var(--space-2) var(--space-4); background: var(--inverse-bg); color: var(--inverse-text); font-size: .8rem; text-align: center; }
-.mobile-shell.is-offline button[type="submit"], .mobile-shell.is-offline .composer, .mobile-shell.is-offline .create-ticket { opacity: .5; pointer-events: none; }
+/* Offline: dim the buttons that write. The composer stays usable, so a message can be written meanwhile; the writes
+   themselves are stopped in the API client (setWriteBlocker). */
+.mobile-shell.is-offline button[type="submit"], .mobile-shell.is-offline .create-ticket { opacity: .5; pointer-events: none; }
 
 /* Work toolbar: one row that scrolls sideways instead of five wrapped rows. */
 .mobile-shell .view-bar, .mobile-shell .view-bar > * { min-width: 0; max-width: 100%; }
@@ -179,16 +179,14 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 /* A Thread is its own screen on a phone: the channel's header (title, members, visibility) is not repeated above it. */
 .mobile-shell[data-thread] .conversation-frame > .context-bar { display: none; }
 /* A phone has no hover: the page actions of a doc in the tree (add a child, move, delete) are always shown. */
-.mobile-shell .doc-tree-actions { display: inline-flex; }
+.mobile-shell .doc-tree-actions { visibility: visible; }
 /* They keep their place in the row also while it has hover or focus: taken out of it (as over a desktop row), the title of the
    row that lost them wrapped onto one more line during the next tap, and that tap's target moved from under the finger. */
-.mobile-shell .doc-tree-row:hover .doc-tree-actions, .mobile-shell .doc-tree-row:focus-within .doc-tree-actions { position: static; padding-left: 0; background: none; }
-.mobile-shell .doc-tree-row button { min-width: 36px; min-height: 36px; }
+.mobile-shell .doc-tree-row button, .mobile-shell .doc-tree-actions .icon-button { min-width: 36px; min-height: 36px; }
 .mobile-shell .card-top { width: 2.2rem; height: 2.2rem; }
 .mobile-shell .ticket-card-top { padding-inline-end: 5.4rem; }
 .mobile-shell .doc-tree-row { min-width: 0; }
 .mobile-shell .doc-tree-row .doc-tree-open { min-width: 0; flex: 1 1 0; }
-.mobile-shell .doc-tree-actions { flex: none; }
 /* The doc's top bar holds its name and up to six actions: on a phone they wrap onto their own row instead of running off the screen. */
 .mobile-shell .doc-topbar { flex-wrap: wrap; min-height: 0; padding: var(--space-2) var(--space-4); row-gap: var(--space-2); }
 .mobile-shell .doc-topbar .doc-actions { flex: 1 1 100%; flex-wrap: wrap; margin-left: 0; gap: var(--space-2); }

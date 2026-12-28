@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   getProjectTicketTypes: vi.fn(),
   getProjectPlanning: vi.fn(),
   listPeople: vi.fn(),
+  getProjectMembers: vi.fn(),
   searchDirectory: vi.fn(),
   search: vi.fn(),
   getTicket: vi.fn(),
@@ -39,7 +40,8 @@ beforeEach(() => {
   api.getProjectLabels.mockResolvedValue([{ id: 'l1', name: 'Bug', color: null }, { id: 'l2', name: 'Docs', color: null }])
   api.getProjectTicketTypes.mockResolvedValue([{ id: 't1', name: 'Feature', color: null }])
   api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [{ id: 'sp1', name: 'Sprint 1', state: 'ACTIVE' }], milestones: [] })
-  api.listPeople.mockResolvedValue([{ userId: 'u1', displayName: 'Mina', state: 'ACTIVE', teams: [] }])
+  api.listPeople.mockResolvedValue([{ userId: 'u1', displayName: 'Mina', state: 'ACTIVE', teams: [] }, { userId: 'u9', displayName: 'Outsider', state: 'ACTIVE', teams: [] }])
+  api.getProjectMembers.mockResolvedValue([{ userId: 'u1', displayName: 'Mina', role: 'EDITOR' }])
   api.searchDirectory.mockResolvedValue({ results: [{ type: 'person', person: { id: 'u1', displayName: 'Mina' } }] })
 })
 afterEach(cleanup)
@@ -80,12 +82,30 @@ describe('Typed action inputs', () => {
     expect(screen.queryByLabelText('Bug')).toBeNull()
   })
 
-  it('assigns a person found by name; the id is never typed', async () => {
+  it('offers as assignee only the people of the Project the rule covers; the id is never typed (UI-2 C-12)', async () => {
     const { changes } = mount([{ kind: 'assign', params: {} }])
     fireEvent.change(screen.getByLabelText('Assignee'), { target: { value: 'person' } })
-    fireEvent.change(await screen.findByLabelText(/Find a person|Person/i), { target: { value: 'Mi' } })
-    fireEvent.click(await screen.findByText('Mina'))
+    const list = await screen.findByRole('combobox', { name: /^Choose a person/ })
+    await screen.findByRole('option', { name: 'Mina' })
+    expect(within(list).queryByRole('option', { name: 'Outsider' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: /person/i })).toBeNull()
+    fireEvent.change(list, { target: { value: 'u1' } })
     await waitFor(() => expect(changes.at(-1)?.[0]?.params.assigneeId).toBe('u1'))
+  })
+
+  it('says that the Project\'s people could not be read, and reads them again on Retry', async () => {
+    api.getProjectMembers.mockRejectedValueOnce(new Error('offline'))
+    mount([{ kind: 'assign', params: {} }])
+    fireEvent.change(screen.getByLabelText('Assignee'), { target: { value: 'person' } })
+    const alert = await screen.findByRole('alert')
+    expect(screen.queryByRole('combobox', { name: /^Choose a person/ })).toBeNull()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('option', { name: 'Mina' })).toBeTruthy()
+  })
+
+  it('keeps showing a saved assignee who is not in the Project, and says so', async () => {
+    mount([{ kind: 'assign', params: { assigneeId: 'u9' } }])
+    expect(await screen.findByRole('option', { name: 'Outsider (not in the Project)' })).toBeTruthy()
   })
 
   it('creates a ticket in a chosen initial state', async () => {

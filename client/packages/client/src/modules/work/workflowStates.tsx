@@ -9,11 +9,11 @@ import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { ResizablePanel } from '../../shell/ResizablePanel'
 import { errorCode, errorDetails } from './ticketModel'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 
 /*
  * The States tab of the Workflow editor (PFI-126). A State change is an immediate, version-checked command, as it was in the
@@ -74,9 +74,10 @@ export function useStateCommands({ projectId, onDone, onForbidden }: { projectId
   function explain(cause: unknown): string {
     const code = errorCode(cause)
     if (code === 'workflow_version_conflict') return t('workflow.error.conflict')
+    if (code === 'state_name_taken') return t('wfe.states.nameTaken')
     if (code === 'state_in_use') {
       const tickets = errorDetails(cause).tickets
-      return typeof tickets === 'number' ? t('wfe.states.inUse', { count: String(tickets) }) : t('workflow.error.inUseCategory')
+      return typeof tickets === 'number' ? t('wfe.states.inUse', { count: tickets }) : t('workflow.error.inUseCategory')
     }
     if (code === 'workflow_requires_initial') return t('workflow.error.initial')
     if (code === 'workflow_requires_done') return t('workflow.error.needDone')
@@ -159,7 +160,7 @@ export function StatesList({ states, counts, selectedId, edits, manage, commands
               <button type="button" className={selectedId === state.id ? 'wfe-row wfe-state-row active' : 'wfe-row wfe-state-row'} aria-pressed={selectedId === state.id} aria-label={t('wfe.states.select', { name: state.name })} data-state-id={state.id} onClick={() => onSelect(selectedId === state.id ? null : state.id)}>
                 <span className="wfe-row-name">{state.name}{unsaved ? <span className="hint"> · {t('wfe.states.unsaved')}</span> : null}</span>
                 <span className="wfe-row-path">{t(`workflow.category.${state.category}` as MessageKey)}{state.isInitial ? ` · ${t('workflow.initial')}` : ''}</span>
-                <span className="wfe-row-rules">{t('workflow.count', { count: String(counts.get(state.id) ?? 0) })}</span>
+                <span className="wfe-row-rules">{t('workflow.count', { count: counts.get(state.id) ?? 0 })}</span>
               </button>
             </li>
           )
@@ -260,9 +261,9 @@ export function StatePanel({
 
   const question = [
     t('workflow.delete.confirm', { name: state.name }),
-    t('wfe.states.delete.transitions', { count: String(transitions.length) }),
-    ...(transitions.length > 0 ? [rules.data === undefined ? t('wfe.states.delete.rulesMaybe') : t('wfe.states.delete.rules', { count: String(rules.data) })] : []),
-    t('wfe.states.delete.drafts', { count: String(draftCount) }),
+    t('wfe.states.delete.transitions', { count: transitions.length }),
+    ...(transitions.length > 0 ? [rules.data === undefined ? t('wfe.states.delete.rulesMaybe') : t('wfe.states.delete.rules', { count: rules.data })] : []),
+    t('wfe.states.delete.drafts', { count: draftCount }),
     // The counts on the screen leave these out, so a State that reads "0 tickets" may still be refused.
     t('wfe.states.delete.hidden'),
   ].join(' ')
@@ -283,7 +284,7 @@ export function StatePanel({
   const blockText = block === null ? null
     : block.kind === 'initial' ? t('wfe.states.block.initial')
     : block.kind === 'lastCategory' ? t('wfe.states.block.last', { category: t(`workflow.category.${block.category}` as MessageKey) })
-    : t('wfe.states.block.tickets', { count: String(block.count) })
+    : t('wfe.states.block.tickets', { count: block.count })
   const off = !manage
 
   return (
@@ -300,9 +301,9 @@ export function StatePanel({
         <select aria-label={t('workflow.category', { name: state.name })} value={category} disabled={off || categoryLocked} aria-describedby={categoryLocked ? 'wfe-category-why' : undefined} onChange={(event) => setEdit({ category: event.target.value as WorkflowState['category'] })}>
           {CATEGORIES.map((item) => <option key={item} value={item}>{t(`workflow.category.${item}` as MessageKey)}</option>)}
         </select>
-        {categoryLocked ? <small id="wfe-category-why" className="field-hint">{t('wfe.states.category.locked', { count: String(count) })}</small> : null}
+        {categoryLocked ? <small id="wfe-category-why" className="field-hint">{t('wfe.states.category.locked', { count: count })}</small> : null}
       </label>
-      <p className="hint">{t('workflow.count', { count: String(count) })}{state.isInitial ? <> · <Badge tone="accent">{t('workflow.initial')}</Badge></> : null}</p>
+      <p className="hint">{t('workflow.count', { count: count })}{state.isInitial ? <> · <Badge tone="accent">{t('workflow.initial')}</Badge></> : null}</p>
       {manage ? (
         <>
           <div className="planning-actions wfe-state-actions">

@@ -14,7 +14,7 @@ const OLD_ATTEMPT_PREFIX = 'penfii.doc.newAttempt.v1'
  * Where the draft was started: the Project and parent page of that moment, and how that parent was shared (PFI-078 #9).
  * Checked again when the draft is resumed. A draft from before the sharing was kept has no `parentVisibility`.
  */
-export type NewDocContext = { projectId: string | null; parentId: string | null; parentVisibility?: DocVisibility }
+export type NewDocContext = { projectId: string | null; parentId: string | null; parentVisibility?: DocVisibility; detached?: boolean }
 
 /**
  * The request last sent to make the page of the draft, and the key it was sent with. It stays until that request is
@@ -65,6 +65,7 @@ function parse(raw: string | null): NewDocDraft | LegacyDraft | null {
           projectId: typeof parsed.context.projectId === 'string' ? parsed.context.projectId : null,
           parentId: typeof parsed.context.parentId === 'string' ? parsed.context.parentId : null,
           ...(typeof parsed.context.parentVisibility === 'string' ? { parentVisibility: parsed.context.parentVisibility } : {}),
+          ...(parsed.context.detached === true ? { detached: true } : {}),
         }
       : undefined
     const attempt = parseAttempt(parsed.attempt)

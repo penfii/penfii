@@ -7,7 +7,7 @@ const api = vi.hoisted(() => ({ getSpace: vi.fn(), me: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
 
 import type { DocComment } from '@penfii/contracts'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { renderWithProviders } from '../../test/renderWithProviders'
 import { useTicketFromDoc } from './ticketFromDoc'
 

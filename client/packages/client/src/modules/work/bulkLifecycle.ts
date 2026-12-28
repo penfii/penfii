@@ -95,6 +95,29 @@ export async function runLifecycle(
   return { total: items.length, succeeded, failed: items.length - succeeded, items }
 }
 
+/**
+ * One change for many Tickets, sent in requests the server takes (PFI-228), one after another. When a request fails the
+ * later ones are not sent, and its Tickets and theirs are reported as not processed.
+ */
+export async function runBulkChange(workspaceId: string, ids: string[], change: BulkChange, progress: (done: number) => void): Promise<BulkResult> {
+  if (ids.length <= BULK_REQUEST_LIMIT) return api.bulkTickets(workspaceId, ids, change, newIdempotencyKey())
+  const items: BulkItemResult[] = []
+  const batches = chunk(ids, BULK_REQUEST_LIMIT)
+  for (const [index, batch] of batches.entries()) {
+    try {
+      items.push(...(await api.bulkTickets(workspaceId, batch, change, newIdempotencyKey())).items)
+      progress(items.length)
+    } catch (error) {
+      // Nothing was changed: the screen says the request failed, and the choice is as it was.
+      if (index === 0) throw error
+      for (const ticketId of batches.slice(index).flat()) items.push({ ticketId, key: null, ok: false, code: 'not_processed', message: null })
+      break
+    }
+  }
+  const succeeded = items.filter((item) => item.ok).length
+  return { total: items.length, succeeded, failed: items.length - succeeded, items }
+}
+
 /** Puts trashed Tickets back (the Undo of a bulk trash). Each one is its own request; the count of those that did not come back is reported. */
 export function restoreFromTrash(ids: string[]): Promise<{ ok: number; failed: number }> {
   return putBack(ids, (id) => api.restoreTicketFromTrash(id))

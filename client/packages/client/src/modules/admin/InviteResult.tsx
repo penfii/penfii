@@ -36,7 +36,7 @@ export function InviteResult({ invitation }: { invitation: InvitationCreated }) 
   }
 
   return (
-    <div className="invite-result" role="status">
+    <div className="invite-result stack" role="status">
       <p>{t(invitation.reissued ? 'admin.invite.reissued' : 'admin.invite.created')}</p>
       <p className="hint">
         {t('admin.invite.target', { email: invitation.email, role: t(`admin.role.${invitation.role as 'OWNER' | 'ADMIN' | 'MEMBER'}`) })}
@@ -46,10 +46,10 @@ export function InviteResult({ invitation }: { invitation: InvitationCreated }) 
       </p>
       {/* Without a link there is nothing to hand over: the reason below says what to set up. */}
       {link && invitation.emailStatus ? (
-        <p className={invitation.emailStatus === 'FAILED' ? 'form-error' : 'hint'}>
+        <p className={invitation.emailStatus === 'FAILED' ? 'form-error' : invitation.emailStatus === 'PENDING' ? 'hint mail-pending' : 'hint'}>
           {invitation.emailStatus === 'FAILED'
             ? t('admin.invite.mail.FAILED', { reason: t(mailReasonKey(invitation.emailError)) })
-            : t(`admin.invite.mail.${invitation.emailStatus as 'SENT' | 'NOT_CONFIGURED'}`, { email: invitation.email })}
+            : t(`admin.invite.mail.${invitation.emailStatus as 'SENT' | 'PENDING' | 'NOT_CONFIGURED'}`, { email: invitation.email })}
         </p>
       ) : null}
       {!link && invitation.emailStatus === 'SENT' ? <p className="hint">{t('admin.invite.mail.SENT', { email: invitation.email })}</p> : null}

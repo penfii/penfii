@@ -1,11 +1,13 @@
 import { lazy, type ComponentType } from 'react'
 import { ADMIN_SECTIONS, adminSectionLabel, adminSectionPath } from '../../modules/admin/adminSections'
+import { withTexts } from '../../i18n/withTexts'
 import { registerSettingsCategory, type SettingsPageProps } from './registry'
 import './externalCategories'
 
 /** A named export of a page module as a lazily loaded component, so the settings list does not pull every settings page into the shell. */
 function lazyPage<M>(load: () => Promise<M>, name: keyof M) {
-  return lazy(async () => ({ default: (await load())[name] as ComponentType<SettingsPageProps> }))
+  const withPages = withTexts(load, name)
+  return lazy(async () => ({ default: (await withPages())[name] as ComponentType<SettingsPageProps> }))
 }
 
 const ProfileCategory = lazyPage(() => import('./categories'), 'ProfileCategory')

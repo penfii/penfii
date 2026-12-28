@@ -10,6 +10,7 @@
 .automation-filters, .automation-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
 .automation-facts { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; margin: 0; }
 .automation-facts dt { color: var(--muted, inherit); }
+.automation-facts dd { margin: 0; }
 .automation-sentence { margin: 0; padding: 0.75rem 1rem; border-radius: 0.5rem; background: var(--bg-muted); }
 .automation-step-body, .automation-params { display: grid; gap: 0.75rem; }
 .automation-branch, .automation-group, .automation-action, .automation-leaf, .automation-rule { border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.75rem; display: grid; gap: 0.5rem; }
@@ -21,6 +22,10 @@
 .automation-rule-main, .automation-rule-actions, .automation-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .automation-variable-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; align-items: start; }
 .automation-options { display: flex; flex-wrap: wrap; gap: 0.75rem; border: 0; padding: 0; }
+/* On a settings page a group has a border (`.settings-page fieldset`): its words stay off it, a hint on its own line. */
+.settings-page .automation-options { padding: var(--space-3); }
+.automation-options > .hint { flex-basis: 100%; margin: 0; }
+.automation-options > .field > select { min-width: 15rem; }
 .automation-builder-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.75rem 0; background: var(--bg, inherit); }
 .automation-builder-foot .draft-notice { flex: 0 0 100%; }
 .automation-banner, .automation-problems { padding: 0.75rem 1rem; border-radius: 0.5rem; border: 1px solid var(--danger); }

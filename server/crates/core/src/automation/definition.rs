@@ -24,14 +24,27 @@ pub struct Problem {
     pub pointer: String,
     pub code: String,
     pub message: String,
+    /// Which sentence `message` is (`texts::PROBLEMS`), and the values in it.
+    pub text_code: String,
+    pub values: Vec<(String, String)>,
 }
 
 impl Problem {
-    pub fn new(pointer: impl Into<String>, code: &str, message: impl Into<String>) -> Self {
+    pub fn said(
+        pointer: impl Into<String>,
+        code: &str,
+        text_code: &str,
+        values: &[(&str, String)],
+    ) -> Self {
         Self {
             pointer: pointer.into(),
             code: code.to_string(),
-            message: message.into(),
+            message: super::texts::english(super::texts::PROBLEMS, text_code, values),
+            text_code: text_code.to_string(),
+            values: values
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), value.clone()))
+                .collect(),
         }
     }
 }
@@ -623,8 +636,14 @@ pub fn trigger_name(trigger: &Trigger) -> &'static str {
 /// Parses and statically validates a definition. `Err` is a list of problems (also for JSON that does not
 /// have the shape at all, as one problem at the root).
 pub fn parse(value: &Value) -> Result<Definition, Vec<Problem>> {
-    let definition: Definition = serde_json::from_value(value.clone())
-        .map_err(|e| vec![Problem::new("", "invalid_definition", e.to_string())])?;
+    let definition: Definition = serde_json::from_value(value.clone()).map_err(|e| {
+        vec![Problem::said(
+            "",
+            "invalid_definition",
+            "unreadable",
+            &[("detail", e.to_string())],
+        )]
+    })?;
     let problems = validate(&definition);
     if problems.is_empty() {
         Ok(definition)
@@ -638,32 +657,36 @@ pub fn parse(value: &Value) -> Result<Definition, Vec<Problem>> {
 pub fn validate(d: &Definition) -> Vec<Problem> {
     let mut out = Vec::new();
     if d.schema != SCHEMA {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/schema",
             "invalid_definition",
-            "unsupported schema version",
+            "schema_version",
+            &[],
         ));
     }
     validate_trigger(&d.trigger, d.settings.time_zone.as_deref(), &mut out);
     if d.settings.max_depth == 0 || d.settings.max_depth > HARD_MAX_DEPTH {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/settings/maxDepth",
             "invalid_value",
-            format!("maxDepth must be 1..={HARD_MAX_DEPTH}"),
+            "max_depth",
+            &[("max", HARD_MAX_DEPTH.to_string())],
         ));
     }
     if d.branches.is_empty() {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/branches",
             "missing_input",
-            "add at least one branch with an action",
+            "no_branch",
+            &[],
         ));
     }
     if d.branches.len() > MAX_BRANCHES {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/branches",
             "limit_exceeded",
-            format!("at most {MAX_BRANCHES} branches"),
+            "too_many_branches",
+            &[("max", MAX_BRANCHES.to_string())],
         ));
     }
     let event_trigger = matches!(d.trigger, Trigger::Event { .. });
@@ -671,17 +694,19 @@ pub fn validate(d: &Definition) -> Vec<Problem> {
     for (i, branch) in d.branches.iter().enumerate() {
         let base = format!("/branches/{i}");
         if branch.is_else && branch.when.is_some() {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 format!("{base}/when"),
                 "invalid_value",
-                "an else branch has no condition",
+                "else_with_condition",
+                &[],
             ));
         }
         if branch.is_else && d.branch_mode == BranchMode::All {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 format!("{base}/else"),
                 "invalid_value",
-                "else is only used when the first matching branch runs",
+                "else_unused",
+                &[],
             ));
         }
         if let Some(when) = &branch.when {
@@ -696,50 +721,60 @@ pub fn validate(d: &Definition) -> Vec<Problem> {
             );
         }
         if branch.actions.is_empty() {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 format!("{base}/actions"),
                 "missing_input",
-                "add at least one action",
+                "no_action",
+                &[],
             ));
         }
         total_actions += branch.actions.len();
         for (j, action) in branch.actions.iter().enumerate() {
             let p = format!("{base}/actions/{j}");
             if !ACTION_KINDS.contains(&action.kind.as_str()) {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     format!("{p}/kind"),
                     "invalid_value",
-                    format!("unknown action kind {}", action.kind),
+                    "unknown_action",
+                    &[("name", action.kind.to_string())],
                 ));
             }
             match action.target.as_deref() {
                 None | Some("ticket") => {}
                 Some("parent") if TICKET_ACTIONS.contains(&action.kind.as_str()) => {}
-                Some(_) => out.push(Problem::new(
+                Some(_) => out.push(Problem::said(
                     format!("{p}/target"),
                     "invalid_value",
-                    "target is ticket or parent, and parent only for actions on a ticket",
+                    "bad_target",
+                    &[],
                 )),
             }
             if !action.params.is_object() && !action.params.is_null() {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     format!("{p}/params"),
                     "invalid_value",
-                    "params must be an object",
+                    "params_not_object",
+                    &[],
                 ));
             }
             check_texts(&action.params, &format!("{p}/params"), &mut out);
-            for (field, code, message) in super::text::problems(&action.kind, &action.params) {
-                out.push(Problem::new(format!("{p}/params{field}"), code, message));
+            for (field, code, text, values) in super::text::problems(&action.kind, &action.params) {
+                out.push(Problem::said(
+                    format!("{p}/params{field}"),
+                    code,
+                    text,
+                    &values,
+                ));
             }
         }
     }
     if let Some(search) = &d.search {
         if search.limit == 0 || search.limit > MAX_SEARCH_LIMIT {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 "/search/limit",
                 "invalid_value",
-                format!("limit must be 1..={MAX_SEARCH_LIMIT}"),
+                "search_limit",
+                &[("max", MAX_SEARCH_LIMIT.to_string())],
             ));
         }
         let mut leaves = 0;
@@ -752,10 +787,11 @@ pub fn validate(d: &Definition) -> Vec<Problem> {
             &mut out,
         );
         if !super::views::contexts_used(&[&search.filter]).is_empty() {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 "/search/filter",
                 "invalid_value",
-                "a search judges each ticket alone: only the Current context",
+                "search_context",
+                &[],
             ));
         }
     }
@@ -765,17 +801,19 @@ pub fn validate(d: &Definition) -> Vec<Problem> {
         .filter_map(|b| b.when.as_ref())
         .any(|c| super::views::contexts_used(&[c]).contains(&Context::Matching));
     if uses_matching && d.search.is_none() {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/search",
             "missing_input",
-            "the Matching tickets context needs a search",
+            "search_missing",
+            &[],
         ));
     }
     if total_actions > MAX_ACTIONS {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/branches",
             "limit_exceeded",
-            format!("at most {MAX_ACTIONS} actions in a rule"),
+            "too_many_actions",
+            &[("max", MAX_ACTIONS.to_string())],
         ));
     }
     out
@@ -789,17 +827,19 @@ fn validate_trigger(trigger: &Trigger, time_zone: Option<&str>, out: &mut Vec<Pr
             filter,
         } => {
             if transition_id.is_some() && event_kind != "ticket.status_changed" {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     "/trigger/transitionId",
                     "invalid_value",
-                    "a transition applies to ticket.status_changed only",
+                    "transition_event",
+                    &[],
                 ));
             }
             if !EVENT_KINDS.contains(&event_kind.as_str()) {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     "/trigger/eventKind",
                     "invalid_value",
-                    format!("unknown event {event_kind}"),
+                    "unknown_event",
+                    &[("name", event_kind.to_string())],
                 ));
             }
             if let Some(filter) = filter {
@@ -816,26 +856,29 @@ fn validate_trigger(trigger: &Trigger, time_zone: Option<&str>, out: &mut Vec<Pr
             validate_time_and_zone(time, time_zone, out);
             match every {
                 Recurrence::Hourly { n } if *n == 0 || *n > 24 => {
-                    out.push(Problem::new(
+                    out.push(Problem::said(
                         "/trigger/every/n",
                         "invalid_value",
-                        "every 1..24 hours",
+                        "every_hours",
+                        &[],
                     ));
                 }
                 Recurrence::Weekly { days }
                     if days.is_empty() || days.iter().any(|d| !(1..=7).contains(d)) =>
                 {
-                    out.push(Problem::new(
+                    out.push(Problem::said(
                         "/trigger/every/days",
                         "invalid_value",
-                        "choose weekdays 1 (Monday) to 7 (Sunday)",
+                        "weekdays",
+                        &[],
                     ));
                 }
                 Recurrence::Monthly { day } if !(1..=28).contains(day) => {
-                    out.push(Problem::new(
+                    out.push(Problem::said(
                         "/trigger/every/day",
                         "invalid_value",
-                        "day of month 1..28",
+                        "month_day",
+                        &[],
                     ));
                 }
                 _ => {}
@@ -856,10 +899,11 @@ fn validate_trigger(trigger: &Trigger, time_zone: Option<&str>, out: &mut Vec<Pr
                 DueWhen::Before { days } | DueWhen::Overdue { days }
                     if *days == 0 || *days > 365 =>
                 {
-                    out.push(Problem::new(
+                    out.push(Problem::said(
                         "/trigger/when/days",
                         "invalid_value",
-                        "days must be 1..365",
+                        "due_days",
+                        &[],
                     ));
                 }
                 _ => {}
@@ -879,24 +923,27 @@ fn validate_trigger(trigger: &Trigger, time_zone: Option<&str>, out: &mut Vec<Pr
             if let Some(label) = button_label
                 && (label.trim().is_empty() || label.chars().count() > 60)
             {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     "/trigger/buttonLabel",
                     "invalid_value",
-                    "button label 1..60 characters",
+                    "button_label",
+                    &[],
                 ));
             }
             if *max_targets == 0 || *max_targets > MAX_MANUAL_TARGETS {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     "/trigger/maxTargets",
                     "invalid_value",
-                    format!("maxTargets 1..{MAX_MANUAL_TARGETS}"),
+                    "max_targets",
+                    &[("max", MAX_MANUAL_TARGETS.to_string())],
                 ));
             }
             if *target_kind == ManualTarget::Project && *max_targets != 1 {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     "/trigger/maxTargets",
                     "invalid_value",
-                    "a project run has one target",
+                    "one_target",
+                    &[],
                 ));
             }
             let mut seen = std::collections::HashSet::new();
@@ -907,10 +954,11 @@ fn validate_trigger(trigger: &Trigger, time_zone: Option<&str>, out: &mut Vec<Pr
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '_');
                 if !ok || !seen.insert(v.name.clone()) {
-                    out.push(Problem::new(
+                    out.push(Problem::said(
                         format!("/trigger/variables/{i}/name"),
                         "invalid_value",
-                        "a unique name of letters, digits and _",
+                        "variable_name",
+                        &[],
                     ));
                 }
             }
@@ -920,23 +968,26 @@ fn validate_trigger(trigger: &Trigger, time_zone: Option<&str>, out: &mut Vec<Pr
 
 fn validate_time_and_zone(time: &str, zone: Option<&str>, out: &mut Vec<Problem>) {
     if parse_time(time).is_none() {
-        out.push(Problem::new(
+        out.push(Problem::said(
             "/trigger/time",
             "invalid_value",
-            "time must be HH:MM",
+            "time_format",
+            &[],
         ));
     }
     match zone {
-        None => out.push(Problem::new(
+        None => out.push(Problem::said(
             "/settings/timeZone",
             "missing_input",
-            "a scheduled rule needs a time zone",
+            "time_zone_missing",
+            &[],
         )),
         Some(z) if z.is_empty() || z.len() > 64 => {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 "/settings/timeZone",
                 "invalid_value",
-                "invalid time zone",
+                "time_zone_invalid",
+                &[],
             ));
         }
         Some(_) => {}
@@ -952,21 +1003,18 @@ fn validate_condition(
     out: &mut Vec<Problem>,
 ) {
     if depth > MAX_CONDITION_DEPTH {
-        out.push(Problem::new(
+        out.push(Problem::said(
             pointer,
             "limit_exceeded",
-            format!("conditions nest at most {MAX_CONDITION_DEPTH} levels"),
+            "condition_depth",
+            &[("max", MAX_CONDITION_DEPTH.to_string())],
         ));
         return;
     }
     match c {
         Condition::Group(g) => {
             if g.children.is_empty() {
-                out.push(Problem::new(
-                    pointer,
-                    "missing_input",
-                    "a group needs at least one condition",
-                ));
+                out.push(Problem::said(pointer, "missing_input", "empty_group", &[]));
             }
             for (i, child) in g.children.iter().enumerate() {
                 validate_condition(
@@ -991,10 +1039,11 @@ fn validate_condition(
             *leaves += 1;
             if *leaves > MAX_LEAVES {
                 if *leaves == MAX_LEAVES + 1 {
-                    out.push(Problem::new(
+                    out.push(Problem::said(
                         pointer,
                         "limit_exceeded",
-                        format!("at most {MAX_LEAVES} comparisons"),
+                        "too_many_comparisons",
+                        &[("max", MAX_LEAVES.to_string())],
                     ));
                 }
                 return;
@@ -1006,40 +1055,48 @@ fn validate_condition(
 
 fn validate_leaf(leaf: &Leaf, pointer: &str, event: bool, out: &mut Vec<Problem>) {
     let Some(t) = field_type(&leaf.field) else {
-        out.push(Problem::new(
+        out.push(Problem::said(
             format!("{pointer}/field"),
             "invalid_value",
-            format!("unknown field {}", leaf.field),
+            "unknown_field",
+            &[("field", leaf.field.to_string())],
         ));
         return;
     };
     if !operators(t).contains(&leaf.operator.as_str()) {
-        out.push(Problem::new(
+        out.push(Problem::said(
             format!("{pointer}/operator"),
             "invalid_operator",
-            format!("{} does not apply to {}", leaf.operator, leaf.field),
+            "operator_field",
+            &[
+                ("operator", leaf.operator.to_string()),
+                ("field", leaf.field.to_string()),
+            ],
         ));
         return;
     }
     if is_event_operator(&leaf.operator) && !event {
-        out.push(Problem::new(
+        out.push(Problem::said(
             format!("{pointer}/operator"),
             "invalid_operator",
-            "changed-operators need an event trigger",
+            "changed_needs_event",
+            &[],
         ));
     }
     if is_event_operator(&leaf.operator) && leaf.context != Context::Current {
-        out.push(Problem::new(
+        out.push(Problem::said(
             format!("{pointer}/context"),
             "invalid_operator",
-            "changes are only known for the ticket of the event",
+            "changes_of_event_only",
+            &[],
         ));
     }
     if leaf.source == Source::Before && !event {
-        out.push(Problem::new(
+        out.push(Problem::said(
             format!("{pointer}/source"),
             "invalid_value",
-            "before-values need an event trigger",
+            "before_needs_event",
+            &[],
         ));
     }
     let sources = usize::from(leaf.value.is_some())
@@ -1047,40 +1104,45 @@ fn validate_leaf(leaf: &Leaf, pointer: &str, event: bool, out: &mut Vec<Problem>
         + usize::from(leaf.other_field.is_some());
     if is_valueless(&leaf.operator) {
         if sources != 0 {
-            out.push(Problem::new(
+            out.push(Problem::said(
                 format!("{pointer}/value"),
                 "invalid_value",
-                format!("{} takes no value", leaf.operator),
+                "operator_no_value",
+                &[("operator", leaf.operator.to_string())],
             ));
         }
     } else if sources != 1 {
-        out.push(Problem::new(
+        out.push(Problem::said(
             format!("{pointer}/value"),
             "missing_input",
-            "give one of value, variable or otherField",
+            "value_missing",
+            &[],
         ));
     }
     if let Some(name) = &leaf.variable
         && !variable_is_well_formed(name)
     {
-        out.push(Problem::new(
+        out.push(Problem::said(
             format!("{pointer}/variable"),
             "invalid_variable",
-            format!("unknown variable {name}"),
+            "unknown_variable",
+            &[("name", name.to_string())],
         ));
     }
     if let Some(other) = &leaf.other_field {
         match field_type(other) {
             Some(ot) if ot == t => {}
-            Some(_) => out.push(Problem::new(
+            Some(_) => out.push(Problem::said(
                 format!("{pointer}/otherField"),
                 "incompatible_types",
-                "fields of different types cannot be compared",
+                "types_differ",
+                &[],
             )),
-            None => out.push(Problem::new(
+            None => out.push(Problem::said(
                 format!("{pointer}/otherField"),
                 "invalid_value",
-                format!("unknown field {other}"),
+                "unknown_field",
+                &[("field", other.to_string())],
             )),
         }
     }
@@ -1105,10 +1167,11 @@ fn check_value_type(
         scalar_ok(t, operator, value)
     };
     if !ok {
-        out.push(Problem::new(
+        out.push(Problem::said(
             format!("{pointer}/value"),
             "invalid_value",
-            "the value does not fit the field and operator",
+            "value_unfit",
+            &[],
         ));
     }
 }
@@ -1134,19 +1197,21 @@ fn check_texts(value: &Value, pointer: &str, out: &mut Vec<Problem>) {
     match value {
         Value::String(s) => {
             if s.chars().count() > MAX_TEXT {
-                out.push(Problem::new(
+                out.push(Problem::said(
                     pointer,
                     "limit_exceeded",
-                    format!("text is longer than {MAX_TEXT} characters"),
+                    "text_too_long",
+                    &[("max", MAX_TEXT.to_string())],
                 ));
             }
             for name in variables_in(s) {
                 let base = name.split('|').next().unwrap_or("").trim().to_string();
                 if !variable_is_well_formed(&base) {
-                    out.push(Problem::new(
+                    out.push(Problem::said(
                         pointer,
                         "invalid_variable",
-                        format!("unknown variable {base}"),
+                        "unknown_variable",
+                        &[("name", base.to_string())],
                     ));
                 }
             }

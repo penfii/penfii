@@ -48,19 +48,22 @@ pub use reset::{
     process_request as process_reset_request,
 };
 
+pub(crate) use session::reauth_window;
 pub use session::{
     AuthSession, SessionInfo, apply_long_session_policy, authenticate_session,
-    authenticate_session_background, check_address, list_sessions, reauth_methods,
-    reauth_window_seconds, reauth_with_password, record_address_failure,
+    authenticate_session_background, check_address, end_all_sessions, list_sessions,
+    reauth_methods, reauth_window_seconds, reauth_with_password, record_address_failure,
     require_recent_authentication, revoke_other_sessions, revoke_session,
 };
-pub(crate) use session::{end_sessions, reauth_required, recently_authenticated};
+pub(crate) use session::{end_sessions, reauth_required, recently_authenticated, replace_session};
 
 #[derive(Debug)]
 pub struct LoginResult {
     pub user: User,
     pub token: String,
     pub ttl_seconds: i64,
+    /// The person whose session this sign-in replaced.
+    pub replaced: Option<Uuid>,
 }
 
 #[derive(Debug)]
@@ -133,18 +136,14 @@ pub(crate) async fn audit_user(
     outcome: &str,
     data: serde_json::Value,
 ) -> Result<(), CoreError> {
-    sqlx::query(
-        "INSERT INTO penfii.audit_entries
-            (id, actor_user_id, action_code, outcome_code, target_kind, target_id, data)
-         VALUES ($1, $2, $3, $4, 'user', $5, $6)",
+    crate::audit::write(
+        conn,
+        crate::audit::Entry {
+            actor,
+            outcome,
+            ..crate::audit::Entry::user(user_id, action, data)
+        },
     )
-    .bind(Uuid::new_v4())
-    .bind(actor)
-    .bind(action)
-    .bind(outcome)
-    .bind(user_id)
-    .bind(data)
-    .execute(conn)
     .await?;
     Ok(())
 }
@@ -203,7 +202,10 @@ pub async fn login_from(
     address: Option<&str>,
     device: Option<&str>,
 ) -> Result<LoginResult, CoreError> {
-    login_with_code(pool, limits, email, password, None, false, address, device).await
+    login_with_code(
+        pool, limits, email, password, None, false, address, device, None,
+    )
+    .await
 }
 
 /// Sign-in with the account's password and, when the account has two-step verification on, an
@@ -227,6 +229,7 @@ pub async fn login_with_code(
     keep_signed_in: bool,
     address: Option<&str>,
     device: Option<&str>,
+    presented: Option<&str>,
 ) -> Result<LoginResult, CoreError> {
     let lifetime = session_lifetime(limits, keep_signed_in)?;
     let (_, email_key) = normalize_email(email)?;
@@ -317,7 +320,9 @@ pub async fn login_with_code(
         }
     }
     let mut tx = pool.begin().await?;
-    let token = insert_session(&mut tx, user.id, lifetime, "password", device).await?;
+    let (token, session_id) =
+        insert_session(&mut tx, user.id, lifetime, "password", device, true).await?;
+    let replaced = session::replace_session(&mut tx, presented, session_id, user.id).await?;
     let summary = user_from_login(&user);
     audit_user(
         &mut tx,
@@ -341,6 +346,7 @@ pub async fn login_with_code(
         user: summary,
         token,
         ttl_seconds: lifetime.cookie_seconds,
+        replaced,
     })
 }
 
@@ -402,7 +408,7 @@ async fn authenticate_with(pool: &PgPool, token: &str, activity: bool) -> Result
     let row = sqlx::query(
         "SELECT u.id, u.email, u.display_name, u.locale, u.time_zone, u.email_verified_at,
                 u.job_title, u.status_emoji, u.status_text, u.status_clear_at,
-                (u.avatar_object_key IS NOT NULL) AS has_avatar,
+                (u.avatar_object_key IS NOT NULL) AS has_avatar, u.avatar_revision,
                 s.id AS session_id,
                 (s.absolute_expires_at IS NOT NULL
                  AND (s.last_seen_at IS NULL OR s.last_seen_at < now() - interval '60 seconds')) AS needs_touch
@@ -423,18 +429,51 @@ async fn authenticate_with(pool: &PgPool, token: &str, activity: bool) -> Result
     Ok(user_from_row(UserRow::from_row(&row)?))
 }
 
-/// Ends the session of `token`; answers with its person when there was one still live, so that its sockets can be told.
-pub async fn logout(pool: &PgPool, token: &str) -> Result<Option<Uuid>, CoreError> {
-    let hash = token_hash(token);
-    let user_id = sqlx::query_scalar(
-        "UPDATE penfii.sessions SET revoked_at = now()
-         WHERE token_hash = $1 AND revoked_at IS NULL
-         RETURNING user_id",
+/// What [`logout`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Logout {
+    /// The cookie's session is over. The person, when it was still live until now, so that its sockets can be told.
+    Ended(Option<Uuid>),
+    /// The cookie is not the session the caller named (someone signed in since, or it is unknown): nothing was
+    /// changed and the cookie must be left as it is.
+    OtherSession,
+}
+
+/// Ends the session of `token` and the Web Push subscription of its browser. With `expected`, only when the
+/// token is that session, live or already revoked: a sign-out that could not reach the server is finished later
+/// without touching a session made since.
+pub async fn logout(
+    pool: &PgPool,
+    token: &str,
+    expected: Option<Uuid>,
+) -> Result<Logout, CoreError> {
+    let mut tx = pool.begin().await?;
+    let found: Option<(Uuid, Uuid, bool)> = sqlx::query_as(
+        "SELECT id, user_id, revoked_at IS NULL FROM penfii.sessions WHERE token_hash = $1 FOR UPDATE",
     )
-    .bind(hash)
-    .fetch_optional(pool)
+    .bind(token_hash(token))
+    .fetch_optional(&mut *tx)
     .await?;
-    Ok(user_id)
+    let Some((session_id, user_id, live)) =
+        found.filter(|(id, ..)| expected.is_none_or(|expected| expected == *id))
+    else {
+        return Ok(match expected {
+            Some(_) => Logout::OtherSession,
+            None => Logout::Ended(None),
+        });
+    };
+    sqlx::query(
+        "UPDATE penfii.sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL",
+    )
+    .bind(session_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM penfii.push_subscriptions WHERE session_id = $1")
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Logout::Ended(live.then_some(user_id)))
 }
 
 pub async fn bootstrap(pool: &PgPool, input: BootstrapInput) -> Result<BootstrapOutput, CoreError> {
@@ -836,18 +875,21 @@ pub(crate) async fn insert_session(
     lifetime: SessionLifetime,
     method: &str,
     device: Option<&str>,
-) -> Result<String, CoreError> {
+    recently_authenticated: bool,
+) -> Result<(String, Uuid), CoreError> {
     let (token, hash) = new_secret();
+    let session_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO penfii.sessions
             (id, user_id, token_hash, expires_at,
              authenticated_at, last_reauth_at, last_reauth_method, auth_method, last_seen_at,
              device_label, absolute_expires_at, idle_seconds)
-         VALUES ($1, $2, $3, now() + make_interval(secs => $4), now(), now(), $5, $5, now(), $6,
+         VALUES ($1, $2, $3, now() + make_interval(secs => $4), now(),
+                 CASE WHEN $9 THEN now() END, CASE WHEN $9 THEN $5 END, $5, now(), $6,
                  CASE WHEN $7::float8 IS NULL THEN NULL ELSE now() + make_interval(secs => $7) END,
                  $8::int)",
     )
-    .bind(Uuid::new_v4())
+    .bind(session_id)
     .bind(user_id)
     .bind(hash)
     .bind(lifetime.first_expiry_seconds as f64)
@@ -855,12 +897,13 @@ pub(crate) async fn insert_session(
     .bind(device)
     .bind(lifetime.long.map(|(absolute, _)| absolute as f64))
     .bind(lifetime.long.map(|(_, idle)| idle as i32))
+    .bind(recently_authenticated)
     .execute(&mut *conn)
     .await?;
-    Ok(token)
+    Ok((token, session_id))
 }
 
-const USER_COLUMNS: &str = "id, email, display_name, locale, time_zone, email_verified_at, job_title, status_emoji, status_text, status_clear_at, (avatar_object_key IS NOT NULL) AS has_avatar";
+const USER_COLUMNS: &str = "id, email, display_name, locale, time_zone, email_verified_at, job_title, status_emoji, status_text, status_clear_at, (avatar_object_key IS NOT NULL) AS has_avatar, avatar_revision";
 
 pub(crate) struct UserRow {
     id: Uuid,
@@ -874,6 +917,7 @@ pub(crate) struct UserRow {
     status_text: Option<String>,
     status_clear_at: Option<DateTime<Utc>>,
     has_avatar: bool,
+    avatar_revision: i64,
 }
 
 /// A user value with no profile extras. Login answers before the profile columns are read.
@@ -897,6 +941,7 @@ pub(crate) fn plain_user(
         status_text: None,
         status_clear_at: None,
         has_avatar: false,
+        avatar_revision: 0,
     }
 }
 
@@ -926,6 +971,7 @@ pub(crate) fn user_from_row(row: UserRow) -> User {
         status_text,
         status_clear_at,
         has_avatar: row.has_avatar,
+        avatar_revision: row.avatar_revision,
     }
 }
 
@@ -1061,10 +1107,7 @@ pub async fn set_avatar(
             .checked_add(1)
             .ok_or_else(|| CoreError::Internal("avatar revision".into()))?;
         let key = avatar_object_key(user_id, next);
-        store
-            .put(&key, bytes.clone())
-            .await
-            .map_err(CoreError::Internal)?;
+        store.put(&key, bytes.clone()).await?;
         let updated = sqlx::query(
             "UPDATE penfii.users
              SET avatar_object_key = $2, avatar_mime = $3, avatar_revision = $4
@@ -1127,13 +1170,18 @@ pub async fn clear_avatar(
     Ok(())
 }
 
-/// The photo, if the two people share an active workspace, or the caller is asking for their own.
-pub async fn read_avatar(
-    pool: &PgPool,
-    store: &ObjectStore,
-    actor: Uuid,
-    target: Uuid,
-) -> Result<(Vec<u8>, String), CoreError> {
+/// Where a person's photo is, and which version it is.
+pub struct AvatarRef {
+    pub revision: i64,
+    key: String,
+    pub mime: String,
+}
+
+/// The photo of `target`, if the two people share an active workspace, or the caller is asking for their own. It reads
+/// nothing from object storage: the bytes are `read_avatar_bytes`, which a caller that already has this version skips.
+pub async fn find_avatar(pool: &PgPool, actor: Uuid, target: Uuid) -> Result<AvatarRef, CoreError> {
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     if actor != target {
         let shares: bool = sqlx::query_scalar(
             "SELECT EXISTS (
@@ -1145,24 +1193,37 @@ pub async fn read_avatar(
         )
         .bind(actor)
         .bind(target)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
         if !shares {
             return Err(CoreError::NotFound);
         }
     }
-    let row = sqlx::query("SELECT avatar_object_key, avatar_mime FROM penfii.users WHERE id = $1")
-        .bind(target)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(CoreError::NotFound)?;
+    let row = sqlx::query(
+        "SELECT avatar_object_key, avatar_mime, avatar_revision FROM penfii.users WHERE id = $1",
+    )
+    .bind(target)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(CoreError::NotFound)?;
     let key: Option<String> = row.try_get("avatar_object_key")?;
     let mime: Option<String> = row.try_get("avatar_mime")?;
     let (Some(key), Some(mime)) = (key, mime) else {
         return Err(CoreError::NotFound);
     };
-    match store.get(&key).await {
-        Ok(bytes) if !bytes.is_empty() => Ok((bytes, mime)),
+    Ok(AvatarRef {
+        revision: row.try_get("avatar_revision")?,
+        key,
+        mime,
+    })
+}
+
+pub async fn read_avatar_bytes(
+    store: &ObjectStore,
+    avatar: &AvatarRef,
+) -> Result<Vec<u8>, CoreError> {
+    match store.get(&avatar.key).await {
+        Ok(bytes) if !bytes.is_empty() => Ok(bytes),
         Ok(_) => Err(CoreError::NotFound),
         Err(crate::files::StoreError::Missing(_)) => Err(CoreError::NotFound),
         Err(error) => Err(error.into()),
@@ -1252,6 +1313,7 @@ impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for UserRow {
             status_text: row.try_get("status_text")?,
             status_clear_at: row.try_get("status_clear_at")?,
             has_avatar: row.try_get("has_avatar")?,
+            avatar_revision: row.try_get("avatar_revision")?,
         })
     }
 }

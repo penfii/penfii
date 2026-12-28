@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{self, Actor, Body, CurrentUser, Session};
+use crate::extract::{self, Actor, Body, Session};
 
 use axum::Router;
 use axum::routing::{delete, get, patch, post, put};
@@ -79,8 +79,12 @@ async fn login(
         body.keep_signed_in,
         address.as_deref(),
         device.as_deref(),
+        extract::session_token(&headers).as_deref(),
     )
     .await?;
+    if let Some(user_id) = result.replaced {
+        state.session_ended(user_id);
+    }
     let cookie = extract::session_cookie(&result.token, result.ttl_seconds, state.cookie_secure);
     let mut response = Json(result.user).into_response();
     set_cookie(&mut response, &cookie)?;
@@ -150,28 +154,51 @@ fn set_cookie(response: &mut Response, cookie: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
-    if let Some(token) = extract::session_token(&headers)
-        && let Some(user_id) = identity::logout(&state.pool, &token).await?
-    {
-        state.session_ended(user_id);
-    }
+/// The optional body of a sign-out: which session is meant, for one that is finished later.
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LogoutBody {
+    session_id: Option<uuid::Uuid>,
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let body: LogoutBody = if body.is_empty() {
+        LogoutBody::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|error| CoreError::validation(error.to_string()))?
+    };
+    let outcome = match extract::session_token(&headers) {
+        Some(token) => identity::logout(&state.pool, &token, body.session_id).await?,
+        None if body.session_id.is_some() => identity::Logout::OtherSession,
+        None => identity::Logout::Ended(None),
+    };
     let mut response = StatusCode::NO_CONTENT.into_response();
-    let cookie = extract::clear_cookie(state.cookie_secure);
-    set_cookie(&mut response, &cookie)?;
+    // Another session than the one meant: someone signed in since, and their cookie stays.
+    if let identity::Logout::Ended(ended) = outcome {
+        if let Some(user_id) = ended {
+            state.session_ended(user_id);
+        }
+        set_cookie(&mut response, &extract::clear_cookie(state.cookie_secure))?;
+    }
     Ok(response)
 }
 
 async fn me(
     State(state): State<AppState>,
-    CurrentUser(user): CurrentUser,
+    Session(session): Session,
 ) -> Result<Json<penfii_contracts::Me>, ApiError> {
+    let user = session.user;
     // Read after the person, so a change between the two is in the version and not in the person (the client then reads
     // again when `user.ready` says the version moved).
     let access_version = penfii_core::platform::access_version(&state.pool, user.id).await?;
     Ok(Json(penfii_contracts::Me {
         user,
         access_version,
+        session_id: Some(session.id),
     }))
 }
 
@@ -254,23 +281,56 @@ async fn delete_avatar(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AvatarQuery {
+    /// The `avatarRevision` the page was told: an address that names the current one may be kept for a day.
+    v: Option<i64>,
+}
+
+/// The entity tag decides before the bytes are read (RFC 9110 section 13.1.2: a weak comparison, `*` matches any).
+fn has_version(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+}
+
 async fn get_avatar(
     State(state): State<AppState>,
     Actor(actor): Actor,
     Path(id): Path<Uuid>,
+    extract::Q(query): extract::Q<AvatarQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (bytes, mime) =
-        identity::read_avatar(&state.pool, object_store(&state)?, actor, id).await?;
-    let content_type = HeaderValue::from_str(&mime)
+    let store = object_store(&state)?;
+    let avatar = identity::find_avatar(&state.pool, actor, id).await?;
+    let etag = format!("\"a{}\"", avatar.revision);
+    // `Vary: Cookie`: a browser that kept this photo asks again for the next account that signs in on it.
+    let cached = [
+        (
+            header::CACHE_CONTROL,
+            if query.v == Some(avatar.revision) {
+                "private, max-age=86400, immutable"
+            } else {
+                "private, max-age=60"
+            },
+        ),
+        (header::VARY, "Cookie"),
+    ];
+    if has_version(&headers, &etag) {
+        return Ok((StatusCode::NOT_MODIFIED, cached, [(header::ETAG, etag)]).into_response());
+    }
+    let bytes = identity::read_avatar_bytes(store, &avatar).await?;
+    let content_type = HeaderValue::from_str(&avatar.mime)
         .map_err(|_| ApiError::from(CoreError::Internal("avatar mime".into())))?;
     Ok((
-        [
-            (header::CONTENT_TYPE, content_type),
-            (
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=60"),
-            ),
-        ],
+        cached,
+        [(header::ETAG, etag)],
+        [(header::CONTENT_TYPE, content_type)],
         bytes,
     )
         .into_response())
@@ -574,6 +634,9 @@ async fn auth_callback(
         },
     )
     .await;
+    if let Some(user_id) = outcome.replaced {
+        state.session_ended(user_id);
+    }
     let mut response = Response::builder()
         .status(StatusCode::SEE_OTHER)
         .header(header::LOCATION, &outcome.redirect)

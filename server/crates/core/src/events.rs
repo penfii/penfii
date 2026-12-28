@@ -264,6 +264,49 @@ impl Registry {
     }
 }
 
+// The fan-out's claim. `outbox` has no `seq`, and one statement that joins it with `domain_events` in `seq` order is
+// planned from the statistics: while they said that events waited when none did, it walked every event ever stored, at
+// every poll. So each claim first looks, in the index of the undispatched rows, how much is due, at most
+// `FAN_OUT_BOUND` rows and no join. Nothing due: done. Up to the bound: the events of those rows are ordered by `seq`
+// and then locked one at a time, so the history is not in the plan. More: that sorting would be paid again for every
+// batch of a long backlog, so the joined statement is used, which stops as soon as it has its batch.
+
+/// The most due rows that are sorted by the claim itself. About 2,000 buffers and a millisecond at the bound, at every claim.
+#[doc(hidden)]
+pub const FAN_OUT_BOUND: usize = 1000;
+
+/// What is due, one more than the bound at most: limit.
+#[doc(hidden)]
+pub const FAN_OUT_DUE: &str = "SELECT event_id FROM penfii.outbox
+     WHERE dispatched_at IS NULL AND available_at <= now()
+     ORDER BY available_at, event_id
+     LIMIT $1";
+
+/// The claim of a short queue: limit, Workspace, what is due.
+#[doc(hidden)]
+pub const FAN_OUT_SHORT: &str = "WITH ordered AS MATERIALIZED (
+        SELECT event_id, event_kind, seq FROM penfii.domain_events
+        WHERE event_id = ANY($3) AND ($2::uuid IS NULL OR workspace_id = $2)
+        ORDER BY seq
+     )
+     SELECT q.event_id, q.event_kind, q.seq FROM ordered q
+     CROSS JOIN LATERAL (
+        SELECT 1 FROM penfii.outbox l
+        WHERE l.event_id=q.event_id AND l.dispatched_at IS NULL AND l.available_at <= now()
+        FOR UPDATE SKIP LOCKED
+     ) held
+     LIMIT $1";
+
+/// The claim of a long queue: limit, Workspace.
+#[doc(hidden)]
+pub const FAN_OUT_LONG: &str = "SELECT o.event_id, e.event_kind, e.seq
+     FROM penfii.outbox o JOIN penfii.domain_events e ON e.event_id=o.event_id
+     WHERE o.dispatched_at IS NULL AND o.available_at <= now()
+       AND ($2::uuid IS NULL OR e.workspace_id = $2)
+     ORDER BY e.seq
+     FOR UPDATE OF o SKIP LOCKED
+     LIMIT $1";
+
 /// Turns undispatched outbox rows into receipts. A crash before the commit leaves the rows
 /// undispatched, so the step can simply run again.
 ///
@@ -271,19 +314,21 @@ impl Registry {
 /// `retention` may remove the receipts and the outbox row of a delivered event.
 pub async fn fan_out(pool: &PgPool, registry: &Registry, limit: i64) -> Result<usize, CoreError> {
     let mut tx = pool.begin().await?;
-    let rows = sqlx::query(
-        "SELECT o.event_id, e.event_kind, e.seq
-         FROM penfii.outbox o JOIN penfii.domain_events e ON e.event_id=o.event_id
-         WHERE o.dispatched_at IS NULL AND o.available_at <= now()
-           AND ($2::uuid IS NULL OR e.workspace_id = $2)
-         ORDER BY e.seq
-         FOR UPDATE OF o SKIP LOCKED
-         LIMIT $1",
-    )
-    .bind(limit)
-    .bind(registry.workspace)
-    .fetch_all(&mut *tx)
-    .await?;
+    let due: Vec<Uuid> = sqlx::query_scalar(FAN_OUT_DUE)
+        .bind(FAN_OUT_BOUND as i64 + 1)
+        .fetch_all(&mut *tx)
+        .await?;
+    let claim = match due.len() {
+        0 => return Ok(0),
+        1..=FAN_OUT_BOUND => sqlx::query(FAN_OUT_SHORT)
+            .bind(limit)
+            .bind(registry.workspace)
+            .bind(&due),
+        _ => sqlx::query(FAN_OUT_LONG)
+            .bind(limit)
+            .bind(registry.workspace),
+    };
+    let rows = claim.fetch_all(&mut *tx).await?;
     for row in &rows {
         let event_id: Uuid = row.try_get("event_id")?;
         let kind: String = row.try_get("event_kind")?;
@@ -417,6 +462,7 @@ fn code_of(error: &CoreError) -> String {
         CoreError::RateLimited { .. } => "rate_limited".into(),
         CoreError::DbUnavailable(_) => "db_unavailable".into(),
         CoreError::StorageUnavailable(_) => "storage_unavailable".into(),
+        CoreError::StorageFull(_) | CoreError::DatabaseFull(_) => "storage_full".into(),
         CoreError::Internal(_) => "internal".into(),
     }
 }
@@ -474,9 +520,27 @@ pub async fn run_pg_consumer(
         .bind(registry.workspace)
         .fetch_all(&mut *tx)
         .await?;
+    let mut events = rows
+        .iter()
+        .map(EventRow::from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    // Held until the batch is committed, all at once and in one order: a permanent deletion waits for what is made
+    // from these events and then removes it too. Read again under the lock, so that what a deletion that committed
+    // after the claim emptied is not used.
+    let ids: Vec<Uuid> = events.iter().map(|event| event.event_id).collect();
+    let current: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT event_id, facts FROM penfii.domain_events WHERE event_id = ANY($1) ORDER BY event_id FOR SHARE",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (event_id, facts) in current {
+        if let Some(event) = events.iter_mut().find(|event| event.event_id == event_id) {
+            event.facts = facts;
+        }
+    }
     let mut handled = 0;
-    for row in &rows {
-        let event = EventRow::from_row(row)?;
+    for event in events {
         let mut savepoint = sqlx::Connection::begin(&mut *tx).await?;
         // A panic in the consumer is this event's failure, like an error: the savepoint is rolled back and the
         // attempt is counted, so one event that always panics ends as DEAD instead of taking the worker down.

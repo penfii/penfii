@@ -50,20 +50,14 @@ impl OAuthConfig {
         fetcher: Arc<dyn ClientFetcher>,
         lookup: crate::config::Lookup<'_>,
     ) -> Result<Self, String> {
+        let public_url = validate_public_url(public_url)?;
+        let lifetimes = Lifetimes::from_lookup(lookup)?;
         Ok(Self {
-            public_url: validate_public_url(public_url)?,
+            public_url,
             fetcher,
-            access_ttl: Duration::seconds(seconds(lookup, "PENFII_MCP_ACCESS_TTL_SECONDS", 3600)?),
-            refresh_idle_ttl: Duration::seconds(seconds(
-                lookup,
-                "PENFII_MCP_REFRESH_IDLE_SECONDS",
-                30 * 86_400,
-            )?),
-            refresh_absolute_ttl: Duration::seconds(seconds(
-                lookup,
-                "PENFII_MCP_REFRESH_ABSOLUTE_SECONDS",
-                90 * 86_400,
-            )?),
+            access_ttl: lifetimes.access,
+            refresh_idle_ttl: lifetimes.refresh_idle,
+            refresh_absolute_ttl: lifetimes.refresh_absolute,
             dcr_enabled: crate::config::boolean(lookup, "PENFII_MCP_DCR_ENABLED")?.unwrap_or(false),
             policy_defaults: PolicyDefaults::from_lookup(lookup)?,
             allowed_origins: crate::config::origins(lookup, "PENFII_MCP_ALLOWED_ORIGINS")?,
@@ -180,6 +174,24 @@ pub fn validate_public_url(raw: &str) -> Result<String, String> {
         _ => return Err("PENFII_PUBLIC_URL must be https (http only for localhost)".into()),
     }
     Ok(trimmed.to_string())
+}
+
+/// How long the gateway's tokens live.
+pub(crate) struct Lifetimes {
+    access: Duration,
+    refresh_idle: Duration,
+    refresh_absolute: Duration,
+}
+
+impl Lifetimes {
+    pub(crate) fn from_lookup(lookup: crate::config::Lookup<'_>) -> Result<Self, String> {
+        let of = |name: &str, default: i64| seconds(lookup, name, default).map(Duration::seconds);
+        Ok(Self {
+            access: of("PENFII_MCP_ACCESS_TTL_SECONDS", 3600)?,
+            refresh_idle: of("PENFII_MCP_REFRESH_IDLE_SECONDS", 30 * 86_400)?,
+            refresh_absolute: of("PENFII_MCP_REFRESH_ABSOLUTE_SECONDS", 90 * 86_400)?,
+        })
+    }
 }
 
 /// A lifetime in seconds (or days): not set or `0` is the default, a positive number is taken, anything else is an

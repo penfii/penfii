@@ -4,7 +4,7 @@ import type { Team } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Dialog } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { useAdminAction } from '../admin/useAdminAction'
 import { refreshTeamData } from './teamState'
 import { QueryError } from '../../ui/QueryError'
@@ -35,15 +35,15 @@ export function TeamArchiveSection({ workspaceId, team, canArchive, channelCount
       <Dialog open={open} title={t('teams.archive.confirmTitle', { name: team.name })} onClose={() => setOpen(false)}>
         <p>{t('teams.archive.confirmLead')}</p>
         <ul className="plain-list">
-          <li>{t('teams.archive.members', { count: String(memberCount) })}</li>
-          <li>{t('teams.archive.channels', { count: String(channelCount) })}</li>
+          <li>{t('teams.archive.members', { count: memberCount })}</li>
+          <li>{t('teams.archive.channels', { count: channelCount })}</li>
           {projects.isError && !projects.data ? <li><QueryError query={projects} compact /></li> : (
             <li>
-              {t('teams.archive.projects', { count: String(withRole.length + linkedOnly.length) })}
+              {t('teams.archive.projects', { count: withRole.length + linkedOnly.length })}
               {withRole.length + linkedOnly.length > 0 ? ` (${[...withRole.map((project) => `${project.name} ${project.teamRole ? t(`permissions.role.${project.teamRole}`) : ''}`), ...linkedOnly.map((project) => `${project.name} ${t('teams.projects.linkedOnly')}`)].join(', ')})` : ''}
             </li>
           )}
-          {invitations.isError && !invitations.data ? <li><QueryError query={invitations} compact /></li> : <li>{t('teams.archive.invites', { count: String(pending) })}</li>}
+          {invitations.isError && !invitations.data ? <li><QueryError query={invitations} compact /></li> : <li>{t('teams.archive.invites', { count: pending })}</li>}
         </ul>
         <div className="callout">
           <strong>{t('teams.archive.projectsWarnTitle')}</strong>

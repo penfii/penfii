@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type 
 import { useI18n } from '../i18n/I18nProvider'
 import { REFERENCE_MARK } from './referenceTarget'
 import { fileContentUrl, type FileResolution, type ParsedRef, type RefResolution } from './reference'
-import { DownloadLink } from '../modules/files/DownloadLink'
-import { openMediaViewer } from '../modules/files/mediaViewer'
+import { DownloadLink } from '../ui/DownloadLink'
+import { openMediaViewer } from '../ui/mediaViewerStore'
 
 export type ReferenceHost = {
   resolveRef: (ref: ParsedRef) => RefResolution

@@ -4,9 +4,10 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { isApiError } from '@penfii/api-client'
 import type { AutomationProblem, AutomationRuleDetail, AutomationValidation } from '@penfii/contracts'
 import { api } from '../../api'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { Badge, Button, Dialog, Field, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
+import { placeOf, saidProblem } from './saidByServer'
 import type { MessageKey } from '../../i18n/messages'
 import { UnsavedBlocker } from '../../ui/UnsavedBlocker'
 import { ActionsEditor } from './ActionEditor'
@@ -19,12 +20,13 @@ import { serverFieldError } from './serverFieldError'
 import { automationKeys } from './keys'
 import { suspendedNext, suspendedText } from './suspendedText'
 import { browserZone, timeZones } from '../work/zonedTime'
-import { emptyLeaf, missingForActivation, normalize, stepOf, variablesFor, type Branch, type Definition } from './model'
+import { isSprintEvent, emptyLeaf, missingForActivation, normalize, stepOf, variablesFor, type Branch, type Definition, usesDays } from './model'
 import { focusFirstOver } from '../../ui/countedInput'
 import { RULE_DESCRIPTION_MAX, RULE_NAME_MAX } from '../../ui/fieldLimits'
 import { mergeUnits, useVersionedDraft, type Versioned } from '../../app/useVersionedDraft'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
+import { automationQueries } from './queries'
 
 const UNSAVED = { title: 'automation.unsaved.title', body: 'automation.unsaved.body', keep: 'automation.unsaved.keep', leave: 'automation.unsaved.leave', saveAndLeave: 'automation.unsaved.save' } as const
 
@@ -64,7 +66,7 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
   const focusNameOnce = useRef((location.state as { focusName?: boolean } | null)?.focusName === true)
   const nameInput = useRef<HTMLInputElement>(null)
   const meta = useRef<HTMLDivElement>(null)
-  const detail = useQuery({ queryKey: automationKeys.rule(ruleId), queryFn: () => api.getAutomationRule(ruleId) })
+  const detail = useQuery(automationQueries.rule(ruleId))
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const rule = detail.data
   const projectIds = useMemo(() => (rule ? [...((rule.draft as { scope?: { projectIds?: string[] } }).scope?.projectIds ?? [])] : []), [rule])
@@ -152,7 +154,12 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
   })
   const validate = useMutation({
     mutationFn: () => api.validateAutomationRule(ruleId),
-    onSuccess: (result) => { setProblems(result.problems); setError(null); setNotice(result.valid ? t('automation.validate.ok') : null) },
+    onSuccess: (result) => {
+      setProblems(result.problems); setError(null); setNotice(result.valid ? t('automation.validate.ok') : null)
+      // A finding is listed under its own tab: pressed from another one, that tab is opened, so that something is seen.
+      const first = result.problems[0]
+      if (first && !result.problems.some((p) => stepOf(p.pointer) === step)) setStep(stepOf(first.pointer))
+    },
     onError: failure,
   })
   const activate = useMutation({
@@ -272,6 +279,8 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
       </div>
 
       <p className="automation-sentence" aria-live="polite">{describeRule(definition, t, nameOf)}</p>
+      {/* A schedule or due-date rule cannot be activated without a zone; any other one runs, and counts in UTC. */}
+      {!definition.settings.timeZone && definition.trigger.kind !== 'SCHEDULE' && definition.trigger.kind !== 'DUE_DATE' && usesDays(definition) ? <p className="hint">{t('automation.daysAreUtc')}</p> : null}
 
       <div role="tablist" className="tabs automation-steps">
         {steps.map((s) => (
@@ -299,13 +308,18 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
               <h4>{branch.else && !branch.when ? t('automation.branch.else') : t(index === 0 ? 'automation.branch.if' : 'automation.branch.elseIf')}</h4>
               {branch.else && !branch.when ? null : branch.when ? (
                 <>
-                  <ConditionEditor workspaceId={workspaceId} projectIds={projectIds} allowChange={allowChange} variables={variables} condition={branch.when} onChange={(when) => setBranch(index, { ...branch, when })} />
+                  <ConditionEditor workspaceId={workspaceId} projectIds={projectIds} allowChange={allowChange} variables={variables} contexts={isSprintEvent(definition.trigger) ? ['MATCHING'] : undefined} condition={branch.when} onChange={(when) => setBranch(index, { ...branch, when })} />
                   <Button variant="ghost" onClick={() => setBranch(index, { ...branch, when: null })}>{t('automation.filter.clear')}</Button>
                 </>
               ) : (
                 <>
                   <p className="hint">{t('automation.branch.always')}</p>
-                  <Button variant="secondary" onClick={() => setBranch(index, { ...branch, when: { op: 'all', children: [emptyLeaf()] } })}>{t('automation.filter.add')}</Button>
+                  {!isSprintEvent(definition.trigger) ? (
+                    <Button variant="secondary" onClick={() => setBranch(index, { ...branch, when: { op: 'all', children: [emptyLeaf()] } })}>{t('automation.filter.add')}</Button>
+                  ) : definition.search ? (
+                    <Button variant="secondary" onClick={() => setBranch(index, { ...branch, when: { op: 'all', children: [{ ...emptyLeaf(), context: 'MATCHING', quantifier: 'ALL' }] } })}>{t('automation.filter.add')}</Button>
+                  ) : null}
+                  {isSprintEvent(definition.trigger) ? <p className="hint">{t('automation.filter.sprint')}</p> : null}
                 </>
               )}
               <Button variant="ghost" onClick={() => edit({ ...definition, branches: definition.branches.filter((_, i) => i !== index) })} disabled={definition.branches.length <= 1}>{t('automation.branch.remove')}</Button>
@@ -369,10 +383,8 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
               <option value="NONE">{t('automation.failureNotify.NONE')}</option>
             </Select>
           </Field>
-          {definition.trigger.kind === 'SCHEDULE' || definition.trigger.kind === 'DUE_DATE' ? (
-            <TimeZoneField projectIds={definition.scope.projectIds} value={definition.settings.timeZone ?? ''} onChange={(timeZone) => edit({ ...definition, settings: { ...definition.settings, timeZone } })} />
-          ) : null}
-          <p className="hint">{t('automation.scope.auto', { count: String(definition.scope.projectIds.length) })}</p>
+          <TimeZoneField timed={definition.trigger.kind === 'SCHEDULE' || definition.trigger.kind === 'DUE_DATE'} projectIds={definition.scope.projectIds} value={definition.settings.timeZone ?? ''} onChange={(timeZone) => edit({ ...definition, settings: { ...definition.settings, timeZone } })} />
+          <p className="hint">{t('automation.scope.auto', { count: definition.scope.projectIds.length })}</p>
         </div>
       ) : null}
 
@@ -407,9 +419,9 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
           <>
             <p>{t('automation.confirm.lead')}</p>
             <ul>
-              <li>{t('automation.confirm.projects', { count: String(confirm.scope.projectIds.length) })}</li>
-              <li>{t('automation.confirm.channels', { count: String(confirm.scope.channelIds.length) })}</li>
-              <li>{t('automation.confirm.disclosure', { count: String(confirm.scope.disclosureChannelIds.length) })}</li>
+              <li>{t('automation.confirm.projects', { count: confirm.scope.projectIds.length })}</li>
+              <li>{t('automation.confirm.channels', { count: confirm.scope.channelIds.length })}</li>
+              <li>{t('automation.confirm.disclosure', { count: confirm.scope.disclosureChannelIds.length })}</li>
             </ul>
             <p className="hint">{t('automation.confirm.approver')}</p>
             <div className="dialog-actions">
@@ -424,19 +436,24 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
 }
 
 function ProblemList({ problems }: { problems: AutomationProblem[] }) {
+  const i18n = useI18n()
   if (problems.length === 0) return null
   return (
     <ul className="automation-problems" role="alert">
-      {problems.map((p, i) => <li key={`${p.pointer}-${i}`}><code>{p.pointer}</code> {p.message}</li>)}
+      {problems.map((p, i) => {
+        const place = placeOf(p.pointer, i18n)
+        return <li key={`${p.pointer}-${i}`}>{place ? <><strong>{place}</strong>{' — '}</> : null}{saidProblem(p, i18n)}</li>
+      })}
     </ul>
   )
 }
 
 /**
- * The zone a schedule or due-date rule runs in. The person's account zone and the project's calendar zone come first
+ * The zone a rule's days are counted in: a schedule or due-date rule runs in it and needs one; any other rule counts
+ * the dates of its conditions and `today` in it, and in UTC without one (UI-3-A-1). The person's account zone and the project's calendar zone come first
  * (PFI-067 #8), then this browser's, then every zone; any IANA name can still be typed.
  */
-function TimeZoneField({ projectIds, value, onChange }: { projectIds: string[]; value: string; onChange: (zone: string | null) => void }) {
+function TimeZoneField({ timed, projectIds, value, onChange }: { timed: boolean; projectIds: string[]; value: string; onChange: (zone: string | null) => void }) {
   const { t } = useI18n()
   const me = useQuery(queries.me())
   const project = projectIds.length === 1 ? projectIds[0]! : ''
@@ -448,7 +465,7 @@ function TimeZoneField({ projectIds, value, onChange }: { projectIds: string[]; 
   }
   const first = new Set(suggested.map((s) => s.zone))
   return (
-    <Field label={t('automation.timeZone')} hint={t('automation.timeZoneHint')}>
+    <Field label={t('automation.timeZone')} hint={t(timed ? 'automation.timeZoneHint' : 'automation.timeZoneHint.optional')}>
       <input value={value} placeholder={suggested[0]?.zone} list="automation-time-zones" autoComplete="off" onChange={(event) => onChange(event.target.value || null)} />
       {/* Suggestions only: a zone the list does not know can still be typed. */}
       <datalist id="automation-time-zones">

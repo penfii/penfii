@@ -2,7 +2,10 @@ import { useRef, useState, type DragEvent } from 'react'
 import type { BoardTicket, MirrorCard, WorkflowState } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
 import { isSamePlace, placementAt, slotFromY } from './boardMoves'
-import { TICKET_DRAG_TYPE, TicketCard } from './TicketCard'
+import { TICKET_DRAG_TYPE } from './TicketCard'
+import { BoardCard, type CardActions } from './BoardCard'
+import { PinnedHead, ShowMore } from './CapEnd'
+import { CAP_BOARD, CAP_STEP, cut, type RenderCaps } from './renderCap'
 import { TriCheck } from './TriCheck'
 import type { ColumnModel } from './viewModel'
 import { ColumnMenu } from './workflowUi'
@@ -32,16 +35,14 @@ export function BoardColumn({
   showState,
   onCreate,
   onDropTicket,
-  onOpen,
   onOpenRef,
-  onMoveBy,
+  actions,
+  caps,
+  movedId = null,
   moveChoices,
-  onMoveTo,
-  onReorder,
-  moveToTopFor,
+  canMoveToTop,
   onSetWip,
   picked,
-  onPick,
   onPickMany,
   mirrorColumns = [],
   mirrorMoves,
@@ -73,19 +74,18 @@ export function BoardColumn({
   onCreate: () => void
   /** `slot` is where in the column the pointer was, or null when the View does not order by hand. */
   onDropTicket: (ticketId: string, slot: number | null, ids: string[]) => void
-  onOpen: (ticket: BoardTicket) => void
+  actions: CardActions
+  caps: RenderCaps
+  /** A card just moved by keyboard or menu, which is drawn wherever it landed. */
+  movedId?: string | null
   /** Opens a parent shown as context. */
   onOpenRef: (ticketId: string) => void
-  onMoveBy: (ticket: BoardTicket, step: -1 | 1) => void
   moveChoices: Array<{ id: string; name: string }>
-  onMoveTo: (ticket: BoardTicket, columnId: string) => void
-  onReorder: (ticket: BoardTicket, step: -1 | 1) => void
-  /** Returns null when moving this card to the top would change nothing. */
-  moveToTopFor: (ticket: BoardTicket) => (() => void) | null
+  /** False when moving this card to the top would change nothing. */
+  canMoveToTop: (ticket: BoardTicket) => boolean
   onSetWip: (stateId: string, limit: number | null) => Promise<boolean>
   /** The Tickets chosen for a bulk archive/trash. Only Completed and Canceled cards can be chosen. */
   picked?: Set<string>
-  onPick?: (ticketId: string) => void
   /** Chooses or releases several cards at once (the column's own check). */
   onPickMany?: (ticketIds: string[], on: boolean) => void
   /** The State columns a Mirror card of this Board may be placed in. */
@@ -95,7 +95,7 @@ export function BoardColumn({
   /** The Mirror card being dragged on this Board, from any column. */
   draggingMirror?: MirrorCard | null
 }) {
-  const { t } = useI18n()
+  const { t, num } = useI18n()
   const [over, setOver] = useState(false)
   const [slot, setSlot] = useState<number | null>(null)
   const dropRef = useRef<HTMLDivElement>(null)
@@ -114,7 +114,9 @@ export function BoardColumn({
   const pickedCount = pickable.filter((ticket) => picked?.has(ticket.id)).length
 
   function slotAt(event: DragEvent, ids: string[]): number {
-    const cards = Array.from(dropRef.current?.querySelectorAll<HTMLElement>('[data-ticket-id]') ?? []).filter((card) => ids.includes(card.dataset.ticketId ?? ''))
+    // The card drawn apart below the button has no place of its own here; the others are the first of the column, so a
+    // place among them is a place in the whole column (below the last one is before the first that is not drawn).
+    const cards = Array.from(dropRef.current?.querySelectorAll<HTMLElement>('[data-ticket-id]:not([data-pinned] *)') ?? []).filter((card) => ids.includes(card.dataset.ticketId ?? ''))
     return slotFromY(cards.map((card) => card.getBoundingClientRect()), event.clientY)
   }
 
@@ -131,6 +133,56 @@ export function BoardColumn({
     const sameState = mirrorTarget === card.placementStatusId
     if (sameState && isSamePlace(mirrorIds, at, card.ticket.id)) return
     mirrorMoves.place(card, sameState ? undefined : mirrorTarget, placementAt(mirrorIds, at, card.ticket.id))
+  }
+
+  const order = column.rows.flatMap((row) => (row.kind === 'ticket' ? [row.ticket.id] : []))
+  const { shown, pinned } = cut(order, caps.capOf(column.id, CAP_BOARD), [draggingId, caps.focused, movedId, selectedId])
+  const drawnRows: ColumnModel['rows'] = []
+  let pinnedRow: ColumnModel['rows'][number] | null = null
+  let count = 0
+  let parents: ColumnModel['rows'] = []
+  for (const row of column.rows) {
+    // A parent shown as context is drawn only with a card below it.
+    if (row.kind !== 'ticket') { parents.push(row); continue }
+    if (count < shown) drawnRows.push(...parents, row)
+    else if (count === pinned) pinnedRow = row
+    parents = []
+    count += 1
+  }
+  drawnRows.push(...(count <= shown ? parents : []))
+  const drawnDragged = draggedIds.filter((id) => order.indexOf(id) < shown).length
+  const mirrorKey = `${column.id}:mirrors`
+  const mirrorCut = cut(mirrors.map((card) => card.ticket.id), caps.capOf(mirrorKey, CAP_BOARD), [draggingMirror?.ticket.id])
+
+  function card(row: Extract<ColumnModel['rows'][number], { kind: 'ticket' }>, apart = false) {
+    const ticket = row.ticket
+    const at = draggedIds.indexOf(ticket.id)
+    const line = !apart && slot !== null && at !== -1
+    const before = line && slot === at
+    const after = line && slot === drawnDragged && at === drawnDragged - 1
+    // One element under one key whether it stands in the column or apart, so a card that is pushed past the end while it
+    // is dragged or focused is not mounted anew.
+    return (
+      <div key={ticket.id} className={['card-slot', row.nested && !apart ? 'nested' : '', before ? 'slot-before' : '', after ? 'slot-after' : ''].filter(Boolean).join(' ')} data-pinned={apart || undefined}>
+        {apart ? <PinnedHead at={order.indexOf(ticket.id)} total={order.length} onUpTo={() => caps.upTo(column.id, CAP_BOARD, order, order.indexOf(ticket.id))} /> : null}
+        <BoardCard
+          ticket={ticket}
+          columnId={column.id}
+          at={order.indexOf(ticket.id)}
+          of={order.length}
+          actions={actions}
+          state={states.get(ticket.statusId)}
+          selected={selectedId === ticket.id}
+          moving={moving.has(ticket.id)}
+          draggable={canEdit && canDrop}
+          showSprint={showSprint}
+          showState={showState}
+          moveChoices={canEdit && canDrop ? moveChoices : undefined}
+          canMoveTop={canEdit && canDrop && canMoveToTop(ticket)}
+          picked={picked && isFinished(states.get(ticket.statusId)) ? picked.has(ticket.id) : undefined}
+        />
+      </div>
+    )
   }
 
   function leave() {
@@ -180,20 +232,22 @@ export function BoardColumn({
         onDropTicket(ticketId, target, ids)
       }}
     >
+      {/* The name, the count and the two buttons stay in view while a long column scrolls under them. */}
+      <div className="board-col-head">
       <h2>
         {pickable.length > 0 && onPickMany ? (
           <label className="col-pick">
             <TriCheck label={t('work.board.pickColumn', { name: column.name })} ids={pickable.map((ticket) => ticket.id)} selection={picked ?? new Set()} onSelect={onPickMany} />
-            {pickedCount > 0 ? <span>{t('work.board.pickedOf', { picked: String(pickedCount), total: String(pickable.length) })}</span> : null}
+            {pickedCount > 0 ? <span>{t('work.board.pickedOf', { picked: pickedCount, total: pickable.length })}</span> : null}
           </label>
         ) : null}
         <span className={`state-dot ${(column.category ?? 'none').toLowerCase()}`} aria-hidden="true" />
         <span className="board-col-name">{column.name}</span>
-        <span className="board-count" aria-label={String(column.tickets.length)}>{column.tickets.length}</span>
-        {(column.mirrors?.length ?? 0) > 0 ? <span className="board-count mirror-count">{t('work.mirror.count', { count: String(column.mirrors?.length ?? 0) })}</span> : null}
+        <span className="board-count" aria-label={num(column.tickets.length)}>{num(column.tickets.length)}</span>
+        {(column.mirrors?.length ?? 0) > 0 ? <span className="board-count mirror-count">{t('work.mirror.count', { count: column.mirrors?.length ?? 0 })}</span> : null}
         {column.wipLimit !== null ? (
           <span className={warn ? 'wip-badge over' : 'wip-badge'} title={t('work.wip.help')}>
-            {warn ? `${t('work.wip.over')} · ` : ''}{t('work.wip.label', { count: String(column.total), limit: String(column.wipLimit) })}
+            {warn ? `${t('work.wip.over')} · ` : ''}{t('work.wip.label', { count: column.total, limit: column.wipLimit })}
           </span>
         ) : null}
         {columnMenu && column.stateId ? (
@@ -205,6 +259,7 @@ export function BoardColumn({
           <span aria-hidden="true">+</span> <span className="quick-add-label">{t('work.addTicket')}</span>
         </button>
       ) : null}
+      </div>
       {dropBlocked && dragging ? <p className="column-blocked" role="note">{dropBlocked}</p> : null}
       <div className="column-drop" ref={dropRef}>
         {column.tickets.length === 0 && (column.mirrors?.length ?? 0) === 0 ? (
@@ -212,7 +267,7 @@ export function BoardColumn({
             {(dragging && interactive) || mirrorDrop ? t('work.board.dropHere') : t('work.board.columnEmpty')}
           </p>
         ) : null}
-        {column.rows.map((row) => {
+        {drawnRows.map((row) => {
           if (row.kind === 'context') {
             const parent = row.parent
             return (
@@ -226,34 +281,13 @@ export function BoardColumn({
               </div>
             )
           }
-          const ticket = row.ticket
-          const at = draggedIds.indexOf(ticket.id)
-          return (
-            <div
-              key={ticket.id}
-              className={['card-slot', row.nested ? 'nested' : '', slot !== null && at !== -1 && slot === at ? 'slot-before' : '', slot !== null && at !== -1 && slot === draggedIds.length && at === draggedIds.length - 1 ? 'slot-after' : ''].filter(Boolean).join(' ')}
-            >
-              <TicketCard
-                ticket={ticket}
-                state={states.get(ticket.statusId)}
-                selected={selectedId === ticket.id}
-                moving={moving.has(ticket.id)}
-                draggable={canEdit && canDrop}
-                showSprint={showSprint}
-                showState={showState}
-                onOpen={() => onOpen(ticket)}
-                onMoveBy={(step) => onMoveBy(ticket, step)}
-                moveChoices={canEdit && canDrop ? moveChoices : undefined}
-                currentColumnId={column.id}
-                onMoveTo={(columnId) => onMoveTo(ticket, columnId)}
-                onReorder={(step) => onReorder(ticket, step)}
-                onMoveToTop={canEdit && canDrop ? (moveToTopFor(ticket) ?? undefined) : undefined}
-                pick={picked && onPick && isFinished(states.get(ticket.statusId)) ? { checked: picked.has(ticket.id), onToggle: () => onPick(ticket.id) } : undefined}
-              />
-            </div>
-          )
-        })}
-        {mirrors.length > 0 && mirrorMoves ? <MirrorCards cards={mirrors} columns={mirrorColumns} moves={mirrorMoves} slot={mirrorDrop ? slot : null} group={mirrorIds} onOpen={(id) => onOpenRef(id)} /> : null}
+          return card(row)
+        }).concat(
+          shown < order.length ? [<ShowMore key="more" shown={shown} total={order.length} onMore={() => caps.more(column.id, CAP_BOARD, order)} onSeen={() => caps.grow(column.id, CAP_BOARD)} />] : [],
+          pinnedRow?.kind === 'ticket' ? [card(pinnedRow, true)] : [],
+        )}
+        {mirrors.length > 0 && mirrorMoves ? <MirrorCards cards={mirrors.slice(0, mirrorCut.shown)} columns={mirrorColumns} moves={mirrorMoves} slot={mirrorDrop ? slot : null} group={mirrorIds} onOpen={(id) => onOpenRef(id)} /> : null}
+        {mirrorMoves && mirrorCut.shown < mirrors.length ? <ShowMore shown={mirrorCut.shown} total={mirrors.length} onMore={() => caps.set(mirrorKey, mirrorCut.shown + CAP_STEP)} onSeen={() => caps.set(mirrorKey, mirrorCut.shown + CAP_STEP)} /> : null}
       </div>
     </section>
   )

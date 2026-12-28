@@ -57,6 +57,8 @@ person's own permission are checked on every call, listed or not.
 | `personal:read` / `personal:write` | Inbox, Later, favorites, drafts, subscriptions, notification settings, own profile |
 | `admin:read` | Audit log, webhook list, trash/archive/recovery lists |
 
+**E-mail addresses.** With `member:read` an app sees what the person sees: `member_directory` (former members too), `member_search`, `team_members` and `search` (kind `person`) give the e-mail address of other members, to every member; `member_list` and `invitation_list` are for Workspace owners and admins, `audit_list` for them and a security auditor. No other tool answers with another person's address. See [API](api.md) for the web app and REST.
+
 ## Writing text: `{format, value}`
 
 Send an object with `format` and `value` in `description` (tickets), `body` (messages and comments), or
@@ -145,7 +147,7 @@ changes no data a tool returns; a hidden field is still in every Ticket the API 
 none of the three reasons has a tool.
 
 `invitation_create` and `invitation_reissue` return the invitation id, e-mail, role, expiry, a mail
-status (`SENT`, `FAILED`, `NOT_CONFIGURED`) and `inviteLink`, the link to hand to the invited person. The link
+status (`SENT`, `FAILED`, `NOT_CONFIGURED`, or `PENDING` while the mail server has not answered; `invitation_list` then shows the result) and `inviteLink`, the link to hand to the invited person. The link
 starts with the Workspace's configured service address (`PENFII_PUBLIC_URL`), not with the address the MCP
 client is connected through, and it is in those answers only: `invitation_list` never shows it, so a lost
 or leaked link is replaced with `invitation_reissue` (the old link stops working). Without a usable
@@ -259,6 +261,36 @@ its reason.
   the tool, the route, the actor, the family both must answer with, and how to build the two calls from the fixture.
   A row that expects "missing" is first run by the owner, so a wrong path cannot pass for the right reason.
 
+## Showing fewer tools
+
+Some clients take only a limited number of tools (VS Code: 128 for one request). Add `toolsets` to the server URL
+and `tools/list` shows only what it names:
+
+| Server URL | `tools/list` shows |
+|---|---|
+| `https://penfii.example/mcp` (also `?toolsets=all` or an empty value) | everything the Workspace policy allows |
+| `https://penfii.example/mcp?toolsets=core` | 36 tools for everyday Ticket, Doc and chat work, about 51,000 bytes |
+| `https://penfii.example/mcp?toolsets=core,plan` | the core tools and the `plan` group |
+| `https://penfii.example/mcp?toolsets=doc,file` | the `doc` and `file` groups |
+
+The names are `core`, `all` and the groups `search`, `workspace`, `member`, `ticket`, `project`, `doc`,
+`conversation`, `file`, `plan`, `automation`, `personal`, `org` and `admin` (`_meta["penfii/toolset"]` of each
+tool). `workspace_list`, `workspace_overview`, `workspace_web_only` and `search` are always listed. An unknown
+name, a second `toolsets` key or more than 20 names is refused by `initialize`, `server/discover` and `tools/list`
+with `-32602` and `data.code` `unknown_toolset`, which lists the names.
+
+This changes what is shown, not what is allowed: a tool outside the selection can still be called, and scopes,
+the Workspace policy and the person's own permissions are checked on every call as before. Sign-in is the same;
+the OAuth `resource` is the URL without the query. The instructions the server sends say which groups are shown.
+
+The core tools are `workspace_list`, `workspace_overview`, `workspace_web_only`, `search`, `member_search`,
+`me_get`, `project_get`, `project_workflow`, `project_ticket_types`, `label_list`, `ticket_get`, `ticket_by_key`,
+`ticket_list`, `ticket_children_list`, `ticket_comments_list`, `ticket_attachment_list`,
+`ticket_transition_options`, `ticket_create`, `ticket_update`, `ticket_change_status`, `ticket_comment`,
+`dependency_list`, `dependency_add`, `work_list`, `doc_tree`, `doc_get`, `doc_create`, `doc_text_edit`,
+`doc_save`, `doc_comment_list`, `doc_comment_create`, `conversation_changes_list`, `message_list`,
+`thread_messages_list`, `message_send` and `inbox_list`.
+
 ## Which server and which catalog
 
 A client (or a person debugging one) can tell what it is talking to without comparing tool descriptions.
@@ -273,21 +305,23 @@ from the server: reconnect it, or re-list the tools in the client. Every answer 
 
 ### Catalog size
 
-The full catalog under the standard Workspace policy is 261 tools and 298,164 bytes as a compact JSON
-array (roughly 74,541 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
-measured 2026-12-23 with `measure_catalog` on the v0.7.2 release branch).
-Descriptions are 61,018 bytes, input schemas 133,275, and the rest is annotations, security schemes and
+The full catalog under the standard Workspace policy is 262 tools and 301,297 bytes as a compact JSON
+array (roughly 75,324 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
+measured 2026-12-24 with `measure_catalog` for v0.8.0).
+Descriptions are 62,401 bytes, input schemas 134,635, and the rest is annotations, security schemes and
 `_meta`. The Automation tools (PFI-072, with the parity tools after it) are 19 of them under the standard
 policy (23 when administrative and destructive tools are allowed: activating, enabling, re-approving and
-deleting a rule are hidden by default) and 20,818 bytes, 7.0% of the catalog.
+deleting a rule are hidden by default) and 20,818 bytes, 6.9% of the catalog.
 From the repository root, `tools/mcp-bench/response-sizes.sh` starts a throwaway PostgreSQL server on a
 random loopback port and prints the measurement. The direct command,
 `cargo test --test integration -- measure_catalog --ignored --nocapture` in `server/`, also needs
 `DATABASE_URL` set to a throwaway PostgreSQL server that permits `CREATE DATABASE` (never the development
 database on port 5432).
 
-The server does not offer a client-selectable MCP Toolset filter. `_meta["penfii/toolset"]` labels each
-tool's group; `tools/list` filters by Workspace policy, not that label or the connection's scopes. Tool
+A connection that sends too many calls in a minute, or a person with too many requests at once, gets HTTP `429` with the JSON-RPC error data `retryAfterSeconds`; wait that long before calling again.
+
+A client can ask for a shorter list with `toolsets` in the server URL ([Showing fewer tools](#showing-fewer-tools)). `tools/list` otherwise filters
+by Workspace policy, not by the connection's scopes. Tool
 descriptors have no `outputSchema` (the catalog measurement reports zero). A successful call includes
 both `structuredContent` and a JSON text copy; when the serialized result exceeds 200,000 bytes, the text
 copy becomes a 44-byte notice and the complete structured value remains. The response-size baseline below
@@ -305,10 +339,25 @@ Two real clients ran five representative tasks (read a workspace name, create a 
 
 | Client | OAuth sign-in and scope reauth | Discovery and calls | Catalog change | Expiry and refresh | Grant revocation and next connection | MCP 429 shown to model |
 |---|---|---|---|---|---|---|
-| Claude Code 2.1.335–336 | Real client, CIMD and PKCE consent. Scope reauth previously verified. | Real client, workspace, Doc Markdown and 3 MB transfer with byte verification. | Real client on loopback. An existing session called the tool with no new `tools/list` in that turn. A new session requested the list and received the changed fingerprint. | Real client 2.1.336 on loopback. `workspace_list` succeeded before expiry and after automatic refresh in the same session. | Real client on shared QA. Revoke returned 204. The next session showed “Authentication required” and `needs-auth`. The model reported that the tool was unavailable. | Mock call, “Too many requests”. Live 미검증. |
-| Codex CLI 0.173.0 | Real client, earlier CIMD and PKCE consent and scope reauth. Native DCR and browser consent succeeded on loopback. Public HTTPS 미검증. | Real client, loopback `workspace_list` and earlier workspace, ticket list, project and ticket creation. | Real client on loopback via the CLI’s App Server. The existing thread called the tool without a new `tools/list`. A new thread requested the list and received the changed fingerprint. | Real client on loopback. `workspace_list` succeeded before expiry. The next `codex exec` automatically refreshed after expiry and called the tool. | Real client on loopback. Revoke returned 204. The next `codex exec` got `401 invalid_token`, then `400 invalid_grant` on refresh. CLI stderr reported `AuthRequired`. The model found no Penfii tool to call. | Mock call, code −32000 and “Too many requests”. Live 미검증. |
-| OpenCode 2.4.3 | Real client. The earlier read-only grant yielded `insufficient_scope` for `doc_tree`. Manual `mcp auth` with `workspace:read doc:read` obtained consent. A loopback run with both scopes successfully called `doc_tree`. | Real client, authenticated workspace calls, a loopback Doc tree call and an earlier Markdown Doc call using a consent-issued token. | Real client on loopback. On the same OpenCode server process, both the resumed conversation and a new conversation called `doc_tree` after the restart without a new `tools/list`. A standalone process on another loopback stack at 524,288 bytes requested the list and received the current fingerprint. | Real client on loopback. `doc_tree` succeeded before expiry and after automatic refresh 146.7 seconds after issuance of the previous access token, whose life was 140 seconds. Separate calls also triggered proactive refresh. | Real client on loopback. Revoke returned 204. The next session received `401 invalid_token`, then `400 invalid_grant` on refresh. No `doc_tree` request followed. Exact CLI and final model wording 미검증 because the runs ended during discovery without a final response. | Mock call, HTTP 429 and “Too many requests”. Live 미검증. |
-| ChatGPT | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 |
+| Claude Code 2.1.335–336 | Real client, CIMD and PKCE consent. Scope reauth previously verified. | Real client, workspace, Doc Markdown and 3 MB transfer with byte verification. | Real client on loopback. An existing session called the tool with no new `tools/list` in that turn. A new session requested the list and received the changed fingerprint. | Real client 2.1.336 on loopback. `workspace_list` succeeded before expiry and after automatic refresh in the same session. | Real client on shared QA. Revoke returned 204. The next session showed “Authentication required” and `needs-auth`. The model reported that the tool was unavailable. | Mock call, “Too many requests”. Live not verified. |
+| Codex CLI 0.173.0 | Real client, earlier CIMD and PKCE consent and scope reauth. Native DCR and browser consent succeeded on loopback. Public HTTPS not verified. | Real client, loopback `workspace_list` and earlier workspace, ticket list, project and ticket creation. | Real client on loopback via the CLI’s App Server. The existing thread called the tool without a new `tools/list`. A new thread requested the list and received the changed fingerprint. | Real client on loopback. `workspace_list` succeeded before expiry. The next `codex exec` automatically refreshed after expiry and called the tool. | Real client on loopback. Revoke returned 204. The next `codex exec` got `401 invalid_token`, then `400 invalid_grant` on refresh. CLI stderr reported `AuthRequired`. The model found no Penfii tool to call. | Mock call, code −32000 and “Too many requests”. Live not verified. |
+| OpenCode 2.4.3 | Real client. The earlier read-only grant yielded `insufficient_scope` for `doc_tree`. Manual `mcp auth` with `workspace:read doc:read` obtained consent. A loopback run with both scopes successfully called `doc_tree`. | Real client, authenticated workspace calls, a loopback Doc tree call and an earlier Markdown Doc call using a consent-issued token. | Real client on loopback. On the same OpenCode server process, both the resumed conversation and a new conversation called `doc_tree` after the restart without a new `tools/list`. A standalone process on another loopback stack at 524,288 bytes requested the list and received the current fingerprint. | Real client on loopback. `doc_tree` succeeded before expiry and after automatic refresh 146.7 seconds after issuance of the previous access token, whose life was 140 seconds. Separate calls also triggered proactive refresh. | Real client on loopback. Revoke returned 204. The next session received `401 invalid_token`, then `400 invalid_grant` on refresh. No `doc_tree` request followed. Exact CLI and final model wording not verified because the runs ended during discovery without a final response. | Mock call, HTTP 429 and “Too many requests”. Live not verified. |
+| ChatGPT | not verified | not verified | not verified | not verified | not verified | not verified |
+
+### Agent work scenarios and the shorter list (v0.8.0, 2026-12-24)
+
+| Client | Scenarios 1–8, `core` | Scenarios 1, 5, 6, all tools | List with `?toolsets=core` |
+|---|---|---|---|
+| Claude Code 2.1.358 (`claude-haiku-5-5`) | 8 of 8 passed, one run each | 3 of 3 passed, one run each | 36 tools, the same names the server lists |
+| Codex CLI 0.180.0 | not verified | not verified | 36 tools (own OAuth sign-in) |
+| OpenCode 1.19.6 | not verified | not verified | not verified |
+
+These runs were judged by what the server held afterwards, on a disposable loopback stack. The clients were given a
+token in a header. Their own OAuth sign-in to the `?toolsets=core` address was checked separately (2026-12-25, loopback,
+`mcp login --no-browser`): Claude Code 2.1.358 and Codex CLI 0.180.0 both signed in with the address without its query as
+the OAuth resource, then listed 36 tools; Codex also called `workspace_list` (no tool was called through Claude Code's
+own sign-in). Details and the figures of the scenario runs are in
+[tools/mcp-bench](../tools/mcp-bench/README.md#agent-work-scenarios-pfi-265).
 
 “Real client” means a CLI against Penfii. The short-TTL tests used disposable
 loopback stacks with native OAuth and browser consent. The access, refresh idle
@@ -348,7 +397,7 @@ OpenCode’s native `mcp auth` flow.
 An earlier Codex attempt against shared QA stopped during OAuth discovery,
 where the CLI rejected metadata served by the trusted private-IP HTTPS
 endpoint. The loopback tests used matching Penfii public URL and issuer on
-`localhost`. Public-HTTPS OAuth and the ChatGPT client remain 미검증 and
+`localhost`. Public-HTTPS OAuth and the ChatGPT client remain not verified and
 require external verification.
 [Codex private-address OAuth issue](https://github.com/openai/codex/issues/55163)
 
@@ -401,9 +450,8 @@ The class follows what the action does to data, which Core decides, and not who 
 Deleting a Ticket or Doc comment is **Destructive**: the Ticket comment's text is overwritten and its
 files are removed, the Doc comment's files are removed, and the product keeps no copy to restore.
 Deleting a message is **Write**: the earlier text stays in the message history and a repeat is
-harmless. Its files are not erased either: they are kept with that history, nobody can download them,
-and they are removed only when the channel or its Project is deleted for good (files of deleted direct
-messages stay). Changing who can read a Doc (`doc_set_visibility`, `doc_set_participants`), Team and channel
+harmless. The files attached to it that nothing else uses are deleted with it, and that cannot be
+undone. Changing who can read a Doc (`doc_set_visibility`, `doc_set_participants`), Team and channel
 members and creating Projects are **Write**, as in the web app, where Core's manage rights and
 self-promotion rules apply unchanged. Because showing a page to more people cannot be taken back, the
 answer of `doc_set_visibility` and `doc_set_participants` has a `change` object (what was added,
@@ -566,6 +614,10 @@ entry's data has `via: "mcp"`, `grantId`, `clientPk` and `mcpCallId`). What the 
 client. A failed change writes nothing and a replayed call (the same `idempotencyKey`) writes nothing
 again, so neither is credited to a call. No token or secret is stored with any of it.
 
+Doc activity and Doc Versions name the client the same way (`via`, in `doc_activity_list`, `doc_version_list`
+and the web app). The name is read from the call log, which is kept for 365 days by default: after that nothing
+says *via*, so a row without it does not prove that the person did it by hand.
+
 ## Retries
 
 A write that takes `idempotencyKey` returns the first result when the same key comes with the same
@@ -608,6 +660,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 ### admin
 | Tool | Scope | Risk | What it does |
 | `archive_list` | `admin:read` | read | Archived Tickets of a Project the person can read, newest first, paged (limit up to 50, opaque cursor; total counts every archived Ticket the person can see) |
+| `workspace_storage` | `admin:read` | read | How much a Workspace's files take, by where they are used, and the limits and clean-up settings |
 | `audit_list` | `admin:read` | read | Audit entries of a Workspace, newest first, paged (limit up to 50, cursor), filtered by `action` |
 | `recovery_channels_without_manager` | `admin:read` | read | Channels with no active manager |
 | `recovery_docs_without_manager` | `admin:read` | read | Docs with no active manager |

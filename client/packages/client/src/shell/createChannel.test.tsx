@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { ApiError } from '@penfii/api-client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { queryKeys } from '../queryKeys'
+import { queryKeys } from '../data/queryKeys'
 
 const api = vi.hoisted(() => ({ createChannel: vi.fn() }))
 vi.mock('../api', () => ({ api }))
@@ -195,7 +195,7 @@ describe('Creating a channel: the description', () => {
     fireEvent.input(description, { target: { value: long } })
     expect(description.value).toBe(long)
     const count = document.querySelector('.short-count')!
-    expect(count.textContent).toBe('2001 of 2000 characters · 1 over the limit, so it cannot be saved. Shorten it by 1.')
+    expect(count.textContent).toBe('2,001 of 2,000 characters · 1 over the limit, so it cannot be saved. Shorten it by 1.')
     expect(description.getAttribute('aria-describedby')).toBe(count.id)
     submit()
     expect(api.createChannel).not.toHaveBeenCalled()

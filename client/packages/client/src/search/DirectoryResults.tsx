@@ -2,11 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { DirectoryPerson } from '@penfii/contracts'
 import { useNavigate } from 'react-router'
 import { api } from '../api'
-import { Avatar } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
-import { queryKeys } from '../queryKeys'
-import { queries } from '../queries'
+import { queryKeys } from '../data/queryKeys'
+import { queries } from '../data/queries'
+import { PersonAvatar } from '../modules/people/faces'
 
 export function PersonRow({
   person,
@@ -33,7 +33,7 @@ export function PersonRow({
         data-directory-name={person.displayName}
         onClick={onOpen}
       >
-        <Avatar name={person.displayName} />
+        <PersonAvatar userId={person.id} name={person.displayName} initial />
         <span>
           <strong>{person.displayName}</strong>
           <small>{handle}</small>

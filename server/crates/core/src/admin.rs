@@ -1,5 +1,5 @@
-//! Workspace administration: members, roles, account state, invitations, team membership and the
-//! audit log.
+//! Workspace members and their roles. Account state is in `accounts`, team membership in `teams`, invitations in
+//! `invitations` and the audit log in `audit`; the rules of who may do what are these:
 //!
 //! Who may do what (Workspace roles `OWNER` > `ADMIN` > `MEMBER`):
 //! - Owners and admins list the management member table, invitations and the audit log, and manage
@@ -15,49 +15,14 @@
 //! every request, so a removed or disabled person loses access without waiting for a cache.
 
 use chrono::{DateTime, Utc};
-use penfii_contracts::{
-    AuditPage, AuditRecord, InvitationSummary, MemberTeam, TeamMember, WorkspaceMember,
-    WorkspacePerson,
-};
+use penfii_contracts::{MemberTeam, WorkspaceMember, WorkspacePerson};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::access;
+use crate::audit::audit;
 use crate::error::CoreError;
-use crate::paging;
-
-const AUDIT_PAGE_DEFAULT: i64 = 50;
-const AUDIT_PAGE_MAX: i64 = 200;
-
-/// Appends one row to the audit log (`audit_entries`) inside the caller's transaction.
-pub(crate) async fn audit(
-    conn: &mut PgConnection,
-    workspace_id: Uuid,
-    actor: Option<Uuid>,
-    action: &str,
-    target_kind: &str,
-    target_id: Uuid,
-    data: Value,
-) -> Result<(), CoreError> {
-    sqlx::query(
-        "INSERT INTO penfii.audit_entries
-            (id, workspace_id, actor_user_id, action_code, outcome_code, target_kind, target_id,
-             command_id, data)
-         VALUES ($1, $2, $3, $4, 'OK', $5, $6, $7, $8)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(workspace_id)
-    .bind(actor)
-    .bind(action)
-    .bind(target_kind)
-    .bind(target_id)
-    .bind(crate::origin::command_id(Uuid::new_v4()))
-    .bind(crate::origin::audit_data(data))
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
 
 /// The caller's role when it is `OWNER` or `ADMIN`; a non-member gets "not found", a plain member 403.
 pub(crate) async fn require_manager(
@@ -72,14 +37,14 @@ pub(crate) async fn require_manager(
     Ok(role)
 }
 
-fn require_owner(role: &str) -> Result<(), CoreError> {
+pub(crate) fn require_owner(role: &str) -> Result<(), CoreError> {
     if role != "OWNER" {
         return Err(CoreError::forbidden("workspace owner required"));
     }
     Ok(())
 }
 
-struct MemberRow {
+pub(crate) struct MemberRow {
     role: String,
 }
 
@@ -107,7 +72,7 @@ fn other_owners(owners: &[Uuid], target: Uuid) -> usize {
     owners.iter().filter(|owner| **owner != target).count()
 }
 
-async fn locked_active_member(
+pub(crate) async fn locked_active_member(
     conn: &mut PgConnection,
     workspace_id: Uuid,
     user_id: Uuid,
@@ -126,7 +91,7 @@ async fn locked_active_member(
     })
 }
 
-fn not_self(actor: Uuid, target: Uuid) -> Result<(), CoreError> {
+pub(crate) fn not_self(actor: Uuid, target: Uuid) -> Result<(), CoreError> {
     if actor == target {
         return Err(CoreError::conflict(
             "cannot_modify_self",
@@ -141,7 +106,8 @@ pub async fn list_members(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<WorkspaceMember>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     require_manager(&mut conn, workspace_id, actor).await?;
     let rows = sqlx::query(
         "SELECT m.user_id, u.display_name, u.email, m.role, m.state, m.joined_at, m.deactivated_at,
@@ -187,7 +153,8 @@ pub async fn list_people(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<WorkspacePerson>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     let rows = sqlx::query(
         "SELECT m.user_id, u.display_name, u.email, m.role, m.state,
@@ -198,7 +165,7 @@ pub async fn list_people(
                      ELSE NULLIF(u.status_text, '') END AS status_text,
                 CASE WHEN u.status_clear_at IS NOT NULL AND u.status_clear_at <= now() THEN NULL
                      ELSE u.status_clear_at END AS status_clear_at,
-                (u.avatar_object_key IS NOT NULL) AS has_avatar,
+                (u.avatar_object_key IS NOT NULL) AS has_avatar, u.avatar_revision,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name) ORDER BY t.name, t.id)
                           FROM penfii.team_members tm
                           JOIN penfii.teams t ON t.id = tm.team_id
@@ -228,6 +195,7 @@ pub async fn list_people(
                 status_text: row.try_get("status_text")?,
                 status_clear_at: row.try_get("status_clear_at")?,
                 has_avatar: row.try_get("has_avatar")?,
+                avatar_revision: row.try_get("avatar_revision")?,
                 teams,
             })
         })
@@ -542,791 +510,6 @@ pub async fn remove_member(
     .await?;
     tx.commit().await?;
     Ok(())
-}
-
-/// Owner only. Disabling ends every session, OAuth grant and token of the account at once and blocks
-/// sign-in; enabling lets the person sign in again (their Workspace membership is separate).
-/// The account must belong to this Workspace and to no other active Workspace, because the switch
-/// is instance-wide.
-pub async fn set_account_disabled(
-    pool: &PgPool,
-    actor: Uuid,
-    workspace_id: Uuid,
-    target: Uuid,
-    disabled: bool,
-) -> Result<bool, CoreError> {
-    let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
-        &mut tx,
-        crate::platform::ChangeOf::Workspace(workspace_id),
-    )
-    .await?;
-    let actor_role = require_manager(&mut tx, workspace_id, actor).await?;
-    require_owner(&actor_role)?;
-    not_self(actor, target)?;
-    let in_workspace: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM penfii.workspace_members
-                        WHERE workspace_id = $1 AND user_id = $2)",
-    )
-    .bind(workspace_id)
-    .bind(target)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !in_workspace {
-        return Err(CoreError::NotFound);
-    }
-    let other_workspace: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM penfii.workspace_members
-                        WHERE user_id = $1 AND workspace_id <> $2 AND state = 'ACTIVE')",
-    )
-    .bind(target)
-    .bind(workspace_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if other_workspace {
-        return Err(CoreError::conflict(
-            "account_in_other_workspace",
-            "the account is also active in another workspace; remove the membership instead",
-        ));
-    }
-    let current: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT disabled_at FROM penfii.users WHERE id = $1 FOR UPDATE")
-            .bind(target)
-            .fetch_one(&mut *tx)
-            .await?;
-    if current.is_some() == disabled {
-        return Ok(false);
-    }
-    if disabled {
-        sqlx::query("UPDATE penfii.users SET disabled_at = now() WHERE id = $1")
-            .bind(target)
-            .execute(&mut *tx)
-            .await?;
-        end_all_access(&mut tx, target, "account_disabled").await?;
-    } else {
-        sqlx::query("UPDATE penfii.users SET disabled_at = NULL WHERE id = $1")
-            .bind(target)
-            .execute(&mut *tx)
-            .await?;
-    }
-    audit(
-        &mut tx,
-        workspace_id,
-        Some(actor),
-        if disabled {
-            "user.disabled"
-        } else {
-            "user.enabled"
-        },
-        "USER",
-        target,
-        json!({"userId": target}),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(true)
-}
-
-/// `admin-cli user-disable` / `user-enable`: the operator's switch for an account, used when no owner
-/// can act (for example the only owner is locked out). Same effect as the owner's switch, logged
-/// without an actor in every Workspace the account belongs to.
-pub async fn operator_set_account_disabled(
-    pool: &PgPool,
-    email: &str,
-    disabled: bool,
-) -> Result<OperatorAccountChange, CoreError> {
-    let (_, email_key) = crate::identity::normalize_email(email)?;
-    let mut tx = pool.begin().await?;
-    // Every Workspace the account belongs to, before the user row is locked (PFI-119: the gate comes before any row lock).
-    let memberships: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT wm.workspace_id FROM penfii.workspace_members wm
-         JOIN penfii.users u ON u.id = wm.user_id WHERE u.email_key = $1",
-    )
-    .bind(&email_key)
-    .fetch_all(&mut *tx)
-    .await?;
-    for workspace in memberships {
-        crate::platform::permission_change_gate(
-            &mut tx,
-            crate::platform::ChangeOf::Workspace(workspace),
-        )
-        .await?;
-    }
-    let user_id: Uuid =
-        sqlx::query_scalar("SELECT id FROM penfii.users WHERE email_key = $1 FOR UPDATE")
-            .bind(&email_key)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(CoreError::NotFound)?;
-    // What disabling leaves without an admin, asked while the person still counts. It only informs.
-    let mut impacts = Vec::new();
-    if disabled {
-        let already: bool =
-            sqlx::query_scalar("SELECT disabled_at IS NOT NULL FROM penfii.users WHERE id = $1")
-                .bind(user_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        let workspaces: Vec<(Uuid, String)> = if already {
-            Vec::new()
-        } else {
-            sqlx::query_as(
-                "SELECT w.id, w.name FROM penfii.workspace_members m
-                 JOIN penfii.workspaces w ON w.id = m.workspace_id
-                 WHERE m.user_id = $1 AND m.state = 'ACTIVE' ORDER BY w.created_at, w.id",
-            )
-            .bind(user_id)
-            .fetch_all(&mut *tx)
-            .await?
-        };
-        for (workspace_id, workspace_name) in workspaces {
-            let projects =
-                crate::project_access::offboarding_impact_in(&mut tx, workspace_id, user_id)
-                    .await?;
-            let channels = crate::conversation::recovery::offboarding_impact_in(
-                &mut tx,
-                workspace_id,
-                user_id,
-            )
-            .await?;
-            if !projects.is_empty() || !channels.is_empty() {
-                impacts.push(WorkspaceImpact {
-                    workspace_id,
-                    workspace_name,
-                    projects,
-                    channels,
-                });
-            }
-        }
-    }
-    if disabled {
-        sqlx::query(
-            "UPDATE penfii.users SET disabled_at = COALESCE(disabled_at, now()) WHERE id = $1",
-        )
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-        end_all_access(&mut tx, user_id, "account_disabled").await?;
-    } else {
-        sqlx::query("UPDATE penfii.users SET disabled_at = NULL WHERE id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    let workspaces: Vec<Uuid> =
-        sqlx::query_scalar("SELECT workspace_id FROM penfii.workspace_members WHERE user_id = $1")
-            .bind(user_id)
-            .fetch_all(&mut *tx)
-            .await?;
-    for workspace_id in workspaces {
-        audit(
-            &mut tx,
-            workspace_id,
-            None,
-            if disabled {
-                "user.disabled"
-            } else {
-                "user.enabled"
-            },
-            "USER",
-            user_id,
-            json!({"userId": user_id, "via": "admin-cli"}),
-        )
-        .await?;
-    }
-    tx.commit().await?;
-    Ok(OperatorAccountChange { user_id, impacts })
-}
-
-/// What the operator's switch did, and what disabling left without an admin (nothing is refused).
-#[derive(Debug)]
-pub struct OperatorAccountChange {
-    pub user_id: Uuid,
-    pub impacts: Vec<WorkspaceImpact>,
-}
-
-/// The Projects and private channels of one Workspace left without their last active direct admin
-/// or manager, or without any admin.
-#[derive(Debug)]
-pub struct WorkspaceImpact {
-    pub workspace_id: Uuid,
-    pub workspace_name: String,
-    pub projects: Vec<crate::project_access::ProjectImpact>,
-    /// The private channels left without an active manager.
-    pub channels: Vec<crate::conversation::recovery::ChannelImpact>,
-}
-
-/// Revokes every session, OAuth grant and token of the user, and removes their push subscriptions (a device that
-/// someone else registered must not go on being told what happens). What a disabled account, a password reset
-/// (by link or by the operator) and the operator's recovery do: the person signs in and connects again.
-/// `reason` is kept on the grants. Enabling the account later brings none of it back (a revoked row is
-/// never un-revoked).
-pub(crate) async fn end_all_access(
-    conn: &mut PgConnection,
-    user_id: Uuid,
-    reason: &str,
-) -> Result<(), CoreError> {
-    crate::identity::end_sessions(&mut *conn, user_id, None).await?;
-    sqlx::query(
-        "UPDATE penfii.oauth_tokens SET revoked_at = now()
-         WHERE revoked_at IS NULL
-           AND grant_id IN (SELECT id FROM penfii.oauth_grants WHERE user_id = $1)",
-    )
-    .bind(user_id)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "UPDATE penfii.oauth_grants SET revoked_at = now(), revoked_reason = $2
-         WHERE user_id = $1 AND revoked_at IS NULL",
-    )
-    .bind(user_id)
-    .bind(reason)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query("DELETE FROM penfii.push_subscriptions WHERE user_id = $1")
-        .bind(user_id)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
-
-pub async fn list_invitations(
-    pool: &PgPool,
-    actor: Uuid,
-    workspace_id: Uuid,
-) -> Result<Vec<InvitationSummary>, CoreError> {
-    let mut conn = pool.acquire().await?;
-    require_manager(&mut conn, workspace_id, actor).await?;
-    let rows = sqlx::query(
-        "SELECT i.id, i.email_key, i.role, i.expires_at, i.created_at, i.created_by,
-                u.display_name AS created_by_name, i.accepted_at, i.revoked_at,
-                i.team_id AS invited_team_id, i.email_status, i.email_attempted_at, i.email_error,
-                COALESCE(t.name, i.team_name) AS invited_team_name,
-                CASE WHEN i.team_id IS NULL AND i.team_name IS NULL THEN NULL
-                     WHEN t.id IS NULL THEN 'GONE'
-                     WHEN t.archived_at IS NOT NULL THEN 'ARCHIVED'
-                     ELSE 'ACTIVE' END AS invited_team_status,
-                CASE WHEN i.accepted_at IS NOT NULL THEN 'ACCEPTED'
-                     -- Closed at or after its expiry (a new invitation took its place): it ran out.
-                     WHEN i.revoked_at IS NOT NULL AND i.revoked_at >= i.expires_at THEN 'EXPIRED'
-                     WHEN i.revoked_at IS NOT NULL THEN 'REVOKED'
-                     WHEN i.expires_at <= now() THEN 'EXPIRED'
-                     ELSE 'PENDING' END AS status
-         FROM penfii.workspace_invitations i
-         LEFT JOIN penfii.users u ON u.id = i.created_by
-         LEFT JOIN penfii.teams t ON t.id = i.team_id
-         WHERE i.workspace_id = $1
-         ORDER BY i.created_at DESC, i.id DESC
-         LIMIT 500",
-    )
-    .bind(workspace_id)
-    .fetch_all(&mut *conn)
-    .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(InvitationSummary {
-                id: row.try_get("id")?,
-                email: row.try_get("email_key")?,
-                role: row.try_get("role")?,
-                status: row.try_get("status")?,
-                expires_at: row.try_get("expires_at")?,
-                created_at: row.try_get("created_at")?,
-                created_by: row.try_get("created_by")?,
-                created_by_name: row.try_get("created_by_name")?,
-                accepted_at: row.try_get("accepted_at")?,
-                revoked_at: row.try_get("revoked_at")?,
-                team_id: row.try_get("invited_team_id")?,
-                team_name: row.try_get("invited_team_name")?,
-                team_status: row.try_get("invited_team_status")?,
-                email_status: row.try_get("email_status")?,
-                email_attempted_at: row.try_get("email_attempted_at")?,
-                email_error: row.try_get("email_error")?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()
-        .map_err(Into::into)
-}
-
-/// Revokes a pending invitation: its link stops working at once. An owner revokes any; an admin only
-/// invitations for plain members. An accepted, expired or already revoked invitation is a conflict.
-pub async fn revoke_invitation(
-    pool: &PgPool,
-    actor: Uuid,
-    workspace_id: Uuid,
-    invitation_id: Uuid,
-) -> Result<(), CoreError> {
-    let mut tx = pool.begin().await?;
-    let actor_role = require_manager(&mut tx, workspace_id, actor).await?;
-    let row = sqlx::query(
-        "SELECT email_key, role, accepted_at, revoked_at, expires_at <= now() AS expired
-         FROM penfii.workspace_invitations
-         WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
-    )
-    .bind(invitation_id)
-    .bind(workspace_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(CoreError::NotFound)?;
-    let role: String = row.try_get("role")?;
-    if actor_role != "OWNER" && role != "MEMBER" {
-        return Err(CoreError::forbidden(
-            "only a workspace owner revokes an invitation for an owner or admin",
-        ));
-    }
-    let accepted: Option<DateTime<Utc>> = row.try_get("accepted_at")?;
-    let revoked: Option<DateTime<Utc>> = row.try_get("revoked_at")?;
-    let expired: bool = row.try_get("expired")?;
-    if accepted.is_some() || revoked.is_some() || expired {
-        return Err(CoreError::conflict(
-            "invitation_not_pending",
-            "only a pending invitation can be revoked",
-        ));
-    }
-    sqlx::query("UPDATE penfii.workspace_invitations SET revoked_at = now() WHERE id = $1")
-        .bind(invitation_id)
-        .execute(&mut *tx)
-        .await?;
-    let email: String = row.try_get("email_key")?;
-    audit(
-        &mut tx,
-        workspace_id,
-        Some(actor),
-        "invitation.revoked",
-        "INVITATION",
-        invitation_id,
-        json!({"email": email, "role": role}),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-/// The Team exists in the Workspace (archived or not); archived Teams stay readable. Returns whether it is archived.
-pub(crate) async fn team_in_workspace(
-    conn: &mut PgConnection,
-    workspace_id: Uuid,
-    team_id: Uuid,
-) -> Result<bool, CoreError> {
-    let archived: Option<bool> = sqlx::query_scalar(
-        "SELECT archived_at IS NOT NULL FROM penfii.teams WHERE id = $1 AND workspace_id = $2",
-    )
-    .bind(team_id)
-    .bind(workspace_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    archived.ok_or(CoreError::NotFound)
-}
-
-/// Writes on a Team (members, roles, information) stop while it is archived.
-pub(crate) async fn team_open_for_writes(
-    conn: &mut PgConnection,
-    workspace_id: Uuid,
-    team_id: Uuid,
-) -> Result<(), CoreError> {
-    if team_in_workspace(conn, workspace_id, team_id).await? {
-        return Err(CoreError::conflict(
-            "team_archived",
-            "the Team is archived; restore it to change it",
-        ));
-    }
-    Ok(())
-}
-
-/// Who may change a Team: a Workspace owner or admin, or a `MANAGER` of that Team. A Workspace member who
-/// is neither gets 403, a non-member "not found". Reading the roster is separate and open to every member.
-pub(crate) async fn require_team_manager(
-    conn: &mut PgConnection,
-    workspace_id: Uuid,
-    team_id: Uuid,
-    actor: Uuid,
-) -> Result<(), CoreError> {
-    let role = access::require_member(conn, workspace_id, actor).await?;
-    team_open_for_writes(conn, workspace_id, team_id).await?;
-    if role == "OWNER" || role == "ADMIN" {
-        return Ok(());
-    }
-    let manages: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM penfii.team_members
-                        WHERE team_id = $1 AND user_id = $2 AND role = 'MANAGER')",
-    )
-    .bind(team_id)
-    .bind(actor)
-    .fetch_one(&mut *conn)
-    .await?;
-    if manages {
-        Ok(())
-    } else {
-        Err(CoreError::forbidden("team manager required"))
-    }
-}
-
-pub(crate) fn team_role(role: &str) -> Result<&str, CoreError> {
-    match role {
-        "MANAGER" | "MEMBER" => Ok(role),
-        _ => Err(CoreError::validation("role must be MANAGER or MEMBER")),
-    }
-}
-
-pub async fn list_team_members(
-    pool: &PgPool,
-    actor: Uuid,
-    workspace_id: Uuid,
-    team_id: Uuid,
-) -> Result<Vec<TeamMember>, CoreError> {
-    let mut conn = pool.acquire().await?;
-    // The roster is visible to every member. Changing it still requires a manager (see add/remove).
-    access::require_member(&mut conn, workspace_id, actor).await?;
-    let _ = team_in_workspace(&mut conn, workspace_id, team_id).await?;
-    let rows = sqlx::query(
-        "SELECT tm.user_id, u.display_name, u.email, tm.role
-         FROM penfii.team_members tm
-         JOIN penfii.users u ON u.id = tm.user_id
-         JOIN penfii.workspace_members m
-           ON m.workspace_id = $2 AND m.user_id = tm.user_id AND m.state = 'ACTIVE'
-         WHERE tm.team_id = $1
-         ORDER BY lower(u.display_name), tm.user_id",
-    )
-    .bind(team_id)
-    .bind(workspace_id)
-    .fetch_all(&mut *conn)
-    .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(TeamMember {
-                user_id: row.try_get("user_id")?,
-                display_name: row.try_get("display_name")?,
-                email: row.try_get("email")?,
-                role: row.try_get("role")?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()
-        .map_err(Into::into)
-}
-
-/// A Team keeps at least one active `MANAGER`: the last one cannot be demoted or removed until another exists.
-/// Locks the Team row so two managers cannot take each other out at the same time.
-async fn require_other_manager(
-    conn: &mut PgConnection,
-    team_id: Uuid,
-    leaving: Uuid,
-) -> Result<(), CoreError> {
-    let others: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM penfii.team_members tm
-                        JOIN penfii.teams t ON t.id = tm.team_id
-                        JOIN penfii.workspace_members wm
-                          ON wm.workspace_id = t.workspace_id AND wm.user_id = tm.user_id AND wm.state = 'ACTIVE'
-                        JOIN penfii.users u ON u.id = tm.user_id AND u.disabled_at IS NULL
-                        WHERE tm.team_id = $1 AND tm.role = 'MANAGER' AND tm.user_id <> $2)",
-    )
-    .bind(team_id)
-    .bind(leaving)
-    .fetch_one(&mut *conn)
-    .await?;
-    if others {
-        Ok(())
-    } else {
-        Err(CoreError::conflict(
-            "last_team_manager",
-            "a Team keeps at least one manager",
-        ))
-    }
-}
-
-async fn lock_team(conn: &mut PgConnection, team_id: Uuid) -> Result<(), CoreError> {
-    sqlx::query("SELECT 1 FROM penfii.teams WHERE id = $1 FOR UPDATE")
-        .bind(team_id)
-        .fetch_one(&mut *conn)
-        .await?;
-    Ok(())
-}
-
-/// Puts an active Workspace member in a Team with the given role, or changes the role of someone already
-/// in it. Team membership changes who reaches the Projects that give the Team a participation role.
-/// Answers whether the person was added (not a role change) and, for an addition, the notices to publish after the commit:
-/// the Team may have opened Projects, their Docs and channels to the person, so their open screens read again, as when a
-/// Project role is given. A role change inside the Team changes no Project role and tells nobody.
-pub async fn add_team_member(
-    pool: &PgPool,
-    actor: Uuid,
-    workspace_id: Uuid,
-    team_id: Uuid,
-    user_id: Uuid,
-    role: &str,
-) -> Result<(bool, Vec<crate::platform::ChangeNotice>), CoreError> {
-    let role = team_role(role)?;
-    let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
-        &mut tx,
-        crate::platform::ChangeOf::Workspace(workspace_id),
-    )
-    .await?;
-    require_team_manager(&mut tx, workspace_id, team_id, actor).await?;
-    locked_active_member(&mut tx, workspace_id, user_id).await?;
-    lock_team(&mut tx, team_id).await?;
-    let before: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM penfii.team_members WHERE team_id = $1 AND user_id = $2 FOR UPDATE",
-    )
-    .bind(team_id)
-    .bind(user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if before.as_deref() == Some(role) {
-        tx.commit().await?;
-        return Ok((false, Vec::new()));
-    }
-    if before.as_deref() == Some("MANAGER") {
-        require_other_manager(&mut tx, team_id, user_id).await?;
-    }
-    // Adding another person is ordinary. Adding oneself to a Team that carries the admin role of a
-    // Project one does not administer already would be a way to promote oneself; refused. A role change
-    // inside the Team (before is set) changes no Project role and is not looked at.
-    let admin_gained = if before.is_none() {
-        crate::project_access::admin_projects_gained_by_team(&mut tx, team_id, user_id).await?
-    } else {
-        Vec::new()
-    };
-    if actor == user_id && !admin_gained.is_empty() {
-        return Err(CoreError::rule(
-            "team_self_promotion",
-            "you cannot add yourself to a Team that makes you an admin of a Project you do not administer; ask another manager or the Project's admin",
-        ));
-    }
-    sqlx::query(
-        "INSERT INTO penfii.team_members (team_id, user_id, role) VALUES ($1, $2, $3)
-         ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role",
-    )
-    .bind(team_id)
-    .bind(user_id)
-    .bind(role)
-    .execute(&mut *tx)
-    .await?;
-    audit(
-        &mut tx,
-        workspace_id,
-        Some(actor),
-        if before.is_none() {
-            "team.member_added"
-        } else {
-            "team.member_role_changed"
-        },
-        "TEAM",
-        team_id,
-        json!({"userId": user_id, "role": role, "projectAdminGained": admin_gained}),
-    )
-    .await?;
-    tx.commit().await?;
-    let added = before.is_none();
-    // A new member and a new role alike change what the person may do; the same role again returned above.
-    let notices = vec![
-        crate::platform::ChangeNotice::Access { user_id },
-        crate::platform::ChangeNotice::Space { user_id },
-    ];
-    Ok((added, notices))
-}
-
-pub async fn remove_team_member(
-    pool: &PgPool,
-    actor: Uuid,
-    workspace_id: Uuid,
-    team_id: Uuid,
-    user_id: Uuid,
-) -> Result<Vec<crate::platform::ChangeNotice>, CoreError> {
-    Ok(
-        remove_team_member_reporting(pool, actor, workspace_id, team_id, user_id)
-            .await?
-            .1,
-    )
-}
-
-/// [`remove_team_member`] that also says whether the person was a member (removing someone who is not one
-/// changes nothing and is not an error).
-pub async fn remove_team_member_reporting(
-    pool: &PgPool,
-    actor: Uuid,
-    workspace_id: Uuid,
-    team_id: Uuid,
-    user_id: Uuid,
-) -> Result<(bool, Vec<crate::platform::ChangeNotice>), CoreError> {
-    let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
-        &mut tx,
-        crate::platform::ChangeOf::Workspace(workspace_id),
-    )
-    .await?;
-    require_team_manager(&mut tx, workspace_id, team_id, actor).await?;
-    lock_team(&mut tx, team_id).await?;
-    let role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM penfii.team_members WHERE team_id = $1 AND user_id = $2",
-    )
-    .bind(team_id)
-    .bind(user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if role.as_deref() == Some("MANAGER") {
-        require_other_manager(&mut tx, team_id, user_id).await?;
-    }
-    let removed =
-        sqlx::query("DELETE FROM penfii.team_members WHERE team_id = $1 AND user_id = $2")
-            .bind(team_id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-            > 0;
-    let mut notices = Vec::new();
-    if removed {
-        // The Projects this Team gave the person a way into (also those where they hold no row yet: an
-        // addition racing this change must wait for it), and the channels narrowed to the Team, may have
-        // lost them. The Projects are locked one by one in a fixed order.
-        let projects: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT project_id FROM (
-                 SELECT ch.project_id FROM penfii.channels ch
-                 JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
-                 JOIN penfii.conversations c ON c.id = ch.id
-                 WHERE c.workspace_id = $1 AND ch.project_id IS NOT NULL
-                 UNION
-                 SELECT project_id FROM penfii.project_teams WHERE team_id = $3
-             ) p ORDER BY project_id",
-        )
-        .bind(workspace_id)
-        .bind(user_id)
-        .bind(team_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        for project_id in projects {
-            crate::conversation::recovery::lock_project_channels(&mut tx, project_id).await?;
-        }
-        let lost = crate::conversation::recovery::clear_lost_participation(
-            &mut tx,
-            workspace_id,
-            None,
-            Some(user_id),
-            actor,
-        )
-        .await?;
-        audit(
-            &mut tx,
-            workspace_id,
-            Some(actor),
-            "team.member_removed",
-            "TEAM",
-            team_id,
-            lost.audit_with(json!({"userId": user_id})),
-        )
-        .await?;
-        notices = lost.notices(&[user_id]);
-    }
-    tx.commit().await?;
-    Ok((removed, notices))
-}
-
-/// The audit log of one Workspace, newest first. Owners, admins and the Workspace's security
-/// auditors read it; `action` filters by exact code or by a prefix ending in a dot (`member.`).
-pub async fn list_audit(
-    pool: &PgPool,
-    actor: Uuid,
-    workspace_id: Uuid,
-    action: Option<&str>,
-    limit: Option<i64>,
-    cursor: Option<&str>,
-) -> Result<AuditPage, CoreError> {
-    let mut conn = pool.acquire().await?;
-    let role = access::require_member(&mut conn, workspace_id, actor).await?;
-    if role != "OWNER" && role != "ADMIN" {
-        let auditor: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM penfii.workspace_security_auditors
-                            WHERE workspace_id = $1 AND user_id = $2)",
-        )
-        .bind(workspace_id)
-        .bind(actor)
-        .fetch_one(&mut *conn)
-        .await?;
-        if !auditor {
-            return Err(CoreError::forbidden(
-                "workspace owner, admin or security auditor required",
-            ));
-        }
-    }
-    let limit = paging::clamp_limit(limit, AUDIT_PAGE_DEFAULT, AUDIT_PAGE_MAX);
-    let after = cursor.map(paging::decode_cursor).transpose()?;
-    let (exact, prefix) = match action {
-        Some(code) if code.ends_with('.') => (None, Some(format!("{}%", escape_like(code)))),
-        Some(code) if !code.is_empty() => (Some(code.to_string()), None),
-        _ => (None, None),
-    };
-    let rows = sqlx::query(
-        "SELECT a.id, a.occurred_at, a.actor_user_id, u.display_name AS actor_name, a.action_code,
-                a.outcome_code, a.target_kind, a.target_id, a.data,
-                CASE upper(a.target_kind)
-                    WHEN 'USER' THEN (SELECT x.display_name FROM penfii.users x WHERE x.id = a.target_id)
-                    WHEN 'TEAM' THEN (SELECT x.name FROM penfii.teams x WHERE x.id = a.target_id)
-                    WHEN 'PROJECT' THEN (SELECT x.name FROM penfii.projects x WHERE x.id = a.target_id)
-                    WHEN 'TICKET' THEN (SELECT x.public_key FROM penfii.tickets x WHERE x.id = a.target_id)
-                    WHEN 'INVITATION' THEN a.data->>'email'
-                END AS target_label,
-                CASE WHEN upper(a.target_kind) <> 'USER'
-                          AND a.data->>'userId' ~ '^[0-9a-fA-F-]{36}$'
-                     THEN (SELECT x.display_name FROM penfii.users x WHERE x.id = (a.data->>'userId')::uuid)
-                END AS subject_label,
-                -- An action that came through MCP names its client (the call's own client, else
-                -- the client the entry recorded); 'MCP' when that client is gone.
-                CASE WHEN a.data->>'via' = 'mcp' THEN coalesce(
-                    (SELECT c.client_name FROM penfii.mcp_call_log l
-                     JOIN penfii.oauth_clients c ON c.id = l.client_pk WHERE l.id = a.command_id),
-                    (SELECT c.client_name FROM penfii.oauth_clients c
-                     WHERE c.id::text = a.data->>'clientPk'),
-                    'MCP')
-                END AS via
-         FROM penfii.audit_entries a
-         LEFT JOIN penfii.users u ON u.id = a.actor_user_id
-         WHERE a.workspace_id = $1
-           AND ($2::text IS NULL OR a.action_code = $2)
-           AND ($3::text IS NULL OR a.action_code LIKE $3)
-           AND ($4::timestamptz IS NULL OR (a.occurred_at, a.id) < ($4, $5))
-         ORDER BY a.occurred_at DESC, a.id DESC
-         LIMIT $6",
-    )
-    .bind(workspace_id)
-    .bind(exact)
-    .bind(prefix)
-    .bind(after.map(|(at, _)| at))
-    .bind(after.map(|(_, id)| id).unwrap_or_else(Uuid::nil))
-    .bind(limit + 1)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut items = rows
-        .iter()
-        .map(|row| {
-            Ok(AuditRecord {
-                id: row.try_get("id")?,
-                occurred_at: row.try_get("occurred_at")?,
-                actor_user_id: row.try_get("actor_user_id")?,
-                actor_name: row.try_get("actor_name")?,
-                action: row.try_get("action_code")?,
-                outcome: row.try_get("outcome_code")?,
-                target_kind: row.try_get("target_kind")?,
-                target_id: row.try_get("target_id")?,
-                target_label: row.try_get("target_label")?,
-                subject_label: row.try_get("subject_label")?,
-                data: row.try_get("data")?,
-                via: row.try_get("via")?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    let next_cursor = if items.len() as i64 > limit {
-        items.truncate(limit as usize);
-        items
-            .last()
-            .map(|last| paging::encode_cursor(last.occurred_at, last.id))
-    } else {
-        None
-    };
-    Ok(AuditPage { items, next_cursor })
-}
-
-fn escape_like(raw: &str) -> String {
-    raw.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 /// Whether the e-mail already belongs to an active member of the Workspace.

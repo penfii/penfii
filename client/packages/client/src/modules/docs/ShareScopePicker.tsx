@@ -4,7 +4,7 @@ import type { DocVisibility, Space } from '@penfii/contracts'
 import { Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { projectLabel } from '../../format'
 
 /** Who something is shared with. Where it was made is a separate thing and is not part of this. */
@@ -21,7 +21,7 @@ export function startScope(projectId: string | null, parent?: { visibility: DocV
 
 type Translate = (key: MessageKey, params?: Record<string, string>) => string
 
-/** "Whole Workspace", "Project Alpha", "Design of Project Alpha", or "Invited people only": what the person sees as the current scope. */
+/** "Everyone in the workspace", "Project Alpha", "Design of Project Alpha", or "Only people invited by name": what the person sees as the current scope. */
 export function scopeLabel(scope: ShareScope, space: Space | undefined, t: Translate): string {
   if (scope.visibility === 'WORKSPACE') return t('docs.scope.workspace')
   if (scope.visibility === 'RESTRICTED') return t('docs.scope.private')

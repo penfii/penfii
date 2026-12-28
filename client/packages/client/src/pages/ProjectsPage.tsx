@@ -2,7 +2,7 @@ import { useRecordVisit } from '../modules/recent/useRecordVisit'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { notify } from '../design/notices'
 import { clearProjectGone, useProjectGoneAt } from '../modules/work/projectGone'
-import { QueryError } from '../ui/QueryError'
+import { QueryError, lostRead } from '../ui/QueryError'
 import { DocsScreen } from '../modules/docs/DocsScreen'
 import { Link, NavLink, Navigate, useParams, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -10,13 +10,13 @@ import { EmptyState } from '../design/ui'
 import { ProjectArchivedBanner } from '../modules/spaces/ArchivedBanner'
 import { ArchivedChip } from '../modules/spaces/ArchivedChip'
 import { AccessEnded } from '../ui/AccessEnded'
-import { planningScope, unsentTextsUnder } from '../app/unsent'
+import { planningScope, unsentTextsUnder, useStoredTexts } from '../app/unsent'
 import { JoinGuideBody, joinGuideIsGone, useJoinGuide } from '../modules/spaces/JoinGuide'
 import { isArchived } from '../modules/spaces/lifecycle'
 import { SpaceUnavailable } from '../modules/spaces/SpaceUnavailable'
 import { useI18n } from '../i18n/I18nProvider'
 import { previewSlots } from '../preview/slots'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { MemberStack } from '../modules/people/MemberStack'
 import { useTicketPanel } from '../modules/work/panelParam'
 import { Work } from '../modules/work/Work'
@@ -105,7 +105,7 @@ function ProjectGone({ workspaceId }: { workspaceId: string }) {
  */
 function UnsentPlanning({ projectId }: { projectId: string }) {
   const { t } = useI18n()
-  const texts = unsentTextsUnder(planningScope(projectId, ''))
+  const texts = useStoredTexts(() => unsentTextsUnder(planningScope(projectId, '')))
   return texts.length > 0 ? <AccessEnded title={t('planning.unsent.title')} body={t('planning.unsent.body')} texts={texts} /> : null
 }
 
@@ -172,7 +172,7 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
     }
   }, [listedNow, space.isSuccess, apiProject, t])
   // A failed read of the Space is not "still loading".
-  if (space.isError) return <div className="page-scroll"><QueryError query={space} /></div>
+  if (lostRead(space)) return <div className="page-scroll"><QueryError query={space} /></div>
   if (unavailable || (space.isSuccess && !apiProject)) {
     // A Project in the trash is found by nobody; the people who may restore it are told so, and may.
     return (
@@ -208,9 +208,9 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
       </header>
       {archived && view !== 'settings' ? <ProjectArchivedBanner workspaceId={workspaceId} project={{ id: projectId, name: name ?? '', archivedAt: apiProject.archivedAt, archivedBy: apiProject.archivedBy }} canManage={apiProject.canManage === true} /> : null}
       {view === 'overview' ? <Overview workspaceId={workspaceId} projectId={projectId} name={name ?? ''} /> : null}
-      {view === 'work' ? <Work target={{ kind: 'PROJECT', workspaceId, projectId }} /> : null}
-      {view === 'planning' ? <PlanningPage workspaceId={workspaceId} projectId={projectId} /> : null}
-      {view === 'settings' ? <div className="project-pad"><ProjectSettings workspaceId={workspaceId} projectId={projectId} /></div> : null}
+      {view === 'work' ? <Work key={projectId} target={{ kind: 'PROJECT', workspaceId, projectId }} /> : null}
+      {view === 'planning' ? <PlanningPage key={projectId} workspaceId={workspaceId} projectId={projectId} /> : null}
+      {view === 'settings' ? <div className="project-pad"><ProjectSettings key={projectId} workspaceId={workspaceId} projectId={projectId} /></div> : null}
       {view === 'timeline' ? <div className="project-pad"><TimelinePage workspaceId={workspaceId} projectId={projectId} /></div> : null}
       {view === 'docs' ? <DocsScreen projectId={projectId} /> : null}
       {view === 'workflow' ? <WorkflowEditor workspaceId={workspaceId} projectId={projectId} /> : null}
@@ -220,7 +220,7 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
 }
 
 function Overview({ workspaceId, projectId, name }: { workspaceId: string; projectId: string; name: string }) {
-  const { t } = useI18n()
+  const { t, num } = useI18n()
   // The counts below are the Project's Tickets: a change by a teammate or a rule reaches them through the live feed,
   // as it reaches the Board and the Plan.
   useProjectLive(projectId)
@@ -245,11 +245,11 @@ function Overview({ workspaceId, projectId, name }: { workspaceId: string; proje
           </article>
           <article className="metric">
             <span>{t('shell.overview.tasks')}</span>
-            <strong>{count}</strong>
+            <strong>{num(count)}</strong>
           </article>
           <article className="metric">
             <span>{t('shell.overview.members')}</span>
-            <strong>{memberCount}</strong>
+            <strong>{num(memberCount)}</strong>
           </article>
         </div>
       )}
@@ -273,6 +273,6 @@ function ProjectChat({ workspaceId, projectId, name }: { workspaceId: string; pr
   if (space.isSuccess && preferred) {
     return <Navigate to={`/w/${workspaceId}/projects/${projectId}/chat/${preferred.conversationId}`} replace />
   }
-  if (!space.isSuccess) return <p>{t('loading')}</p>
+  if (!space.data) return <p>{t('loading')}</p>
   return <EmptyState title={t('shell.project.chat')} body={t('shell.project.noChannels')} />
 }

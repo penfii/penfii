@@ -174,6 +174,14 @@ async fn with_before_after(
                     .await?;
                     before["statusCategory"] = json!(category);
                 }
+                // A value an older revision did not record is left out, not shown as empty.
+                if let Some(values) = before.as_object_mut() {
+                    values.retain(|key, value| {
+                        let recorded = if key == "labelIds" { "labels" } else { key };
+                        snapshot.get(recorded).is_some()
+                            || (key == "statusCategory" && !value.is_null())
+                    });
+                }
                 before
             }
             None => after.clone(),
@@ -187,6 +195,14 @@ async fn with_before_after(
         map.insert("after".into(), after);
     }
     Ok(facts)
+}
+
+/// What an event that changes no field records as `before` and `after`: the Ticket as it is.
+pub(crate) async fn unchanged_values(
+    conn: &mut PgConnection,
+    ticket: &Ticket,
+) -> Result<Value, CoreError> {
+    Ok(filterable(&snapshot_value(conn, ticket).await?))
 }
 
 pub(crate) async fn record_change(
@@ -275,12 +291,14 @@ pub async fn project_changes_since(
     after: i64,
     limit: i64,
 ) -> Result<ProjectChanges, CoreError> {
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let bounds = sqlx::query(
         "SELECT coalesce(max(change_seq),0) AS head, coalesce(min(change_seq)-1,0) AS floor
          FROM penfii.project_ticket_changes WHERE project_id=$1",
     )
     .bind(project_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     let head: i64 = bounds.try_get("head")?;
     let floor: i64 = bounds.try_get("floor")?;
@@ -294,7 +312,7 @@ pub async fn project_changes_since(
         .bind(project_id)
         .bind(after)
         .bind(limit + 1)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?
     };
     let truncated = rows.len() as i64 > limit;

@@ -8,7 +8,7 @@ export function TriCheck({ label, ids, selection, onSelect }: { label: string; i
   return (
     <input
       type="checkbox"
-      aria-label={some ? `${label} (${t('work.table.partial', { picked: String(count), total: String(ids.length) })})` : label}
+      aria-label={some ? `${label} (${t('work.table.partial', { picked: count, total: ids.length })})` : label}
       aria-checked={some ? 'mixed' : count === ids.length && ids.length > 0}
       checked={ids.length > 0 && count === ids.length}
       ref={(node) => {

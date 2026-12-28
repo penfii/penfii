@@ -213,7 +213,10 @@ async fn project_admins_are_the_contacts_three_at_most_directly_granted_first(po
         ["archived", "contactScope", "contacts", "name", "projectId"]
     );
     for contact in mixed["contacts"].as_array().unwrap() {
-        assert_eq!(keys(contact), ["displayName", "hasAvatar", "userId"]);
+        assert_eq!(
+            keys(contact),
+            ["avatarRevision", "displayName", "hasAvatar", "userId"]
+        );
     }
     let text = mixed.to_string();
     for private in [edith.to_string(), zed.to_string()] {

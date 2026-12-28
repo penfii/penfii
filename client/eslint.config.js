@@ -6,6 +6,14 @@ import reactHooks from 'eslint-plugin-react-hooks'
 import { defineConfig } from 'eslint/config'
 import tseslint from 'typescript-eslint'
 
+// The client's layers: ui/, design/ and markdown/ are below data/, data/ is below modules/, and shell/, pages/ and
+// mobile/ are above them. A lower layer does not import a higher one. (`import()` is not seen by this rule.)
+const layer = (files, above, message) => ({
+  files: files.map((folder) => `packages/client/src/${folder}/**/*.{ts,tsx}`),
+  ignores: ['**/*.test.{ts,tsx}'],
+  rules: { 'no-restricted-imports': ['error', { patterns: [{ regex: `^(\\.\\./)+(${above.join('|')})(/|$)`, message }] }] },
+})
+
 export default defineConfig(
   { ignores: ['**/dist/**', '**/node_modules/**', '**/test-results/**', '**/playwright-report/**'] },
   {
@@ -30,4 +38,6 @@ export default defineConfig(
       ...pluginQuery.configs['flat/recommended'][0].rules,
     },
   },
+  layer(['ui', 'design', 'markdown'], ['data', 'modules', 'shell', 'pages', 'mobile'], 'ui/, design/ and markdown/ are below data/ and the features: move what is shared down, or pass it in.'),
+  layer(['data'], ['modules', 'shell', 'pages', 'mobile'], 'data/ is below the features: move what it needs into data/, or let the feature register it.'),
 )

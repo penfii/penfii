@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { RecentVisitRetention } from '@penfii/contracts'
 import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 
 /** The person's recording choice for the Workspace, and the way to change it (the answer replaces what is cached, the list is read again). */
 export function useRecentSettings(workspaceId: string) {

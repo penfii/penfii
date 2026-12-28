@@ -4,7 +4,7 @@ import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
 import { activeTeams, isArchivedTeam } from '../modules/spaces/teamState'
 import { QueryError } from '../ui/QueryError'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 
 /**
  * The Teams section of the side list. It lives apart from the Teams pages on purpose: the shell shows it
@@ -15,7 +15,7 @@ import { queries } from '../queries'
  * those places, not from this list.
  */
 export function TeamsNav({ workspaceId }: { workspaceId: string }) {
-  const { t } = useI18n()
+  const { t, num } = useI18n()
   const session = useSession()
   const space = useQuery(queries.space(workspaceId))
   const people = useQuery({ ...queries.people(workspaceId), enabled: workspaceId.length > 0 })
@@ -54,11 +54,11 @@ export function TeamsNav({ workspaceId }: { workspaceId: string }) {
         </section>
       ) : null}
       <section className="tree-block">
-        <h3>{t('teams.mineTitle')} {mine.length > 0 ? <span className="list-count">{mine.length}</span> : null}</h3>
+        <h3>{t('teams.mineTitle')} {mine.length > 0 ? <span className="list-count">{num(mine.length)}</span> : null}</h3>
         {failed ? (
           <QueryError query={failed} compact />
         ) : mine.length === 0 ? (
-          <p className="tree-empty">{people.isPending ? t('loading') : t('teams.nav.noMine')}</p>
+          <p className="tree-empty">{space.isPending || people.isPending ? t('loading') : t('teams.nav.noMine')}</p>
         ) : (
           <ul>
             {mine.map((team) => (

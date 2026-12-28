@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CardActions } from './BoardCard'
+import { useRenderCaps } from './renderCap'
 import { useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router'
 import { newIdempotencyKey, type TransitionExtra } from '@penfii/api-client'
@@ -6,7 +8,7 @@ import type { MovePlacement, ProjectBoard, ProjectMember, ProjectPlanning, Board
 import { api } from '../../api'
 import { EmptyState, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { isSamePlace, placeInBoard, placementAt, placementForStep } from './boardMoves'
 import { BoardColumn } from './BoardColumn'
 import { BulkLifecycleBar } from './BulkLifecycleBar'
@@ -23,7 +25,7 @@ import { buildColumns, canReorder, siblingIds, type LabelGroupContext } from './
 import { useMirrorMoves } from './MirrorCards'
 import { useStateGate } from './statePaths'
 import { useScrollMemory } from './useScrollMemory'
-import { holdOwnEchoes, refreshOwn } from './ownWrites'
+import { holdOwnEchoes, refreshOwn } from '../../data/ownWrites'
 
 /**
  * The Board layout of a Project's View. Cards are Tickets; columns come from the View's grouping
@@ -97,8 +99,8 @@ export function BoardLayout({
   /** Trash is asked about first and can be taken back; the result also stays in the bar until it is dismissed. */
   async function runLifecycle(action: LifecycleAction) {
     // On a phone the result carries Undo instead of a blocking question (the design's choice for the small screen).
-    if (action === 'TRASH' && !mobile && !(await confirm({ title: t('bulk.lifecycle.trashConfirmTitle'), body: t('bulk.lifecycle.trashConfirm', { count: String(selectedIds.length) }), confirmLabel: t('bulk.lifecycle.trash') }))) return
-    if (action === 'ARCHIVE' && !(await confirm({ title: t('bulk.lifecycle.archiveConfirmTitle'), body: t('bulk.lifecycle.archiveConfirm', { count: String(plan.ids.length) }), confirmLabel: t('bulk.lifecycle.archive') }))) return
+    if (action === 'TRASH' && !mobile && !(await confirm({ title: t('bulk.lifecycle.trashConfirmTitle'), body: t('bulk.lifecycle.trashConfirm', { count: selectedIds.length }), confirmLabel: t('bulk.lifecycle.trash') }))) return
+    if (action === 'ARCHIVE' && !(await confirm({ title: t('bulk.lifecycle.archiveConfirmTitle'), body: t('bulk.lifecycle.archiveConfirm', { count: plan.ids.length }), confirmLabel: t('bulk.lifecycle.archive') }))) return
     const outcome = await lifecycle.run(action, action === 'ARCHIVE' ? plan.ids : selectedIds)
     if (!outcome) return
     if (action === 'ARCHIVE') {
@@ -112,18 +114,18 @@ export function BoardLayout({
     if (action !== 'TRASH') return
     const moved = outcome.items.filter((item) => item.ok).map((item) => item.ticketId)
     if (outcome.failed > 0) {
-      notify({ kind: 'error', message: t('bulk.lifecycle.trashPartial', { total: String(outcome.total), ok: String(outcome.succeeded), failed: String(outcome.failed) }) })
+      notify({ kind: 'error', message: t('bulk.lifecycle.trashPartial', { total: outcome.total, ok: outcome.succeeded, failed: outcome.failed }) })
     } else if (moved.length > 0) {
       notify({
-        message: t('bulk.lifecycle.trashDone', { total: String(outcome.total) }),
+        message: t('bulk.lifecycle.trashDone', { total: outcome.total }),
         action: {
           label: t('notice.undo'),
           run: () => void restoreFromTrash(moved).then(({ ok, failed }) => {
             refreshLifecycle()
             // The bar's "moved to the trash" is no longer true once they are back.
             if (ok > 0) lifecycle.clear()
-            if (failed === 0) notify({ message: t('bulk.lifecycle.undone', { count: String(ok) }) })
-            else notify({ kind: 'error', message: t('bulk.lifecycle.undonePartial', { total: String(moved.length), ok: String(ok), failed: String(failed) }) })
+            if (failed === 0) notify({ message: t('bulk.lifecycle.undone', { count: ok }) })
+            else notify({ kind: 'error', message: t('bulk.lifecycle.undonePartial', { total: moved.length, ok: ok, failed: failed }) })
           }),
         },
       })
@@ -172,6 +174,22 @@ export function BoardLayout({
   const byOrder = canReorder(definition)
 
   const flow = useTransitionFlow()
+  const caps = useRenderCaps('board', definitionKey)
+  // The same object for the life of the Board, calling what this render knows (cards are drawn again only when they change).
+  const latest = useRef<CardActions | null>(null)
+  const actions = useMemo<CardActions>(() => ({
+    open: (ticket) => latest.current?.open(ticket),
+    moveBy: (ticket, step) => latest.current?.moveBy(ticket, step),
+    moveTo: (ticket, columnId) => latest.current?.moveTo(ticket, columnId),
+    reorder: (ticket, step) => latest.current?.reorder(ticket, step),
+    moveToTop: (columnId, ticket) => latest.current?.moveToTop(columnId, ticket),
+    pick: (ticketId) => latest.current?.pick(ticketId),
+  }), [])
+  // Kept while the columns' names are the same: a new array would draw every card again.
+  const choicesKey = JSON.stringify(columns.filter((column) => column.stateId !== null).map((column) => [column.id, column.name]))
+  const moveChoices = useMemo(() => (JSON.parse(choicesKey) as Array<[string, string]>).map(([id, name]) => ({ id, name })), [choicesKey])
+  const shownIds = useMemo(() => new Set(columns.flatMap((column) => column.tickets.map((ticket) => ticket.id))), [columns])
+  const picked = useMemo(() => new Set(selectedIds), [selectedIds])
 
   /** Why the card being dragged cannot go to `column`'s State, if it cannot. */
   function blockedFor(column: (typeof columns)[number]): string | null {
@@ -298,8 +316,6 @@ export function BoardLayout({
     const at = siblingIds(target, ticket)
     void drop(ticket.id, target, byOrder && (at.length > 0 || !target.hierarchical) ? placementAt(at, at.length, ticket.id) : null, true)
   }
-  const moveChoices = columns.filter((column) => column.stateId !== null).map((column) => ({ id: column.id, name: column.name }))
-
   function reorderBy(ticket: BoardTicket, step: -1 | 1) {
     if (!byOrder) return
     const column = columns.find((item) => item.tickets.some((entry) => entry.id === ticket.id))
@@ -325,6 +341,23 @@ export function BoardLayout({
     if (!column.hierarchical && column.tickets[0]?.id === ticket.id) return null
     return () => void drop(ticket.id, column, { position: 'first' })
   }
+
+  useLayoutEffect(() => {
+    latest.current = {
+      open: (ticket) => {
+        setMessage('')
+        open(ticket.id)
+      },
+      moveBy,
+      moveTo,
+      reorder: reorderBy,
+      moveToTop: (columnId, ticket) => {
+        const column = columns.find((item) => item.id === columnId)
+        if (column) moveToTopFor(column, ticket)?.()
+      },
+      pick: togglePick,
+    }
+  })
 
   async function setWip(stateId: string, limit: number | null): Promise<boolean> {
     try {
@@ -360,6 +393,7 @@ export function BoardLayout({
       {data.canManageWorkflow && (selectedIds.length > 0 || lifecycle.result) ? (
         <BulkLifecycleBar
           count={selectedIds.length}
+          hidden={selectedIds.filter((id) => !shownIds.has(id)).length}
           plan={plan}
           scope={t('bulk.lifecycle.scopeBoard')}
           running={lifecycle.running}
@@ -377,6 +411,7 @@ export function BoardLayout({
       {total === 0 && !data.columns.some((column) => (column.mirrors?.length ?? 0) > 0) ? <p className="board-empty">{t('work.board.empty')}</p> : null}
       <div className="board-viewport" ref={scrollMemory}>
         <div
+          onFocus={caps.onFocus}
           className={selectedIds.length > 0 ? 'board is-selecting' : 'board'}
           style={{ ['--board-cols' as string]: columns.length }}
           onDragStart={(event) => {
@@ -421,22 +456,17 @@ export function BoardLayout({
               draggingMirror={draggingMirror}
               onCreate={() => openCreate({ projectId })}
               onDropTicket={(ticketId, slot, ids) => onDropTicket(column, ticketId, slot, ids)}
-              onOpen={(ticket) => {
-                setMessage('')
-                open(ticket.id)
-              }}
+              actions={actions}
+              caps={caps}
+              movedId={focusId}
               onOpenRef={(id) => {
                 setMessage('')
                 open(id)
               }}
-              onMoveBy={moveBy}
               moveChoices={moveChoices}
-              onMoveTo={moveTo}
-              onReorder={reorderBy}
-              moveToTopFor={(ticket) => moveToTopFor(column, ticket)}
+              canMoveToTop={(ticket) => moveToTopFor(column, ticket) !== null}
               onSetWip={setWip}
-              picked={data.canManageWorkflow ? new Set(selectedIds) : undefined}
-              onPick={togglePick}
+              picked={data.canManageWorkflow ? picked : undefined}
               onPickMany={pickMany}
             />
           ))}

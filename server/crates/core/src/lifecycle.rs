@@ -1,7 +1,7 @@
 //! The stop signal of the process. The background workers (event consumers, reminders, the Sprint
 //! archive, retention and sweepers, search maintenance) loop until [`stopping`] and wait with
 //! [`pause`], which returns at once when the stop is requested. `core-api` asks for the stop after the
-//! HTTP server has finished and before the co-editing hub and the database pool are shut down, so a
+//! HTTP server has finished and before the database pool is closed, so a
 //! worker finishes the unit of work it is in (one transaction or one idempotent step) and does not
 //! start another.
 

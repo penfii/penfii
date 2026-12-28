@@ -98,7 +98,7 @@ export function SidebarSection({
     peekTimer.current = null
     setPeek(false)
   }
-  const countText = badge > 0 ? (badgeLabel ?? t('shell.section.unread', { count: String(badge) })) : ''
+  const countText = badge > 0 ? (badgeLabel ?? t('shell.section.unread', { count: badge })) : ''
   return (
     <section
       className={['tree-block', 'side-section', dropOn ? 'drop-on' : '', className ?? ''].filter(Boolean).join(' ')}

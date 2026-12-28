@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use super::{DocRights, emit_doc, next_position, rights_of, time};
 use crate::access;
+use crate::erasure::{self, Reapplied};
 use crate::error::CoreError;
 use crate::events;
 use crate::files;
@@ -110,15 +111,15 @@ pub(super) async fn reads_trashed(
     }
 }
 
-/// What a write to a page that is not live answers: a person who may read the page in the trash is told it is there
-/// (`doc_in_trash`, restore it first); everyone else, as for a page that does not exist, not found.
+/// What a write answers when it found no live page: a person who may read the page is told it was in the trash
+/// (`doc_in_trash`); everyone else, as for a page that does not exist, not found. A restore may have committed since
+/// the write looked, so the page is looked for in either state.
 pub(super) async fn write_refusal(
     conn: &mut PgConnection,
     actor: Uuid,
     page_id: Uuid,
 ) -> Result<CoreError, CoreError> {
-    let rights = visibility::trashed_doc_rights(conn, actor, &[page_id]).await?;
-    if rights_for(&rights, page_id).read {
+    if visibility::reads_kept_doc(conn, actor, page_id).await? {
         Ok(CoreError::conflict(
             "doc_in_trash",
             "the page is in the trash and takes no changes; restore it first",
@@ -143,10 +144,7 @@ async fn project_closed(conn: &mut PgConnection, row: &TrashRow) -> Result<bool,
 /// A page of an archived or trashed Project is neither restored nor erased: the Project is read-only until it is back.
 async fn require_open(conn: &mut PgConnection, row: &TrashRow) -> Result<(), CoreError> {
     if project_closed(conn, row).await? {
-        return Err(CoreError::conflict(
-            "project_archived",
-            "the Project is archived and takes no changes",
-        ));
+        return Err(CoreError::project_not_writable("project_archived"));
     }
     Ok(())
 }
@@ -323,7 +321,8 @@ pub async fn list(
     limit: Option<i64>,
 ) -> Result<Value, CoreError> {
     let limit = crate::paging::require_limit(limit, 50, LIST_MAX, "limit is 1 to 100")?;
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     let mut after: Option<(DateTime<Utc>, Uuid)> = cursor
         .as_deref()
@@ -678,14 +677,14 @@ pub async fn restore(
         )
         .await?;
     }
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         row.workspace_id,
         Some(actor),
         "doc.restored",
         "DOC",
         row.id,
-        json!({"title": row.title, "pages": set.len(), "parentId": parent, "projectId": row.project_id}),
+        json!({"pages": set.len(), "parentId": parent, "projectId": row.project_id}),
     )
     .await?;
     tx.commit().await?;
@@ -819,7 +818,20 @@ pub async fn purge(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, C
         ));
     }
     require_open(&mut tx, &row).await?;
-    let (on_page, on_comments) = page_files(&mut tx, page_id).await?;
+    let done = purge_in_tx(&mut tx, Some(actor), &row).await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
+/// The erasure itself, inside the caller's transaction, of a page already checked to be in the trash. `actor` is
+/// `None` when an operator applies an earlier erasure again after a restore: nobody is named for it.
+async fn purge_in_tx(
+    tx: &mut PgConnection,
+    actor: Option<Uuid>,
+    row: &TrashRow,
+) -> Result<Value, CoreError> {
+    let page_id = row.id;
+    let (on_page, on_comments) = page_files(tx, page_id).await?;
     let versions: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.doc_versions WHERE page_id=$1")
             .bind(page_id)
@@ -831,6 +843,14 @@ pub async fn purge(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, C
     .bind(page_id)
     .fetch_one(&mut *tx)
     .await?;
+    let comment_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM penfii.doc_comments WHERE page_id=$1")
+            .bind(page_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    let mut targets = comment_ids;
+    targets.push(page_id);
+    erasure::erase_copies(tx, row.workspace_id, &[], &targets).await?;
     // The row is marked first: the Versions of a page that is erased may be deleted (the trigger asks), not before.
     sqlx::query(
         "UPDATE penfii.doc_pages
@@ -853,11 +873,11 @@ pub async fn purge(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, C
         "DELETE FROM penfii.doc_backrefs WHERE target_doc_id = $1 OR (source_kind = 'DOC' AND source_id = $1)",
         "DELETE FROM penfii.project_pins WHERE doc_id = $1",
         "DELETE FROM penfii.recent_visits WHERE kind = 'DOC' AND target_id = $1",
-        "DELETE FROM penfii.inbox_items
-         WHERE event_id IN (SELECT event_id FROM penfii.domain_events WHERE target_kind = 'DOC' AND target_id = $1)",
-        "UPDATE penfii.domain_events SET facts = '{}'::jsonb WHERE target_kind = 'DOC' AND target_id = $1",
     ] {
-        sqlx::query(statement).bind(page_id).execute(&mut *tx).await?;
+        sqlx::query(statement)
+            .bind(page_id)
+            .execute(&mut *tx)
+            .await?;
     }
     // What the Markdown conversion of an upgraded database drops (the legacy rich-text column of the page and the
     // collaboration tables) exists only until that conversion has run; whatever is still there is erased too. A failed
@@ -900,59 +920,92 @@ pub async fn purge(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, C
     let mut held: Vec<Uuid> = on_page.iter().chain(on_comments.iter()).copied().collect();
     held.sort_unstable();
     held.dedup();
-    let elsewhere = held_elsewhere(&mut tx, page_id, &held).await?;
+    let elsewhere = held_elsewhere(tx, page_id, &held).await?;
     let erased: Vec<Uuid> = held
         .iter()
         .copied()
         .filter(|file| !elsewhere.contains(file))
         .collect();
-    files::retire(&mut tx, &erased).await?;
+    files::retire(tx, &erased).await?;
     for file in &erased {
         events::emit_simple(
-            &mut tx,
+            tx,
             row.workspace_id,
             "FILE",
             *file,
             "file.deleted",
-            Some(actor),
+            actor,
             json!({}),
         )
         .await?;
     }
-    events::emit(
-        &mut tx,
-        emit_doc(
-            row.workspace_id,
-            page_id,
-            None,
-            "doc.purged",
-            actor,
-            json!({}),
-        ),
-    )
-    .await?;
-    crate::admin::audit(
-        &mut tx,
+    let mut event = emit_doc(
         row.workspace_id,
-        Some(actor),
+        page_id,
+        None,
+        "doc.purged",
+        actor.unwrap_or_default(),
+        json!({}),
+    );
+    event.actor_user_id = actor;
+    events::emit(tx, event).await?;
+    crate::audit::audit(
+        tx,
+        row.workspace_id,
+        actor,
         "doc.purged",
         "DOC",
         page_id,
         json!({
-            "title": row.title,
             "projectId": row.project_id,
             "trashedAt": row.deleted_at.map(time),
             "versions": versions,
             "comments": comments,
             "filesErased": erased.len(),
             "filesKept": held.len() - erased.len(),
+            "automatic": actor.is_none(),
         }),
     )
     .await?;
-    tx.commit().await?;
     Ok(json!({
         "id": page_id,
         "filesErased": erased.len(),
         "filesKept": held.len() - erased.len(),
     }))
+}
+
+/// Erases a page again that had been erased for good after the backup this database was restored from. The page need
+/// not be in the trash. Pages below it that are still live move up to its parent; they are not erased.
+pub(crate) async fn erase_restored(
+    tx: &mut PgConnection,
+    workspace_id: Uuid,
+    page_id: Uuid,
+) -> Result<Reapplied, CoreError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
+        .bind(workspace_id)
+        .execute(&mut *tx)
+        .await?;
+    let row = load_row(tx, page_id, true).await?;
+    let Some(row) = row.filter(|row| row.workspace_id == workspace_id) else {
+        return Ok(Reapplied::NotFound);
+    };
+    if row.purged_at.is_some() {
+        return Ok(Reapplied::AlreadyErased);
+    }
+    sqlx::query(
+        "UPDATE penfii.doc_pages
+         SET parent_id = (SELECT parent_id FROM penfii.doc_pages WHERE id = $1), updated_at = now()
+         WHERE parent_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(page_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE penfii.doc_pages SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(page_id)
+    .execute(&mut *tx)
+    .await?;
+    purge_in_tx(tx, None, &row).await?;
+    Ok(Reapplied::Erased)
 }

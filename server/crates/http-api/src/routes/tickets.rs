@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, NaiveDate, Utc};
-use penfii_core::plan_fields;
+use penfii_core::work::plan_fields;
 use penfii_core::work::{self, TicketInput, TicketUpdate};
 use serde_json::Value;
 use uuid::Uuid;
@@ -460,14 +460,7 @@ async fn delete_ticket_comment(
     Path((ticket_id, comment_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let change = work::delete_comment(
-        &state.pool,
-        state.objects.as_ref(),
-        user_id,
-        ticket_id,
-        comment_id,
-    )
-    .await?;
+    let change = work::delete_comment(&state.pool, user_id, ticket_id, comment_id).await?;
     state.publish([change]);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -829,7 +822,7 @@ async fn ticket_watchers(
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
     Ok(
-        Json(penfii_core::ticket_watchers::list(&state.pool, user_id, ticket_id).await?)
+        Json(penfii_core::work::ticket_watchers::list(&state.pool, user_id, ticket_id).await?)
             .into_response(),
     )
 }
@@ -848,7 +841,8 @@ async fn add_ticket_watcher(
     Body(body): Body<AddWatcherBody>,
 ) -> Result<Response, ApiError> {
     let watchers =
-        penfii_core::ticket_watchers::add(&state.pool, user_id, ticket_id, body.user_id).await?;
+        penfii_core::work::ticket_watchers::add(&state.pool, user_id, ticket_id, body.user_id)
+            .await?;
     Ok(Json(watchers).into_response())
 }
 
@@ -858,7 +852,8 @@ async fn remove_ticket_watcher(
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
     let watchers =
-        penfii_core::ticket_watchers::remove(&state.pool, user_id, ticket_id, watcher_id).await?;
+        penfii_core::work::ticket_watchers::remove(&state.pool, user_id, ticket_id, watcher_id)
+            .await?;
     Ok(Json(watchers).into_response())
 }
 
@@ -868,7 +863,7 @@ async fn ticket_field_settings(
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
     Ok(
-        Json(penfii_core::ticket_fields::get(&state.pool, user_id, workspace_id).await?)
+        Json(penfii_core::work::ticket_fields::get(&state.pool, user_id, workspace_id).await?)
             .into_response(),
     )
 }
@@ -878,7 +873,7 @@ async fn ticket_field_settings(
 #[serde(deny_unknown_fields)]
 struct PutFieldSettingsBody {
     expected_version: i64,
-    groups: Vec<penfii_core::ticket_fields::GroupInput>,
+    groups: Vec<penfii_core::work::ticket_fields::GroupInput>,
 }
 
 async fn put_ticket_field_settings(
@@ -888,7 +883,7 @@ async fn put_ticket_field_settings(
     Body(body): Body<PutFieldSettingsBody>,
 ) -> Result<Response, ApiError> {
     Ok(Json(
-        penfii_core::ticket_fields::put(
+        penfii_core::work::ticket_fields::put(
             &state.pool,
             user_id,
             workspace_id,

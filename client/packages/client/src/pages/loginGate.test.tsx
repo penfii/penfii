@@ -10,7 +10,7 @@ vi.mock('../api', () => ({ api }))
 import { LoginPage } from './LoginPage'
 import { I18nProvider } from '../i18n/I18nProvider'
 import { peekReturn, rememberReturn } from '../app/returnTo'
-import { queryKeys } from '../queryKeys'
+import { queryKeys } from '../data/queryKeys'
 import { adoptUser, completeUserSessionClear, holdUserReads } from '../app/userBoundary'
 
 const dana = { id: 'u-dana', email: 'dana@example.com', displayName: 'Dana' }
@@ -143,7 +143,7 @@ describe('the sign-in page when a session may already exist (FEA-195)', () => {
     cleanup()
     api.me.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     mount()
-    expect((await screen.findByRole('alert')).textContent).toMatch(/could not be completed/i)
+    expect((await screen.findByRole('alert')).textContent).toMatch(/server is not answering/i)
     expect(form()).toBeNull()
   })
 

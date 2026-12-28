@@ -77,7 +77,8 @@ pub async fn settings(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<Settings, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     settings_of(&mut conn, actor, workspace_id).await
 }
@@ -150,7 +151,8 @@ pub async fn retention_preview(
     days: i32,
 ) -> Result<i64, CoreError> {
     let days = check_retention(days)?;
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     let (_, current) = stored_settings(&mut conn, actor, workspace_id).await?;
     // What is already past the current retention is gone as far as the person is concerned.
@@ -702,7 +704,8 @@ pub async fn list(
     }
     let limit = limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX);
     let mut after = cursor.map(paging::decode_cursor_hex).transpose()?;
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     let (_, days) = stored_settings(&mut conn, actor, workspace_id).await?;
     let mut items: Vec<Item> = Vec::new();

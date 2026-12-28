@@ -2,7 +2,7 @@
 
 use penfii_contracts::WorkflowState;
 use serde_json::json;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::changes::record_status_category;
@@ -48,6 +48,32 @@ pub(super) fn state(row: StateRow) -> WorkflowState {
         is_initial: row.is_initial,
         wip_limit: row.wip_limit,
     }
+}
+
+/// Two live states of a Project cannot be given the same name (ignoring case and surrounding spaces). Duplicates made
+/// before this rule stay, so only a new name is judged. The caller holds the workflow row lock.
+async fn refuse_taken_name(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    name: &str,
+    own: Option<Uuid>,
+) -> Result<(), CoreError> {
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM penfii.workflow_statuses WHERE project_id=$1 AND retired_at IS NULL
+         AND id IS DISTINCT FROM $3 AND lower(btrim(name))=lower($2))",
+    )
+    .bind(project_id)
+    .bind(name)
+    .bind(own)
+    .fetch_one(conn)
+    .await?;
+    if taken {
+        return Err(CoreError::conflict(
+            "state_name_taken",
+            "a state with this name already exists",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn workflow(
@@ -130,12 +156,14 @@ pub async fn create_state_keyed(
             .await?
             .ok_or(CoreError::NotFound)?;
     if current != expected_version {
-        return Err(CoreError::conflict_extra(
+        return Err(CoreError::stale(
             "workflow_version_conflict",
             "workflow version conflict",
-            serde_json::from_value(json!({"currentVersion":current})).unwrap_or_default(),
+            "currentVersion",
+            current,
         ));
     }
+    refuse_taken_name(&mut tx, project_id, name, None).await?;
     if input.is_initial {
         sqlx::query("UPDATE penfii.workflow_statuses SET is_initial=false WHERE project_id=$1 AND is_initial").bind(project_id).execute(&mut *tx).await?;
     }
@@ -148,7 +176,7 @@ pub async fn create_state_keyed(
     .bind(project_id)
     .fetch_one(&mut *tx)
     .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor_id),
@@ -216,10 +244,11 @@ pub async fn update_state(
             .await?
             .ok_or(CoreError::NotFound)?;
     if current != expected_version {
-        return Err(CoreError::conflict_extra(
+        return Err(CoreError::stale(
             "workflow_version_conflict",
             "workflow version conflict",
-            serde_json::from_value(json!({"currentVersion":current})).unwrap_or_default(),
+            "currentVersion",
+            current,
         ));
     }
     let row=sqlx::query("SELECT id,project_id,name,category,position,is_initial,wip_limit FROM penfii.workflow_statuses WHERE project_id=$1 AND id=$2 AND retired_at IS NULL FOR UPDATE").bind(project_id).bind(state_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
@@ -233,6 +262,10 @@ pub async fn update_state(
         wip_limit: row.try_get("wip_limit")?,
     };
     let name = renamed.unwrap_or(old.name.clone());
+    // Changing only the case of its own name is not a new name.
+    if name.to_lowercase() != old.name.trim().to_lowercase() {
+        refuse_taken_name(&mut tx, project_id, &name, Some(state_id)).await?;
+    }
     let category = update.category.unwrap_or(old.category.clone());
     let position = update.position.unwrap_or(old.position);
     let initial = update.is_initial.unwrap_or(old.is_initial);
@@ -297,7 +330,7 @@ pub async fn update_state(
             .bind(project_id)
             .fetch_one(&mut *tx)
             .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor_id),
@@ -351,10 +384,11 @@ pub async fn delete_state(
             .await?
             .ok_or(CoreError::NotFound)?;
     if current != expected_version {
-        return Err(CoreError::conflict_extra(
+        return Err(CoreError::stale(
             "workflow_version_conflict",
             "workflow version conflict",
-            serde_json::from_value(json!({"currentVersion":current})).unwrap_or_default(),
+            "currentVersion",
+            current,
         ));
     }
     let row = sqlx::query("SELECT category,is_initial FROM penfii.workflow_statuses WHERE project_id=$1 AND id=$2 AND retired_at IS NULL FOR UPDATE")
@@ -433,7 +467,7 @@ pub async fn delete_state(
             .bind(project_id)
             .fetch_one(&mut *tx)
             .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor_id),

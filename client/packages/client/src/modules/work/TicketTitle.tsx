@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type FormEvent, type MouseEvent, type PointerEvent } from 'react'
 import { useI18n } from '../../i18n/I18nProvider'
-import { ShortCount } from '../markdown-editor/ShortCountLine'
+import { ShortCount } from '../../ui/ShortCountLine'
 import { TICKET_TITLE_MAX as TITLE_MAX } from '../../ui/fieldLimits'
-import { shortLength, shortState } from '../markdown-editor/shortCount'
+import { shortLength, shortState } from '../../ui/shortCount'
 
 /** Line height of the title at the default text size (20px text on 28px lines), and how many lines it shows before it scrolls inside. The line height in use is read from the field, so it follows the reader's text size. */
 const LINE = 28
@@ -42,6 +42,9 @@ export function TicketTitle({
   onSave,
   failed,
   onDismissFailure,
+  offered = false,
+  onChooseOffer,
+  inConflict = false,
 }: {
   /** The saved title. */
   title: string
@@ -53,12 +56,19 @@ export function TicketTitle({
   /** The last save of the panel failed (not a conflict): the title's own retry and cancel are offered. */
   failed: boolean
   onDismissFailure: () => void
+  /** A kept edit of the title is offered: the field is not typeable, and choosing it goes to the offer (UI-4 P-2). */
+  offered?: boolean
+  onChooseOffer?: () => void
+  /** A save of the title was refused and the choice is on screen: leaving the field sends nothing, its buttons decide. */
+  inConflict?: boolean
 }) {
   const { t } = useI18n()
   const area = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const pending = useRef<string | null>(null)
   const skipCommit = useRef(false)
+  /** The title the last commit sent: leaving the field does not send it again, only Enter, the buttons or typing do. */
+  const sent = useRef<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState(false)
   const [titleFailed, setTitleFailed] = useState(false)
@@ -140,7 +150,7 @@ export function TicketTitle({
     return () => observer?.disconnect()
   }, [title, expanded, canEdit])
 
-  function commit() {
+  function commit(leaving = false) {
     if (!canEdit) return
     const value = draft.trim()
     // Over the limit nothing is sent and the saved title stays; the count under the field says by how much (PFI-139).
@@ -149,8 +159,9 @@ export function TicketTitle({
       onDraft(title)
       return
     }
-    if (value === title || pending.current === value) return
+    if (value === title || pending.current === value || (leaving && sent.current === value)) return
     pending.current = value
+    sent.current = value
     setSaving(true)
     setTitleFailed(false)
     void onSave(value).then((ok) => {
@@ -184,7 +195,9 @@ export function TicketTitle({
       skipCommit.current = false
       return
     }
-    commit()
+    // Sent again here, it is refused again, and the choice's buttons are disabled under the very press that left the field.
+    if (inConflict) return
+    commit(true)
   }
 
   if (!canEdit) {
@@ -225,8 +238,11 @@ export function TicketTitle({
         data-limit-over={over ? 'true' : undefined}
         aria-busy={saving || undefined}
         value={draft}
-        readOnly={saving}
-        onChange={(event) => onDraft(singleLineTitle(event.target.value))}
+        readOnly={saving || offered}
+        // Coming back from the offer (Shift+Tab) is not choosing the field again, or the focus could not get past it.
+        onFocus={(event) => { if (offered && !(event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-kept-edit]'))) onChooseOffer?.() }}
+        onClick={offered ? onChooseOffer : undefined}
+        onChange={(event) => { sent.current = null; onDraft(singleLineTitle(event.target.value)) }}
         onBeforeInput={(event: FormEvent<HTMLTextAreaElement>) => {
           const type = (event.nativeEvent as InputEvent).inputType
           if (type === 'insertLineBreak' || type === 'insertParagraph') event.preventDefault()
@@ -248,7 +264,7 @@ export function TicketTitle({
           }
         }}
       />
-      {editing || showFailure || over ? <div className="ticket-title-meta" id="ticket-title-meta">
+      {(editing && !offered) || showFailure || over ? <div className="ticket-title-meta" id="ticket-title-meta">
         <span className="ticket-title-hint">{saving ? <span role="status">{t('work.title.saving')}</span> : <span className="keyboard-hint">{t('work.title.hint')}</span>}</span>
         {count === 'normal'
           ? <span className="ticket-title-count" aria-label={`${t('work.title.count')} ${String(length)}/${String(TITLE_MAX)}`}>{length}/{TITLE_MAX}</span>

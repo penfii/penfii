@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
-import { queryKeys } from '../../queryKeys'
-import { invalidateNoted, noteWriteSent, noteWriteSettled, ownEcho, refreshOwn } from './ownWrites'
+import { queryKeys } from '../../data/queryKeys'
+import { invalidateNoted, noteWriteSent, noteWriteSettled, ownEcho, refreshOwn } from '../../data/ownWrites'
 
 /** A query on screen whose requests stay on the wire until the test answers them, each with its own value. */
 function held(client: QueryClient, queryKey: readonly unknown[]) {

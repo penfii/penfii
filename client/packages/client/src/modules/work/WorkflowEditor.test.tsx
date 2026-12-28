@@ -341,6 +341,16 @@ describe('the States tab (PFI-126)', () => {
     expect(api.updateWorkflowState).not.toHaveBeenCalled()
   })
 
+  it('says the same sentence when the server refuses the name, because another admin took it first (PFI-284)', async () => {
+    api.updateWorkflowState.mockRejectedValue(new ApiError(409, 'state_name_taken', 'taken'))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Todo' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name of Todo' }), { target: { value: 'Backlog' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('A state with this name already exists.')
+    expect((screen.getByRole('textbox', { name: 'Name of Todo' }) as HTMLInputElement).value).toBe('Backlog')
+  })
+
   it('keeps what was typed and says so when another admin changed the workflow first', async () => {
     api.updateWorkflowState.mockRejectedValue(new ApiError(409, 'workflow_version_conflict', 'stale'))
     mount()

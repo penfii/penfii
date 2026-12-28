@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ProjectBoard } from '@penfii/contracts'
 import { useParams } from 'react-router'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { isArchived } from '../spaces/lifecycle'
 
 /**

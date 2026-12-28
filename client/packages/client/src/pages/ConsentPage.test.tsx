@@ -9,9 +9,11 @@ const api = vi.hoisted(() => ({
   consentDecision: vi.fn(),
   reauthPassword: vi.fn(),
   reauthProviderStart: vi.fn(),
+  identities: vi.fn(),
 }))
 vi.mock('../api', () => ({ api }))
 
+import { ReauthStale } from '../modules/identity/ReauthStale'
 import { ConsentPage } from './ConsentPage'
 import { renderWithProviders } from '../test/renderWithProviders'
 
@@ -73,6 +75,16 @@ afterEach(() => {
 })
 
 describe('consent page', () => {
+  it('leaves a refused provider confirmation to its notice, which may load after the page is ready', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    api.identities.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    renderWithProviders(<><ReauthStale /><ConsentPage /></>, { route: '/consent?request=r1&auth_error=reauth_stale' })
+    // The page has prepared its choice, which is where it drops other reasons from the address.
+    await ready()
+    await act(async () => { answer({ items: [], hasPassword: true, providers: [] }) })
+    expect(await screen.findByText(/or use your password\./)).toBeTruthy()
+  })
+
   it('starts with reading checked, groups the rest and posts exactly what is checked', async () => {
     mount()
     await ready()
@@ -104,7 +116,7 @@ describe('consent page', () => {
     expect(checkbox(/Delete Docs/).checked).toBe(false)
     // Both groups now have all their members checked.
     expect(screen.getAllByText('All 2 selected')).toHaveLength(2)
-    const details = screen.getAllByRole('button', { name: '2 details' })[1]
+    const details = screen.getAllByRole('button', { name: 'Details (2)' })[1]
     expect(details.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(details)
     expect(details.getAttribute('aria-expanded')).toBe('true')
@@ -138,7 +150,7 @@ describe('consent page', () => {
     fireEvent.click(checkbox('Creating, editing and settings'))
     expect(screen.getByText('Permissions to allow: 1')).toBeTruthy()
     expect(screen.getByText(/writing Tickets includes viewing Tickets/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '1 details' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Details (1)' }))
     expect(screen.getByText('Includes viewing Tickets')).toBeTruthy()
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
   })
@@ -146,7 +158,7 @@ describe('consent page', () => {
   it('marks an unchecked read as included with the checked write', async () => {
     mount()
     await ready()
-    fireEvent.click(screen.getAllByRole('button', { name: '2 details' })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: 'Details (2)' })[0])
     fireEvent.click(checkbox(/Read Tickets and comments/))
     expect(screen.queryByText('Included with writing Tickets')).toBeNull()
     fireEvent.click(checkbox('Creating, editing and settings'))

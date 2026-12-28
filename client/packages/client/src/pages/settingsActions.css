@@ -17,3 +17,7 @@
 .settings-actions > button:not(.secondary):not(.ghost) { min-height: 40px; padding: 0 1.4rem; font-weight: 700; }
 /* The profile form's own save bar does the same inside its card. */
 .profile-layout .profile-savebar { position: sticky; bottom: 0; z-index: 2; }
+/* In a very low window (400 % zoom) a pinned bar would be most of what is seen (UI-2 R-11). */
+@media (max-height: 360px) {
+  .settings-actions, .profile-layout .profile-savebar { position: static; }
+}

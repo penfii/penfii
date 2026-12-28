@@ -33,7 +33,7 @@ const members = [
   { userId: 'u-a', displayName: 'Al' },
 ]
 const sprint = (partial: Partial<Sprint>): Sprint => ({
-  id: 'sp1', projectId: 'p', name: 'Sprint 1', goal: null, state: 'PLANNED', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 1, startedAt: null, endedAt: null, ...partial,
+  id: 'sp1', projectId: 'p', name: 'Sprint 1', goal: null, state: 'PLANNED', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 1, startedAt: null, endedAt: null, timeZone: 'UTC', estimateUnit: 'POINTS', ...partial,
 })
 const withFilter = (filter: Partial<ViewDefinition['filter']>): ViewDefinition => ({ ...defaultDefinition(), filter: { ...emptyFilter(), ...filter } })
 

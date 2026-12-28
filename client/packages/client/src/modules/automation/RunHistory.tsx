@@ -11,7 +11,8 @@ import { automationKeys } from './keys'
 import { useRememberedScroll } from './listScroll'
 import { ACTIONS } from './model'
 import { reasonFor } from './runReasons'
-import { QueryError } from '../../ui/QueryError'
+import { QueryError, lostRead } from '../../ui/QueryError'
+import { automationQueries } from './queries'
 
 const GOOD = new Set(['SUCCEEDED', 'NO_MATCH'])
 const RESULTS = ['SUCCEEDED', 'NO_MATCH', 'PARTIAL', 'FAILED', 'BLOCKED_PERMISSION', 'BLOCKED_WORKFLOW', 'BLOCKED_MAPPING', 'BLOCKED_LOOP', 'QUEUED', 'RUNNING', 'SKIPPED', 'CANCELED'] as const
@@ -70,10 +71,7 @@ function FilterBar({ filters, set, rules }: { filters: Filters; set: (key: keyof
 /** The rule's runs, newest first, with result and period filters, each openable to its steps. */
 export function RunHistory({ ruleId }: { ruleId: string }) {
   const [filters, set] = useFilters()
-  const runs = useQuery({
-    queryKey: [...automationKeys.runs(ruleId), filters.result, filters.period],
-    queryFn: () => api.listAutomationRuns(ruleId, { limit: 50, state: filters.result || undefined, from: since(filters.period) }),
-  })
+  const runs = useQuery(automationQueries.runs(ruleId, filters.result, filters.period, () => since(filters.period)))
   const anchor = useRememberedScroll(`rule-runs:${ruleId}:${filters.result}:${filters.period}`, runs.isSuccess)
   return (
     <div ref={anchor}>
@@ -88,11 +86,8 @@ export function RunLog({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n()
   const location = useLocation()
   const [filters, set] = useFilters()
-  const rules = useQuery({ queryKey: [...automationKeys.list(workspaceId), '', '', ''], queryFn: () => api.listAutomationRules(workspaceId, {}) })
-  const runs = useQuery({
-    queryKey: [...automationKeys.workspaceRuns(workspaceId), filters.rule, filters.result, filters.period],
-    queryFn: () => api.listWorkspaceAutomationRuns(workspaceId, { limit: 100, ruleId: filters.rule || undefined, state: filters.result || undefined, from: since(filters.period) }),
-  })
+  const rules = useQuery(automationQueries.rules(workspaceId))
+  const runs = useQuery(automationQueries.workspaceRuns(workspaceId, filters.rule, filters.result, filters.period, () => since(filters.period)))
   const anchor = useRememberedScroll(`run-log:${workspaceId}:${filters.rule}:${filters.result}:${filters.period}`, runs.isSuccess)
   const from = `${location.pathname}${location.search}`
   const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo
@@ -115,7 +110,7 @@ function Runs({ query, filtered, invalidate, ruleLink }: { query: RunsQuery; fil
   const { t, locale } = useI18n()
   const [open, setOpen] = useState<string | null>(null)
   if (query.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (query.isError) return <p role="alert" className="form-error">{t('automation.error.generic')}</p>
+  if (lostRead(query) || !query.data) return <QueryError query={query} message={t('automation.error.generic')} compact />
   if (query.data.runs.length === 0) return <p className="hint">{filtered ? t('automation.runs.noMatch') : t('automation.history.empty')}</p>
   return (
     <ul className="automation-rules">
@@ -140,7 +135,7 @@ function Runs({ query, filtered, invalidate, ruleLink }: { query: RunsQuery; fil
 function RunSteps({ runId, invalidate }: { runId: string; invalidate: readonly unknown[] }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
-  const detail = useQuery({ queryKey: automationKeys.run(runId), queryFn: () => api.getAutomationRun(runId) })
+  const detail = useQuery(automationQueries.run(runId))
   const retry = useMutation({
     mutationFn: () => api.retryAutomationRun(runId),
     onSuccess: () => {
@@ -163,7 +158,7 @@ function RunSteps({ runId, invalidate }: { runId: string; invalidate: readonly u
         ))}
       </ol>
       {steps.length === 0 ? <p className="hint">{t('automation.history.noSteps')}</p> : null}
-      {steps.some((step) => step.masked) ? <p className="hint">{t('automation.history.maskedCount', { count: String(steps.filter((step) => step.masked).length) })}</p> : null}
+      {steps.some((step) => step.masked) ? <p className="hint">{t('automation.history.maskedCount', { count: steps.filter((step) => step.masked).length })}</p> : null}
       <p className="hint">{canRetry ? t('automation.history.retryHint') : t('automation.history.noRetry')}</p>
       <Button variant="secondary" disabled={!canRetry || retry.isPending} onClick={() => retry.mutate()}>{t('automation.history.retry')}</Button>
       {retry.isError ? <p role="alert" className="form-error">{t('automation.error.generic')}</p> : null}

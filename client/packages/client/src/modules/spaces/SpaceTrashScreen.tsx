@@ -8,7 +8,8 @@ import { Button, Tabs, useConfirm } from '../../design/ui'
 import { notify } from '../../design/notices'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import { useIsMobile } from '../../design/useIsMobile'
-import { queryKeys } from '../../queryKeys'
+import { readAgain } from '../../data/readAgain'
+import { queryKeys } from '../../data/queryKeys'
 import { LoadMore } from '../work/LoadMore'
 import { useAdminAction } from '../admin/useAdminAction'
 import { useSpaceCommand } from './useSpaceCommand'
@@ -122,7 +123,8 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
     const project = rowProjectId(row)
     const keys: Array<readonly unknown[]> = [lifecycleKeys.ticketTrash(workspaceId), lifecycleKeys.ticketArchive(workspaceId)]
     if (project) keys.push(queryKeys.projectTrash(project), queryKeys.projectArchive(project), queryKeys.projectBoard(project))
-    return Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })))
+    // The person's own change: a list whose first read is on its way (a search just typed) may hold what was before.
+    return Promise.all(keys.map((queryKey) => readAgain(queryClient, queryKey)))
   }
 
   /** One call; true when the server did it. A ticket's refusal says which of the two screens it belongs to. */
@@ -146,7 +148,7 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
     const kind = row.kind
     if (kind === 'DOC') return { ok: false, text: t('life.error.generic', { name: rowLabel(row) }) }
     const result = await (action === 'restore' ? run(kind, row.id, 'restore-from-trash', 'TRASHED') : action === 'unarchive' ? run(kind, row.id, 'unarchive', 'ARCHIVED') : run(kind, row.id, 'trash', 'ARCHIVED'))
-    await queryClient.invalidateQueries({ queryKey: lifecycleKeys.archive(workspaceId) })
+    await readAgain(queryClient, lifecycleKeys.archive(workspaceId))
     if (result.ok) return { ok: true }
     if (result.failure === 'changed' || result.failure === 'same' || result.failure === 'gone') return { ok: false, text: t('life.error.changed') }
     if (result.failure === 'forbidden') return { ok: false, text: t('life.error.forbidden') }
@@ -171,7 +173,7 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
     // A Doc's restore may ask for a place and its own dialogs run it: it is never part of a bulk action.
     const doc = items.length === 1 ? items[0] : undefined
     if (doc?.kind === 'DOC' && action === 'restore') {
-      restoreDoc.restore({ id: doc.id, title: doc.doc.title })
+      restoreDoc.restore({ id: doc.id, title: doc.doc.title, projectId: doc.doc.projectId })
       return
     }
     setBusy(true)
@@ -198,8 +200,8 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
       setMessage(failed[0]?.text ?? null)
     } else if (items.length > 1) {
       // Several at once: how many went (the one-item messages name the item, so a count read as a name: "Restored '3'.").
-      if (failed.length === 0) notify({ message: t(action === 'restore' ? 'life.trash.restoredCount' : action === 'unarchive' ? 'life.archive.unarchivedCount' : 'life.archive.trashedCount', { count: String(finished) }) })
-      else setMessage(t('life.trash.partial', { total: String(items.length), ok: String(finished), names: failed.map((item) => rowLabel(item.row)).join(', ') }))
+      if (failed.length === 0) notify({ message: t(action === 'restore' ? 'life.trash.restoredCount' : action === 'unarchive' ? 'life.archive.unarchivedCount' : 'life.archive.trashedCount', { count: finished }) })
+      else setMessage(t('life.trash.partial', { total: items.length, ok: finished, names: failed.map((item) => rowLabel(item.row)).join(', ') }))
     }
     // Those that did not go stay chosen; the rest leave the list.
     setChosen(new Set(failed.map((item) => item.row.key)))
@@ -225,9 +227,9 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
     setWorking(new Map())
     // Whatever the answer, the lists are read again: a refusal means the item is not what the person saw.
     void Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.spaceTrash(workspaceId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.all.favorites }),
+      readAgain(queryClient, queryKeys.spaceTrash(workspaceId)),
+      readAgain(queryClient, queryKeys.space(workspaceId)),
+      readAgain(queryClient, queryKeys.all.favorites),
     ])
     if (finished) {
       setPurgeItem(null)
@@ -299,13 +301,13 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
                 <option value="recent">{t(mode === 'trash' ? 'life.trash.sort.recent' : 'life.archive.sort.recent')}</option>
                 <option value="name">{t('life.trash.sort.name')}</option>
               </select>
-              <small className="field-hint" role="status">{t(data.more.hasNextPage ? 'life.trash.countMore' : 'life.trash.count', { count: String(rows.length) })}</small>
+              <small className="field-hint" role="status">{t(data.more.hasNextPage ? 'life.trash.countMore' : 'life.trash.count', { count: rows.length })}</small>
               {mobile ? <Button type="button" variant="secondary" aria-pressed={selecting} onClick={() => { setSelecting((on) => !on); setChosen(new Set()) }}>{t('life.trash.select')}</Button> : null}
             </div>
             {message ? <p className="board-error" role="alert">{message}</p> : null}
             {choose.length > 0 ? (
-              <div className="life-trash-bar" role="group" aria-label={t('life.trash.selected', { count: String(choose.length) })}>
-                <strong>{t('life.trash.selected', { count: String(choose.length) })}</strong>
+              <div className="life-trash-bar" role="group" aria-label={t('life.trash.selected', { count: choose.length })}>
+                <strong>{t('life.trash.selected', { count: choose.length })}</strong>
                 <span className="row-actions">
                   <Button type="button" variant="secondary" disabled={busy} onClick={() => setChosen(new Set())}>{t('life.trash.clearSelection')}</Button>
                   <Button type="button" disabled={busy} onClick={() => void act(primary, choose)}>{t(mode === 'trash' ? 'life.trash.restore' : 'life.archive.unarchive')}</Button>

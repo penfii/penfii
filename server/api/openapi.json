@@ -10,6 +10,12 @@
     }
   ],
   "components": {
+    "headers": {
+      "RetryAfter": {
+        "description": "Seconds to wait before asking again, at least 1.",
+        "schema": { "type": "integer", "minimum": 1 }
+      }
+    },
     "responses": {
       "DbUnavailable": {
         "description": "db_unavailable: the database could not serve this request right now because of its availability or of contention (a lock not granted in time, a deadlock, no connection to be had, a connection that was lost). It says nothing about the database and gives no retry hint: no Retry-After header and no extra fields. Any operation that reads or writes the database can answer it; try the request again later. It is not the answer to a request that failed for another reason (those stay 4xx or an internal error).",
@@ -45,6 +51,109 @@
       }
     },
     "schemas": {
+      "PrefixCheck": {"type": "object", "required": ["suggestion", "prefix"], "properties": {"suggestion": {"type": ["string", "null"]}, "prefix": {"anyOf": [{"$ref": "#/components/schemas/PrefixStatus"}, {"type": "null"}]}}},
+      "PrefixStatus": {"type": "object", "required": ["value", "valid", "available"], "properties": {"value": {"type": "string"}, "valid": {"type": "boolean"}, "available": {"type": "boolean"}}},
+      "DraftItem": {"type": "object", "required": ["id", "contextKind", "contextId", "conversationId", "threadRootId", "title", "projectId", "preview", "updatedAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "contextKind": {"type": "string"}, "contextId": {"type": "string", "format": "uuid"}, "conversationId": {"type": "string", "format": "uuid"}, "threadRootId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": ["string", "null"]}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "preview": {"type": "string"}, "updatedAt": {"type": "string", "format": "date-time"}}},
+      "FavoriteItem": {"allOf": [{"$ref": "#/components/schemas/SavedRef"}, {"type": "object", "required": ["position", "createdAt", "folderId"], "properties": {"position": {"type": "integer", "format": "int64"}, "createdAt": {"type": "string", "format": "date-time"}, "folderId": {"type": ["string", "null"], "format": "uuid"}}}]},
+      "SavedRef": {"type": "object", "required": ["kind", "targetId", "available", "title", "subtitle", "projectId", "teamId", "viewTarget", "layout", "conversationId", "threadRootId", "messageId"], "properties": {"kind": {"type": "string"}, "targetId": {"type": "string", "format": "uuid"}, "available": {"type": "boolean"}, "title": {"type": ["string", "null"]}, "subtitle": {"type": ["string", "null"]}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "teamId": {"type": ["string", "null"], "format": "uuid"}, "viewTarget": {"type": ["string", "null"]}, "layout": {"type": ["string", "null"]}, "conversationId": {"type": ["string", "null"], "format": "uuid"}, "threadRootId": {"type": ["string", "null"], "format": "uuid"}, "messageId": {"type": ["string", "null"], "format": "uuid"}, "place": {"$ref": "#/components/schemas/MessagePlace"}}},
+      "MessagePlace": {"type": "object", "required": ["kind", "name", "thread"], "properties": {"kind": {"type": "string"}, "name": {"type": ["string", "null"]}, "thread": {"type": "boolean"}}},
+      "LaterItem": {"allOf": [{"$ref": "#/components/schemas/SavedRef"}, {"type": "object", "required": ["id", "note", "state", "version", "createdAt", "updatedAt", "reminder"], "properties": {"id": {"type": "string", "format": "uuid"}, "note": {"type": ["string", "null"]}, "state": {"type": "string"}, "version": {"type": "integer", "format": "int64"}, "createdAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}, "reminder": {"anyOf": [{"$ref": "#/components/schemas/ReminderInfo"}, {"type": "null"}]}}}]},
+      "ReminderInfo": {"type": "object", "required": ["id", "dueAt", "timeZone", "state", "version", "firedAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "dueAt": {"type": "string", "format": "date-time"}, "timeZone": {"type": "string"}, "state": {"type": "string"}, "version": {"type": "integer", "format": "int64"}, "firedAt": {"type": ["string", "null"], "format": "date-time"}}},
+      "OrganizationDirectory": {"type": "object", "required": ["organization", "members"], "properties": {"organization": {"$ref": "#/components/schemas/DirectoryOrganization"}, "members": {"type": "array", "items": {"$ref": "#/components/schemas/DirectoryPerson"}}}},
+      "DirectoryOrganization": {"type": "object", "required": ["id", "name", "timeZone", "memberCount"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "timeZone": {"type": "string"}, "memberCount": {"type": "integer", "format": "int64"}}},
+      "DirectoryPerson": {"type": "object", "required": ["id", "displayName", "username", "email", "organizationId", "organizationName", "affiliation"], "properties": {"id": {"type": "string", "format": "uuid"}, "displayName": {"type": "string"}, "username": {"type": ["string", "null"]}, "email": {"type": "string"}, "organizationId": {"type": "string", "format": "uuid"}, "organizationName": {"type": "string"}, "affiliation": {"type": "array", "items": {"type": "string"}}}},
+      "FileObject": {"type": "object", "required": ["id", "generation", "filename", "byteSize", "mime", "state"], "properties": {"id": {"type": "string", "format": "uuid"}, "generation": {"type": "integer", "format": "int64"}, "filename": {"type": "string"}, "byteSize": {"type": "integer", "format": "int64"}, "mime": {"type": ["string", "null"]}, "state": {"type": "string"}}},
+      "FavoriteFolder": {"type": "object", "required": ["id", "name", "position"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "position": {"type": "integer", "format": "int64"}}},
+      "PushSubscription": {"type": "object", "required": ["id", "endpoint", "label", "userAgent", "createdAt", "lastSuccessAt", "lastFailureAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "endpoint": {"type": "string"}, "label": {"type": ["string", "null"]}, "userAgent": {"type": ["string", "null"]}, "createdAt": {"type": "string", "format": "date-time"}, "lastSuccessAt": {"type": ["string", "null"], "format": "date-time"}, "lastFailureAt": {"type": ["string", "null"], "format": "date-time"}}},
+      "WatchSubscription": {"type": "object", "required": ["targetKind", "targetId", "mode", "watching", "version"], "properties": {"targetKind": {"type": "string"}, "targetId": {"type": "string", "format": "uuid"}, "mode": {"type": "string"}, "watching": {"type": "boolean"}, "version": {"type": "integer", "format": "int64"}}},
+      "InboxPage": {"type": "object", "required": ["items", "nextCursor", "unreadCount", "unreadCapped"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/InboxItem"}}, "nextCursor": {"type": ["string", "null"]}, "unreadCount": {"type": "integer", "format": "int64"}, "unreadCapped": {"type": "boolean"}}},
+      "InboxItem": {"type": "object", "required": ["id", "kind", "state", "snoozedUntil", "archivedAt", "createdAt", "version", "actor", "subject", "params", "link"], "properties": {"id": {"type": "string", "format": "uuid"}, "kind": {"type": "string"}, "state": {"type": "string"}, "snoozedUntil": {"type": ["string", "null"], "format": "date-time"}, "archivedAt": {"type": ["string", "null"], "format": "date-time"}, "createdAt": {"type": "string", "format": "date-time"}, "version": {"type": "integer", "format": "int64"}, "actor": {"type": ["object", "null"], "x-penfii-free-form": true, "description": "Who did it, as the kind of the item has it."}, "subject": {"type": "object", "x-penfii-free-form": true, "description": "What the item is about; its fields depend on `kind`."}, "params": {"type": "object", "x-penfii-free-form": true, "description": "The values of the item's sentence; its fields depend on `kind`."}, "link": {"type": "object", "x-penfii-free-form": true, "description": "Where the item leads; its fields depend on `kind`."}, "place": {"$ref": "#/components/schemas/MessagePlace"}}},
+      "NotificationPreferences": {"allOf": [{"$ref": "#/components/schemas/NotificationSettings"}, {"type": "object", "required": ["version", "dndActive"], "properties": {"version": {"type": "integer", "format": "int64"}, "dndActive": {"type": "boolean"}}}]},
+      "NotificationSettings": {"type": "object", "required": ["level", "dnd", "external"], "properties": {"level": {"type": "string"}, "dnd": {"$ref": "#/components/schemas/DoNotDisturb"}, "external": {"type": "object", "x-penfii-free-form": true, "description": "Stored settings for senders outside the service, as they were saved."}}},
+      "DoNotDisturb": {"type": "object", "required": ["enabled", "schedule", "snoozeUntil"], "properties": {"enabled": {"type": "boolean"}, "schedule": {"anyOf": [{"$ref": "#/components/schemas/DoNotDisturbSchedule"}, {"type": "null"}]}, "snoozeUntil": {"type": ["string", "null"], "format": "date-time"}}},
+      "DoNotDisturbSchedule": {"type": "object", "required": ["days", "start", "end", "timeZone"], "properties": {"days": {"type": "array", "items": {"type": "integer"}}, "start": {"type": "string"}, "end": {"type": "string"}, "timeZone": {"type": "string"}}},
+      "ProjectPermissionMember": {"type": "object", "required": ["userId", "displayName", "role", "source", "canWaiveDependencies", "canManagePins", "designatable"], "properties": {"userId": {"type": "string", "format": "uuid"}, "displayName": {"type": "string"}, "role": {"type": "string"}, "source": {"type": "string", "enum": ["DIRECT"]}, "canWaiveDependencies": {"type": "boolean"}, "canManagePins": {"type": "boolean"}, "designatable": {"type": "boolean"}}},
+      "ProjectPermissions": {"type": "object", "required": ["members", "viaGroups", "teams", "capabilities", "recentChanges"], "properties": {"members": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectPermissionMember"}}, "viaGroups": {"type": "array", "items": {"type": "object", "required": ["groupId", "name", "role", "memberCount"], "properties": {"groupId": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "role": {"type": "string"}, "memberCount": {"type": "integer", "format": "int64"}}}}, "teams": {"type": "array", "items": {"type": "object", "required": ["teamId", "name", "role", "memberCount", "archivedAt"], "properties": {"teamId": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "role": {"type": ["string", "null"]}, "memberCount": {"type": "integer", "format": "int64"}, "archivedAt": {"type": ["string", "null"], "format": "date-time"}}}}, "capabilities": {"type": "array", "items": {"type": "string"}}, "recentChanges": {"type": "array", "items": {"type": "object", "required": ["at", "actorName", "userName", "userId", "before", "after"], "properties": {"at": {"type": "string", "format": "date-time"}, "actorName": {"type": ["string", "null"]}, "userName": {"type": ["string", "null"]}, "userId": {"description": "As recorded with the change."}, "before": {"description": "As recorded with the change."}, "after": {"description": "As recorded with the change."}}}}}},
+      "ProjectDesignation": {"type": "object", "required": ["userId", "canWaiveDependencies", "canManagePins"], "properties": {"userId": {"type": "string", "format": "uuid"}, "canWaiveDependencies": {"type": "boolean"}, "canManagePins": {"type": "boolean"}}},
+      "InboxCommandResult": {"type": "object", "required": ["id", "state", "snoozedUntil", "archivedAt", "version"], "properties": {"id": {"type": "string", "format": "uuid"}, "state": {"type": "string"}, "snoozedUntil": {"type": ["string", "null"], "format": "date-time"}, "archivedAt": {"type": ["string", "null"], "format": "date-time"}, "version": {"type": "integer", "format": "int64"}}},
+      "ChangedCount": {"type": "object", "required": ["changed"], "properties": {"changed": {"type": "integer", "format": "int64"}}},
+      "VapidPublicKey": {"type": "object", "required": ["configured", "publicKey"], "properties": {"configured": {"type": "boolean"}, "publicKey": {"type": ["string", "null"]}}},
+      "PushSubscriptionList": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/PushSubscription"}}}},
+      "WatchSubscriptionList": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/WatchSubscription"}}}},
+      "MutedChannels": {"type": "object", "required": ["channelIds"], "properties": {"channelIds": {"type": "array", "items": {"type": "string", "format": "uuid"}}}},
+      "ChannelMute": {"type": "object", "required": ["channelId", "muted"], "properties": {"channelId": {"type": "string", "format": "uuid"}, "muted": {"type": "boolean"}}},
+      "FavoriteFolderList": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/FavoriteFolder"}}}},
+      "FavoriteFolderDeleted": {"type": "object", "required": ["movedToTopLevel"], "properties": {"movedToTopLevel": {"type": "integer", "format": "int64"}}},
+      "ProjectView": {"type": "object", "required": ["id", "projectId", "targetKind", "teamId", "name", "layout", "scope", "ownerId", "definition", "version", "canEdit", "createdAt", "updatedAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "targetKind": {"type": "string"}, "teamId": {"type": ["string", "null"], "format": "uuid"}, "name": {"type": "string"}, "layout": {"type": "string"}, "scope": {"type": "string"}, "ownerId": {"type": "string", "format": "uuid"}, "definition": {"type": "object", "x-penfii-free-form": true, "description": "The saved View definition as stored: filter, group, sort and display. An older version of it is still read."}, "missingLabelGroupId": {"type": "string", "format": "uuid"}, "missingPlanningIds": {"type": "array", "items": {"type": "string", "format": "uuid"}}, "version": {"type": "integer", "format": "int64"}, "canEdit": {"type": "boolean"}, "createdAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}}},
+      "SprintClosePreview": {"type": "object", "required": ["sprintId", "sprintVersion", "done", "canceled", "unfinished", "targets", "defaultTargetId"], "properties": {"sprintId": {"type": "string", "format": "uuid"}, "sprintVersion": {"type": "integer", "format": "int64"}, "done": {"type": "array", "items": {"$ref": "#/components/schemas/TicketRef"}}, "canceled": {"type": "array", "items": {"$ref": "#/components/schemas/TicketRef"}}, "unfinished": {"type": "array", "items": {"$ref": "#/components/schemas/TicketRef"}}, "targets": {"type": "array", "items": {"$ref": "#/components/schemas/SprintTarget"}}, "defaultTargetId": {"type": ["string", "null"], "format": "uuid"}}},
+      "SprintTarget": {"type": "object", "required": ["id", "name", "state", "startsOn"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "state": {"type": "string"}, "startsOn": {"type": "string", "format": "date"}}},
+      "SprintResults": {"type": "object", "required": ["sprint", "baselineCount", "baselineRecordedAt", "results"], "properties": {"sprint": {"$ref": "#/components/schemas/Sprint"}, "baselineCount": {"type": ["integer", "null"], "format": "int64"}, "baselineRecordedAt": {"type": ["string", "null"], "format": "date-time"}, "results": {"type": "array", "items": {"$ref": "#/components/schemas/SprintResult"}}}},
+      "SprintResult": {"type": "object", "required": ["ticket", "outcome", "carriedTo", "carriedFrom", "needsNextAssignment", "inBaseline", "assignedAt", "endedAt"], "properties": {"ticket": {"$ref": "#/components/schemas/TicketRef"}, "outcome": {"type": ["string", "null"]}, "carriedTo": {"anyOf": [{"$ref": "#/components/schemas/SprintTarget"}, {"type": "null"}]}, "carriedFrom": {"anyOf": [{"$ref": "#/components/schemas/SprintTarget"}, {"type": "null"}]}, "needsNextAssignment": {"type": "boolean"}, "inBaseline": {"type": "boolean"}, "assignedAt": {"type": "string", "format": "date-time"}, "endedAt": {"type": ["string", "null"], "format": "date-time"}}},
+      "ProjectPins": {"type": "object", "required": ["canManage", "pins"], "properties": {"canManage": {"type": "boolean"}, "pins": {"type": "array", "items": {"$ref": "#/components/schemas/PinItem"}}}},
+      "PinItem": {"type": "object", "required": ["id", "kind", "title", "url", "ticket", "doc", "position", "pinnedBy", "createdAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "kind": {"type": "string"}, "title": {"type": "string"}, "url": {"type": ["string", "null"]}, "ticket": {"anyOf": [{"$ref": "#/components/schemas/TicketRef"}, {"type": "null"}]}, "doc": {"anyOf": [{"$ref": "#/components/schemas/DocRef"}, {"type": "null"}]}, "position": {"type": "integer", "format": "int64"}, "pinnedBy": {"type": "string", "format": "uuid"}, "createdAt": {"type": "string", "format": "date-time"}}},
+      "DocRef": {"type": "object", "required": ["id", "title"], "properties": {"id": {"type": "string", "format": "uuid"}, "title": {"type": "string"}}},
+      "TicketDependencies": {"type": "object", "required": ["ticketId", "blockedBy", "blocks", "related", "canEdit", "canWaive"], "properties": {"ticketId": {"type": "string", "format": "uuid"}, "blockedBy": {"type": "array", "items": {"$ref": "#/components/schemas/DependencyEdge"}}, "blocks": {"type": "array", "items": {"$ref": "#/components/schemas/DependencyEdge"}}, "related": {"type": "array", "items": {"$ref": "#/components/schemas/DependencyEdge"}}, "canEdit": {"type": "boolean"}, "canWaive": {"type": "boolean"}}},
+      "DependencyEdge": {"type": "object", "required": ["id", "ticket", "stateName", "stateCategory", "satisfied", "createdAt", "kind", "waived", "waiveReason", "predecessorCanceled", "needsReview"], "properties": {"id": {"type": "string", "format": "uuid"}, "ticket": {"$ref": "#/components/schemas/TicketRef"}, "stateName": {"type": "string"}, "stateCategory": {"type": "string"}, "satisfied": {"type": "boolean"}, "createdAt": {"type": "string", "format": "date-time"}, "kind": {"type": "string"}, "waived": {"type": "boolean"}, "waiveReason": {"type": ["string", "null"]}, "predecessorCanceled": {"type": "boolean"}, "needsReview": {"type": "boolean"}}},
+      "DocPage": {"type": "object", "required": ["id", "workspaceId", "projectId", "parentId", "title", "visibility", "scopeProjectId", "scopeTeamId", "position", "contentMd", "revisionNo", "fullWidth", "latestVersionNo", "hasUnversionedChanges", "materializedAt", "updatedAt", "updatedBy", "createdBy", "myRole", "rights"], "properties": {"id": {"type": "string", "format": "uuid"}, "workspaceId": {"type": "string", "format": "uuid"}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": "string"}, "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]}, "scopeProjectId": {"type": ["string", "null"], "format": "uuid"}, "scopeTeamId": {"type": ["string", "null"], "format": "uuid"}, "position": {"type": "integer"}, "contentMd": {"type": "string"}, "revisionNo": {"type": "integer", "format": "int64"}, "createdRevisionNo": {"type": "integer", "format": "int64"}, "fullWidth": {"type": "boolean"}, "latestVersionNo": {"type": ["integer", "null"]}, "hasUnversionedChanges": {"type": "boolean"}, "materializedAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}, "updatedBy": {"type": ["string", "null"], "format": "uuid"}, "createdBy": {"type": "string", "format": "uuid"}, "myRole": {"type": ["string", "null"], "enum": ["MANAGER", "EDITOR", "VIEWER", null]}, "rights": {"type": "object", "required": ["edit", "manage"], "properties": {"edit": {"type": "boolean"}, "manage": {"type": "boolean"}}}, "trash": {"$ref": "#/components/schemas/DocTrash"}}},
+      "DocTrash": {"type": "object", "required": ["trashedAt", "trashedBy", "canRestore", "canPurge", "restoreBlocked", "restorePages", "restoreTo", "needsPlace", "purgeAt"], "properties": {"trashedAt": {"type": ["string", "null"], "format": "date-time"}, "trashedBy": {"type": ["object", "null"], "required": ["id", "name"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}}}, "canRestore": {"type": "boolean"}, "canPurge": {"type": "boolean"}, "restoreBlocked": {"type": ["string", "null"], "enum": ["project_archived", null]}, "restorePages": {"type": "integer", "format": "int64"}, "restoreTo": {"type": ["object", "null"], "required": ["parentId", "title"], "properties": {"parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": ["string", "null"]}}}, "needsPlace": {"type": "boolean"}, "purgeAt": {"type": "null"}}},
+      "DocNode": {"type": "object", "required": ["id", "parentId", "title", "position", "visibility", "projectId", "updatedAt", "rights"], "properties": {"id": {"type": "string", "format": "uuid"}, "parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": "string"}, "position": {"type": "integer"}, "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "updatedAt": {"type": "string", "format": "date-time"}, "rights": {"type": "object", "required": ["edit", "manage"], "properties": {"edit": {"type": "boolean"}, "manage": {"type": "boolean"}}}}},
+      "DocTree": {"type": "object", "required": ["nodes"], "properties": {"nodes": {"type": "array", "items": {"$ref": "#/components/schemas/DocNode"}}}},
+      "DocMovePlan": {"type": "object", "required": ["pages", "fromProjectId", "toProjectId", "changesProject", "newParentId"], "properties": {"pages": {"type": "integer", "format": "int64"}, "fromProjectId": {"type": ["string", "null"], "format": "uuid"}, "toProjectId": {"type": ["string", "null"], "format": "uuid"}, "changesProject": {"type": "boolean"}, "newParentId": {"type": ["string", "null"], "format": "uuid"}}},
+      "DocMovePreview": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}, "plan": {"$ref": "#/components/schemas/DocMovePlan"}, "code": {"type": "string"}, "message": {"type": "string"}}},
+      "DocMoved": {"type": "object", "required": ["ok", "plan"], "properties": {"ok": {"type": "boolean"}, "plan": {"$ref": "#/components/schemas/DocMovePlan"}}},
+      "DocOk": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+      "DocParticipant": {"type": "object", "required": ["userId", "name", "role"], "properties": {"userId": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "role": {"type": "string", "enum": ["MANAGER", "EDITOR", "VIEWER"]}}},
+      "DocComment": {"type": "object", "required": ["id", "pageId", "authorId", "authorName", "bodyMd", "version", "createdAt", "editedAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "pageId": {"type": "string", "format": "uuid"}, "authorId": {"type": "string", "format": "uuid"}, "authorName": {"type": "string"}, "bodyMd": {"type": "string"}, "version": {"type": "integer", "format": "int64"}, "createdAt": {"type": "string", "format": "date-time"}, "editedAt": {"type": ["string", "null"], "format": "date-time"}, "attachments": {"type": "array", "items": {"$ref": "#/components/schemas/MessageAttachment"}}}},
+      "DocCommentPage": {"type": "object", "required": ["items", "nextCursor"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/DocComment"}}, "nextCursor": {"type": ["string", "null"]}}},
+      "DocTemplate": {"type": "object", "required": ["id", "name", "createdBy", "version"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "createdBy": {"type": "string", "format": "uuid"}, "version": {"type": "integer", "format": "int64"}}},
+      "TicketReference": {"type": "object", "required": ["sourceKind", "sourceId", "title", "context", "updatedAt"], "properties": {"sourceKind": {"type": "string", "enum": ["DOC"]}, "sourceId": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "context": {"type": "object", "required": ["projectId"], "properties": {"projectId": {"type": ["string", "null"], "format": "uuid"}, "parentTitlePath": {"type": "array", "items": {"type": "string"}}}}, "updatedAt": {"type": "string", "format": "date-time"}}},
+      "TicketReferencePage": {"type": "object", "required": ["items", "nextCursor"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/TicketReference"}}, "nextCursor": {"type": ["string", "null"]}}},
+      "DocBackrefItem": {"type": "object", "required": ["sourceKind", "sourceId", "title", "context", "updatedAt"], "properties": {"sourceKind": {"type": "string", "enum": ["DOC", "TICKET"]}, "key": {"type": "string"}, "sourceId": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "context": {"type": "object", "required": ["projectId"], "properties": {"projectId": {"type": ["string", "null"], "format": "uuid"}, "parentTitlePath": {"type": "array", "items": {"type": "string"}}}}, "updatedAt": {"type": "string", "format": "date-time"}}},
+      "DocBackrefPage": {"type": "object", "required": ["items", "nextCursor", "count"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/DocBackrefItem"}}, "nextCursor": {"type": ["string", "null"]}, "count": {"type": "integer", "format": "int64"}}},
+      "DocRecentItem": {"type": "object", "required": ["docId", "title", "projectId", "projectName", "path", "pathTruncated", "lastAt", "kinds"], "properties": {"docId": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "projectName": {"type": ["string", "null"]}, "path": {"type": "array", "items": {"type": "object", "required": ["id", "title"], "properties": {"id": {"type": "string", "format": "uuid"}, "title": {"type": "string"}}}}, "pathTruncated": {"type": "boolean"}, "lastAt": {"type": "string", "format": "date-time"}, "kinds": {"type": "array", "items": {"type": "object", "required": ["kind", "at"], "properties": {"kind": {"type": "string", "enum": ["VIEWED", "EDITED", "COMMENTED"]}, "at": {"type": "string", "format": "date-time"}}}}}},
+      "DocRecentPage": {"type": "object", "required": ["items", "nextCursor", "recording"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/DocRecentItem"}}, "nextCursor": {"type": ["string", "null"]}, "recording": {"type": "boolean"}}},
+      "DocHomeProject": {"type": "object", "required": ["projectId", "name", "docCount", "latest", "keyDocs"], "properties": {"projectId": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "docCount": {"type": "integer", "format": "int64"}, "latest": {"type": ["object", "null"], "required": ["docId", "title", "at"], "properties": {"docId": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "at": {"type": "string", "format": "date-time"}}}, "keyDocs": {"type": "array", "items": {"type": "object", "required": ["pinId", "docId", "title"], "properties": {"pinId": {"type": "string", "format": "uuid"}, "docId": {"type": "string", "format": "uuid"}, "title": {"type": "string"}}}}}},
+      "DocHome": {"type": "object", "required": ["projects", "unassigned"], "properties": {"projects": {"type": "array", "items": {"$ref": "#/components/schemas/DocHomeProject"}}, "unassigned": {"type": ["object", "null"], "required": ["docCount", "latest"], "properties": {"docCount": {"type": "integer", "format": "int64"}, "latest": {"type": ["object", "null"], "required": ["docId", "title", "at"], "properties": {"docId": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "at": {"type": "string", "format": "date-time"}}}}}}},
+      "WorkflowDefinition": {"type": "object", "required": ["projectId", "version", "mode", "states", "transitions", "canManage", "draft"], "properties": {"projectId": {"type": "string", "format": "uuid"}, "version": {"type": "integer", "format": "int64"}, "mode": {"type": "string", "enum": ["FLEXIBLE", "CONTROLLED"]}, "states": {"type": "array", "items": {"$ref": "#/components/schemas/WorkflowState"}}, "transitions": {"type": "array", "items": {"$ref": "#/components/schemas/WorkflowTransition"}}, "canManage": {"type": "boolean"}, "draft": {"anyOf": [{"$ref": "#/components/schemas/WorkflowDraft"}, {"type": "null"}]}}},
+      "WorkflowTransition": {"type": "object", "required": ["id", "name", "fromStatusId", "toStatusId", "typeIds", "hierarchyKinds", "rules", "position"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "fromStatusId": {"type": ["string", "null"], "format": "uuid"}, "toStatusId": {"type": "string", "format": "uuid"}, "typeIds": {"type": ["array", "null"], "items": {"type": "string", "format": "uuid"}}, "hierarchyKinds": {"type": ["array", "null"], "items": {"type": "string"}}, "rules": {"type": "array", "items": {"$ref": "#/components/schemas/WorkflowRule"}}, "position": {"type": "integer"}}},
+      "WorkflowDraft": {"type": "object", "required": ["baseVersion", "body", "updatedAt"], "properties": {"baseVersion": {"type": "integer", "format": "int64"}, "body": {"$ref": "#/components/schemas/WorkflowDraftBody"}, "updatedAt": {"type": "string", "format": "date-time"}}},
+      "WorkflowDraftBody": {"type": "object", "required": ["mode", "transitions"], "properties": {"mode": {"type": "string", "enum": ["FLEXIBLE", "CONTROLLED"]}, "transitions": {"type": "array", "items": {"$ref": "#/components/schemas/WorkflowDraftTransition"}}}},
+      "WorkflowDraftTransition": {"type": "object", "required": ["id", "name", "fromStatusId", "toStatusId", "typeIds", "hierarchyKinds", "rules"], "properties": {"id": {"type": ["string", "null"], "format": "uuid"}, "name": {"type": "string"}, "fromStatusId": {"type": ["string", "null"], "format": "uuid"}, "toStatusId": {"type": "string", "format": "uuid"}, "typeIds": {"type": ["array", "null"], "items": {"type": "string", "format": "uuid"}}, "hierarchyKinds": {"type": ["array", "null"], "items": {"type": "string"}}, "rules": {"type": "array", "items": {"$ref": "#/components/schemas/WorkflowRule"}}}},
+      "WorkflowValidation": {"type": "object", "required": ["version", "valid", "errors", "warnings", "impact"], "properties": {"version": {"type": "integer", "format": "int64"}, "valid": {"type": "boolean"}, "errors": {"type": "array", "items": {"$ref": "#/components/schemas/WorkflowIssue"}}, "warnings": {"type": "array", "items": {"$ref": "#/components/schemas/WorkflowWarning"}}, "impact": {"$ref": "#/components/schemas/WorkflowImpact"}}},
+      "WorkflowIssue": {"type": "object", "required": ["code", "message", "transitionIndex", "ruleIndex"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "transitionIndex": {"type": ["integer", "null"], "format": "int64"}, "ruleIndex": {"type": ["integer", "null"], "format": "int64"}}},
+      "WorkflowWarning": {"type": "object", "required": ["code", "message", "details"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "details": {"type": "object", "x-penfii-free-form": true, "description": "What the warning is about; its fields depend on `code`."}}},
+      "WorkflowImpact": {"type": "object", "required": ["added", "removed", "changed", "states"], "properties": {"added": {"type": "integer", "format": "int64"}, "removed": {"type": "integer", "format": "int64"}, "changed": {"type": "integer", "format": "int64"}, "states": {"type": "array", "items": {"$ref": "#/components/schemas/WorkflowStateImpact"}}}},
+      "WorkflowStateImpact": {"type": "object", "required": ["id", "name", "tickets", "pathsOutBefore", "pathsOutAfter"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "tickets": {"type": "integer", "format": "int64"}, "pathsOutBefore": {"type": "integer", "format": "int64"}, "pathsOutAfter": {"type": "integer", "format": "int64"}}},
+      "WorkflowRule": {"description": "One rule of a transition, as read.", "oneOf": [{"type": "object", "required": ["kind", "atLeast"], "properties": {"kind": {"type": "string", "enum": ["ROLE"]}, "atLeast": {"type": "string"}}}, {"type": "object", "required": ["kind", "userIds"], "properties": {"kind": {"type": "string", "enum": ["USERS"]}, "userIds": {"type": "array", "items": {"type": "string", "format": "uuid"}}}}, {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string", "enum": ["ASSIGNEE"]}}}, {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string", "enum": ["CREATOR"]}}}, {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string", "enum": ["REQUESTER"]}}}, {"type": "object", "required": ["kind", "fields", "reason", "comment"], "properties": {"kind": {"type": "string", "enum": ["INPUT"]}, "fields": {"type": "array", "items": {"type": "string"}}, "reason": {"type": "boolean"}, "comment": {"type": "boolean"}}}, {"type": "object", "required": ["kind", "field", "op", "value"], "properties": {"kind": {"type": "string", "enum": ["FIELD"]}, "field": {"type": "string"}, "op": {"type": "string"}, "value": {}}}, {"type": "object", "required": ["kind", "statusId", "negate"], "properties": {"kind": {"type": "string", "enum": ["WAS_IN_STATE"]}, "statusId": {"type": "string", "format": "uuid"}, "negate": {"type": "boolean"}}}, {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string", "enum": ["CHILDREN_FINISHED"]}}}, {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string", "enum": ["NO_OPEN_BLOCKERS"]}}}]},
+      "WorkflowStateChanged": {"type": "object", "required": ["version", "state"], "properties": {"version": {"type": "integer", "format": "int64"}, "state": {"$ref": "#/components/schemas/WorkflowState"}}},
+      "WorkflowVersion": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "format": "int64"}}},
+      "TicketComment": {"type": "object", "required": ["version", "id", "ticketId", "authorId", "authorName", "bodyMd", "createdAt", "editedAt", "attachments", "canEdit", "canDelete"], "properties": {"version": {"type": "integer", "format": "int64"}, "id": {"type": "string", "format": "uuid"}, "ticketId": {"type": "string", "format": "uuid"}, "authorId": {"type": "string", "format": "uuid"}, "authorName": {"type": ["string", "null"]}, "bodyMd": {"type": "string"}, "createdAt": {"type": "string", "format": "date-time"}, "editedAt": {"type": ["string", "null"], "format": "date-time"}, "attachments": {"type": "array", "items": {"$ref": "#/components/schemas/TicketAttachment"}}, "canEdit": {"type": "boolean"}, "canDelete": {"type": "boolean"}}},
+      "FieldChange": {"type": "object", "required": ["field", "from", "to"], "properties": {"field": {"type": "string"}, "from": {"description": "The value before, as a person reads it: a string, a list of strings, or null."}, "to": {"description": "The value after, in the same form as `from`."}}},
+      "TicketActivity": {"type": "object", "required": ["id", "ticketId", "revisionNo", "activityKind", "actorUserId", "actorName", "data", "changes", "occurredAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "ticketId": {"type": "string", "format": "uuid"}, "revisionNo": {"type": ["integer", "null"], "format": "int64"}, "activityKind": {"type": "string"}, "actorUserId": {"type": ["string", "null"], "format": "uuid"}, "actorName": {"type": ["string", "null"]}, "data": {"type": "object", "x-penfii-free-form": true, "description": "What the entry is about; its fields depend on `activityKind`."}, "via": {"type": "string", "description": "The AI app that did it for the person; absent without one."}, "changes": {"type": "array", "items": {"$ref": "#/components/schemas/FieldChange"}}, "occurredAt": {"type": "string", "format": "date-time"}}},
+      "ActivityPage": {"type": "object", "required": ["items", "nextCursor"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/TicketActivity"}}, "nextCursor": {"type": ["string", "null"]}}},
+      "RevisionSummary": {"type": "object", "required": ["revisionNo", "actorUserId", "actorName", "recordedAt", "changedFields", "restoreSourceRevisionNo"], "properties": {"revisionNo": {"type": "integer", "format": "int64"}, "actorUserId": {"type": ["string", "null"], "format": "uuid"}, "actorName": {"type": ["string", "null"]}, "recordedAt": {"type": "string", "format": "date-time"}, "changedFields": {"type": "array", "items": {"type": "string"}}, "restoreSourceRevisionNo": {"type": ["integer", "null"], "format": "int64"}, "via": {"type": "string", "description": "The AI app that did it for the person; absent without one."}}},
+      "RevisionPage": {"type": "object", "required": ["items", "nextBefore"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/RevisionSummary"}}, "nextBefore": {"type": ["integer", "null"], "format": "int64"}}},
+      "RestorableField": {"type": "object", "required": ["field", "applicable", "reason"], "properties": {"field": {"type": "string"}, "applicable": {"type": "boolean"}, "reason": {"type": ["string", "null"]}}},
+      "RevisionDetail": {"type": "object", "required": ["revisionNo", "currentRevisionNo", "actorUserId", "actorName", "recordedAt", "restoreSourceRevisionNo", "changesFromPrevious", "changesToCurrent", "restorable"], "properties": {"revisionNo": {"type": "integer", "format": "int64"}, "currentRevisionNo": {"type": "integer", "format": "int64"}, "actorUserId": {"type": ["string", "null"], "format": "uuid"}, "actorName": {"type": ["string", "null"]}, "recordedAt": {"type": "string", "format": "date-time"}, "restoreSourceRevisionNo": {"type": ["integer", "null"], "format": "int64"}, "changesFromPrevious": {"type": "array", "items": {"$ref": "#/components/schemas/FieldChange"}}, "changesToCurrent": {"type": "array", "items": {"$ref": "#/components/schemas/FieldChange"}}, "restorable": {"type": "array", "items": {"$ref": "#/components/schemas/RestorableField"}}}},
+      "TransitionBlocked": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}},
+      "TransitionInputState": {"type": "object", "required": ["field", "hasValue", "current"], "properties": {"field": {"type": "string"}, "hasValue": {"type": "boolean"}, "current": {"description": "The value now, when the field has one that can be shown."}}},
+      "TransitionOption": {"type": "object", "required": ["transitionId", "name", "toStatusId", "allowed", "blocked", "inputs", "reasonRequired", "commentRequired"], "properties": {"transitionId": {"type": ["string", "null"], "format": "uuid"}, "name": {"type": ["string", "null"]}, "toStatusId": {"type": "string", "format": "uuid"}, "allowed": {"type": "boolean"}, "blocked": {"anyOf": [{"$ref": "#/components/schemas/TransitionBlocked"}, {"type": "null"}]}, "inputs": {"type": "array", "items": {"$ref": "#/components/schemas/TransitionInputState"}}, "reasonRequired": {"type": "boolean"}, "commentRequired": {"type": "boolean"}}},
+      "TransitionOptions": {"type": "object", "required": ["fromStatusId", "mode", "workflowVersion", "ticketRevisionNo", "options"], "properties": {"fromStatusId": {"type": "string", "format": "uuid"}, "mode": {"type": "string", "enum": ["FLEXIBLE", "CONTROLLED"]}, "workflowVersion": {"type": "integer", "format": "int64"}, "ticketRevisionNo": {"type": "integer", "format": "int64"}, "options": {"type": "array", "items": {"$ref": "#/components/schemas/TransitionOption"}}}},
+      "ProjectMember": {"type": "object", "required": ["userId", "displayName"], "properties": {"userId": {"type": "string", "format": "uuid"}, "displayName": {"type": "string"}}},
+      "ScopeProject": {"type": "object", "required": ["id", "name", "canEdit"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "canEdit": {"type": "boolean"}}},
+      "ScopedTicket": {"allOf": [{"$ref": "#/components/schemas/Ticket"}, {"type": "object", "required": ["projectName", "channelName", "stateName", "stateCategory", "watching"], "properties": {"projectName": {"type": "string"}, "channelName": {"type": ["string", "null"]}, "stateName": {"type": "string"}, "stateCategory": {"type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "DONE", "CANCELED"]}, "watching": {"type": "boolean"}}}]},
+      "ScopeDataset": {"type": "object", "required": ["projects", "tickets", "truncated"], "properties": {"projects": {"type": "array", "items": {"$ref": "#/components/schemas/ScopeProject"}}, "tickets": {"type": "array", "items": {"$ref": "#/components/schemas/ScopedTicket"}}, "truncated": {"type": "boolean"}}},
+      "BulkItemResult": {"type": "object", "required": ["ticketId", "key", "ok", "code", "message"], "properties": {"ticketId": {"type": "string", "format": "uuid"}, "key": {"type": ["string", "null"]}, "ok": {"type": "boolean"}, "code": {"type": ["string", "null"]}, "message": {"type": ["string", "null"]}}},
+      "BulkResult": {"type": "object", "required": ["total", "succeeded", "failed", "items"], "properties": {"total": {"type": "integer", "format": "int64"}, "succeeded": {"type": "integer", "format": "int64"}, "failed": {"type": "integer", "format": "int64"}, "items": {"type": "array", "items": {"$ref": "#/components/schemas/BulkItemResult"}}}},
+      "MoveOption": {"type": "object", "required": ["id", "name"], "properties": {"id": {"type": ["string", "null"], "format": "uuid"}, "name": {"type": "string"}}},
+      "MoveNeed": {"type": "object", "required": ["kind", "sourceId", "name", "options", "suggested", "ticketKeys"], "properties": {"kind": {"type": "string"}, "sourceId": {"type": ["string", "null"], "format": "uuid"}, "name": {"type": "string"}, "options": {"type": "array", "items": {"$ref": "#/components/schemas/MoveOption"}}, "suggested": {"type": ["string", "null"], "format": "uuid"}, "ticketKeys": {"type": "array", "items": {"type": "string"}}}},
+      "MoveLoss": {"type": "object", "required": ["kind", "ticketKey", "name"], "properties": {"kind": {"type": "string"}, "ticketKey": {"type": "string"}, "name": {"type": ["string", "null"]}}},
+      "MovedRef": {"type": "object", "required": ["id", "oldKey", "newKey", "title"], "properties": {"id": {"type": "string", "format": "uuid"}, "oldKey": {"type": "string"}, "newKey": {"type": "string"}, "title": {"type": "string"}}},
+      "MoveTicketResult": {"type": "object", "required": ["dryRun", "sourceProjectId", "targetProjectId", "tickets", "needs", "loss", "notes", "ticket"], "properties": {"dryRun": {"type": "boolean"}, "sourceProjectId": {"type": "string", "format": "uuid"}, "targetProjectId": {"type": "string", "format": "uuid"}, "tickets": {"type": "array", "items": {"$ref": "#/components/schemas/MovedRef"}}, "needs": {"type": "array", "items": {"$ref": "#/components/schemas/MoveNeed"}}, "loss": {"type": "array", "items": {"$ref": "#/components/schemas/MoveLoss"}}, "notes": {"type": "array", "items": {"type": "string"}}, "ticket": {"anyOf": [{"$ref": "#/components/schemas/Ticket"}, {"type": "null"}]}}},
+      "DocActivityItem": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["CREATED", "EDITED", "COMMENTED", "VERSION"]}, "docId": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "projectName": {"type": ["string", "null"]}, "actorId": {"type": ["string", "null"], "format": "uuid"}, "actorName": {"type": ["string", "null"]}, "at": {"type": "string", "format": "date-time"}, "firstAt": {"type": "string", "format": "date-time"}, "count": {"type": "integer"}, "detail": {"type": "object", "properties": {"commentId": {"type": "string", "format": "uuid"}, "versionNo": {"type": "integer"}}}, "via": {"type": ["string", "null"], "description": "The AI app it was done through; null without one, and once the call is no longer logged (365 days by default)."}}, "required": ["kind", "docId", "title", "projectId", "projectName", "actorId", "actorName", "at", "firstAt", "count", "detail", "via"]},
+      "DocActivity": {"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/DocActivityItem"}}, "nextCursor": {"type": ["string", "null"]}}, "required": ["items", "nextCursor"]},
+      "DocVersionSummary": {"type": "object", "properties": {"versionNo": {"type": "integer"}, "title": {"type": "string"}, "sourceRevisionNo": {"type": "integer"}, "createdBy": {"type": "string", "format": "uuid"}, "createdByName": {"type": "string"}, "createdAt": {"type": "string", "format": "date-time"}, "isCurrent": {"type": "boolean"}, "via": {"type": ["string", "null"], "description": "The AI app it was done through; null without one, and once the call is no longer logged (365 days by default)."}}, "required": ["versionNo", "title", "sourceRevisionNo", "createdBy", "createdByName", "createdAt", "isCurrent", "via"]},
+      "DocVersionList": {"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/DocVersionSummary"}}, "nextBefore": {"type": ["integer", "null"]}}, "required": ["items", "nextBefore"]},
       "PlanningDeletePreview": {
         "type": "object",
         "required": [
@@ -355,8 +464,8 @@
               "null"
             ]
           },
-          "paramsResolved": {},
-          "resultRefs": {},
+          "paramsResolved": { "x-penfii-free-form": true, "description": "The action's parameters as the rule wrote them: their shape depends on the action." },
+          "resultRefs": { "x-penfii-free-form": true, "description": "What the action reports it made: the shape depends on the action." },
           "masked": {
             "type": "boolean",
             "description": "The step names a ticket or channel the viewer may not read: paramsResolved is null and resultRefs is empty."
@@ -381,7 +490,7 @@
               "$ref": "#/components/schemas/AutomationRunStep"
             }
           },
-          "conditionResult": {},
+          "conditionResult": { "x-penfii-free-form": true, "description": "The rule's own condition tree with what each part found." },
           "canRetry": {
             "type": "boolean"
           }
@@ -433,8 +542,8 @@
           "field": {
             "type": "string"
           },
-          "before": {},
-          "after": {}
+          "before": { "x-penfii-free-form": true, "description": "The values the example event changes, by the field's name." },
+          "after": { "x-penfii-free-form": true, "description": "The values the example event changes, by the field's name." }
         },
         "additionalProperties": false
       },
@@ -457,7 +566,7 @@
           "kind": {
             "type": "string"
           },
-          "params": {},
+          "params": { "x-penfii-free-form": true, "description": "The action's parameters: their shape depends on the action." },
           "problem": {
             "type": [
               "string",
@@ -492,7 +601,7 @@
           },
           "branches": {
             "type": "array",
-            "items": {}
+            "items": { "x-penfii-free-form": true, "description": "Which way each branch of the rule went: the shape follows the rule's definition." }
           },
           "actions": {
             "type": "array",
@@ -505,6 +614,11 @@
               "string",
               "null"
             ]
+          },
+          "noteCode": {
+            "type": "string",
+            "description": "Which sentence `note` is; absent without a note or for one with no code.",
+            "x-known-values": ["choose_ticket", "ticket_out_of_scope", "trigger_filter", "not_a_target", "current_values"]
           }
         }
       },
@@ -909,6 +1023,7 @@
         }
       },
       "AutomationDefinition": {
+        "x-penfii-free-form": true,
         "type": "object",
         "description": "The rule JSON (schema 1): trigger, branches with conditions and actions, scope and settings. See docs/automation.md.",
         "additionalProperties": true
@@ -978,6 +1093,16 @@
           },
           "message": {
             "type": "string"
+          },
+          "textCode": {
+            "type": "string",
+            "description": "Which sentence `message` is. A client shows its own text for a code it knows and `message` for one it does not.",
+            "x-known-values": ["unreadable", "schema_version", "max_depth", "no_branch", "too_many_branches", "else_with_condition", "else_unused", "no_action", "unknown_action", "bad_target", "params_not_object", "no_format", "format_value", "mention", "search_limit", "search_context", "search_missing", "too_many_actions", "transition_event", "unknown_event", "every_hours", "weekdays", "month_day", "due_days", "button_label", "max_targets", "one_target", "variable_name", "time_format", "time_zone_missing", "time_zone_invalid", "condition_depth", "empty_group", "too_many_comparisons", "unknown_field", "operator_field", "changed_needs_event", "changes_of_event_only", "before_needs_event", "operator_no_value", "value_missing", "unknown_variable", "types_differ", "value_unfit", "text_too_long", "approver_inactive", "no_project", "unknown_project", "admin_other_projects", "project_admin", "unknown_channel", "channel_archived", "admin_outside_channels", "disclosure_not_approved", "admin_disclosure", "unknown_time_zone", "not_approved", "assignee_not_member", "assignee_outside_project"]
+          },
+          "textValues": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "The values in the sentence, by name."
           }
         }
       },
@@ -2129,45 +2254,7 @@
           }
         }
       },
-      "WorkflowState": {
-        "type": "object",
-        "required": [
-          "id",
-          "projectId",
-          "name",
-          "category",
-          "position",
-          "isInitial"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "projectId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "name": {
-            "type": "string"
-          },
-          "category": {
-            "type": "string"
-          },
-          "position": {
-            "type": "integer"
-          },
-          "isInitial": {
-            "type": "boolean"
-          },
-          "wipLimit": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        }
-      },
+      "WorkflowState": {"type": "object", "required": ["id", "projectId", "name", "category", "position", "isInitial", "wipLimit"], "properties": {"id": {"type": "string", "format": "uuid"}, "projectId": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "category": {"type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "DONE", "CANCELED"]}, "position": {"type": "integer"}, "isInitial": {"type": "boolean"}, "wipLimit": {"type": ["integer", "null"]}}},
       "ProjectPlanning": {
         "type": "object",
         "required": [
@@ -2193,72 +2280,7 @@
           }
         }
       },
-      "Sprint": {
-        "type": "object",
-        "required": [
-          "id",
-          "projectId",
-          "name",
-          "state",
-          "startsOn",
-          "endsOn",
-          "version"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "projectId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "name": {
-            "type": "string"
-          },
-          "goal": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The Sprint goal: Markdown, at most 500 characters (markup counts)."
-          },
-          "state": {
-            "type": "string"
-          },
-          "startsOn": {
-            "type": "string",
-            "format": "date"
-          },
-          "endsOn": {
-            "type": "string",
-            "format": "date"
-          },
-          "version": {
-            "type": "integer"
-          },
-          "startedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "endedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "timeZone": {
-            "type": "string"
-          },
-          "estimateUnit": {
-            "type": "string"
-          }
-        }
-      },
+      "Sprint": {"type": "object", "required": ["id", "projectId", "name", "goal", "state", "startsOn", "endsOn", "version", "startedAt", "endedAt", "timeZone", "estimateUnit"], "properties": {"id": {"type": "string", "format": "uuid"}, "projectId": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "goal": {"type": ["string", "null"], "description": "The Sprint goal: Markdown, at most 500 characters (markup counts)."}, "state": {"type": "string"}, "startsOn": {"type": "string", "format": "date"}, "endsOn": {"type": "string", "format": "date"}, "version": {"type": "integer", "format": "int64"}, "startedAt": {"type": ["string", "null"], "format": "date-time"}, "endedAt": {"type": ["string", "null"], "format": "date-time"}, "timeZone": {"type": "string"}, "estimateUnit": {"type": "string"}}},
       "Milestone": {
         "type": "object",
         "required": [
@@ -2349,78 +2371,55 @@
             "properties": {
               "accessVersion": {
                 "type": "string"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The web session that asked. Present only in an answer to a session cookie."
               }
             }
           }
         ]
       },
-      "User": {
+      "WorkspaceStorage": {
         "type": "object",
-        "required": [
-          "id",
-          "email",
-          "displayName"
-        ],
+        "required": ["measuredAt", "files", "limits"],
         "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
+          "measuredAt": { "type": "string", "format": "date-time" },
+          "files": {
+            "type": "object",
+            "required": ["totalCount", "totalBytes", "byUse"],
+            "properties": {
+              "totalCount": { "type": "integer" },
+              "totalBytes": { "type": "integer" },
+              "byUse": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["use", "count", "bytes"],
+                  "properties": {
+                    "use": { "type": "string", "enum": ["MESSAGE", "TICKET", "DOC", "UNBOUND", "REMOVED_PENDING"] },
+                    "count": { "type": "integer" },
+                    "bytes": { "type": "integer" }
+                  }
+                }
+              }
+            }
           },
-          "email": {
-            "type": "string"
-          },
-          "displayName": {
-            "type": "string"
-          },
-          "locale": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "timeZone": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "emailVerifiedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "jobTitle": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "statusEmoji": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "statusText": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "statusClearAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "hasAvatar": {
-            "type": "boolean"
+          "limits": {
+            "type": "object",
+            "required": ["fileMaxBytes", "messageFileMaxCount", "messageFileMaxBytes", "ticketTrashDays", "spaceCleanupDays"],
+            "properties": {
+              "fileMaxBytes": { "type": ["integer", "null"] },
+              "messageFileMaxCount": { "type": ["integer", "null"] },
+              "messageFileMaxBytes": { "type": ["integer", "null"] },
+              "ticketTrashDays": { "type": ["integer", "null"] },
+              "spaceCleanupDays": { "type": ["integer", "null"] }
+            }
           }
         }
       },
+      "User": {"type": "object", "required": ["id", "email", "displayName"], "properties": {"id": {"type": "string", "format": "uuid"}, "email": {"type": "string"}, "displayName": {"type": "string"}, "locale": {"type": ["string", "null"]}, "timeZone": {"type": ["string", "null"]}, "emailVerifiedAt": {"type": ["string", "null"], "format": "date-time"}, "jobTitle": {"type": ["string", "null"]}, "statusEmoji": {"type": ["string", "null"]}, "statusText": {"type": ["string", "null"]}, "statusClearAt": {"type": ["string", "null"], "format": "date-time"}, "hasAvatar": {"type": "boolean"}, "avatarRevision": {"type": "integer", "format": "int64"}}},
       "WorkspacePerson": {
         "type": "object",
         "required": [
@@ -2444,6 +2443,7 @@
           "statusText": { "type": ["string", "null"] },
           "statusClearAt": { "type": ["string", "null"], "format": "date-time" },
           "hasAvatar": { "type": "boolean" },
+          "avatarRevision": { "type": "integer", "format": "int64", "minimum": 0, "description": "Version of the profile photo; grows with every upload and removal." },
           "teams": {
             "type": "array",
             "items": {
@@ -2468,6 +2468,10 @@
           "apiVersion": {
             "type": "string",
             "const": "penfii.chat.v1"
+          },
+          "mcpUrl": {
+            "type": "string",
+            "description": "The address an AI app connects to; present only when the MCP gateway is on."
           },
           "features": {
             "type": "array",
@@ -2502,6 +2506,13 @@
       },
       "Workspace": {
         "type": "object",
+        "required": [
+          "id",
+          "name",
+          "timeZone",
+          "role",
+          "createdAt"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -2567,8 +2578,8 @@
           },
           "emailStatus": {
             "type": "string",
-            "enum": ["NOT_CONFIGURED", "SENT", "FAILED"],
-            "description": "The e-mail delivery of the link, separate from the invitation itself. NOT_CONFIGURED: the server sends no e-mail (copy the link). FAILED never means the invitation failed; the link works."
+            "enum": ["NOT_CONFIGURED", "SENT", "FAILED", "PENDING"],
+            "description": "The e-mail delivery of the link, separate from the invitation itself. NOT_CONFIGURED: the server sends no e-mail (copy the link). PENDING: the mail server has not answered yet; the send goes on and the invitation list shows the result. FAILED never means the invitation failed; the link works."
           },
           "emailError": {
             "type": "string",
@@ -2612,6 +2623,10 @@
       },
       "AcceptInvitation": {
         "type": "object",
+        "required": [
+          "user",
+          "workspaceId"
+        ],
         "properties": {
           "user": {
             "$ref": "#/components/schemas/User"
@@ -2628,6 +2643,14 @@
       },
       "Team": {
         "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "name",
+          "archivedAt",
+          "description",
+          "departmentId"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -2670,6 +2693,20 @@
       },
       "Project": {
         "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "ticketPrefix",
+          "name",
+          "estimateUnit",
+          "archivedAt",
+          "archivedBy",
+          "createdAt",
+          "teamIds",
+          "participating",
+          "canManage",
+          "canEdit"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -2735,6 +2772,21 @@
       },
       "Channel": {
         "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "name",
+          "description",
+          "topic",
+          "visibility",
+          "teamId",
+          "projectId",
+          "allowMemberInvites",
+          "archivedAt",
+          "archivedBy",
+          "role",
+          "unreadCount"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -2812,6 +2864,18 @@
       },
       "DirectMessage": {
         "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "userIds",
+          "createdAt",
+          "lastMessageSeq",
+          "lastChangeSeq",
+          "peers",
+          "lastMessagePreview",
+          "lastMessageAt",
+          "unreadCount"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -2866,6 +2930,12 @@
       },
       "Space": {
         "type": "object",
+        "required": [
+          "teams",
+          "projects",
+          "channels",
+          "dms"
+        ],
         "properties": {
           "teams": {
             "type": "array",
@@ -2895,6 +2965,11 @@
       },
       "ReadState": {
         "type": "object",
+        "required": [
+          "generation",
+          "readThroughSeq",
+          "manualUnreadFromSeq"
+        ],
         "properties": {
           "generation": {
             "type": "integer"
@@ -2912,6 +2987,18 @@
       },
       "Conversation": {
         "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "kind",
+          "lastMessageSeq",
+          "lastChangeSeq",
+          "replayFloorSeq",
+          "createdAt",
+          "channel",
+          "memberIds",
+          "read"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -2965,6 +3052,10 @@
       },
       "Reaction": {
         "type": "object",
+        "required": [
+          "emoji",
+          "userIds"
+        ],
         "properties": {
           "emoji": {
             "type": "string"
@@ -2980,6 +3071,25 @@
       },
       "Message": {
         "type": "object",
+        "required": [
+          "id",
+          "conversationId",
+          "streamSeq",
+          "authorId",
+          "authorDisplayName",
+          "authorKind",
+          "threadRootId",
+          "replyToId",
+          "version",
+          "bodyMd",
+          "deleted",
+          "createdAt",
+          "editedAt",
+          "replyCount",
+          "lastReplyAt",
+          "reactions",
+          "attachments"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -3071,6 +3181,12 @@
       },
       "MessageVersion": {
         "type": "object",
+        "required": [
+          "version",
+          "bodyMd",
+          "changedBy",
+          "recordedAt"
+        ],
         "properties": {
           "version": {
             "type": "integer"
@@ -3166,6 +3282,10 @@
       },
       "MessageHistory": {
         "type": "object",
+        "required": [
+          "messageId",
+          "versions"
+        ],
         "properties": {
           "messageId": {
             "type": "string",
@@ -3181,6 +3301,11 @@
       },
       "ReactionState": {
         "type": "object",
+        "required": [
+          "messageId",
+          "emoji",
+          "userIds"
+        ],
         "properties": {
           "messageId": {
             "type": "string",
@@ -3200,6 +3325,14 @@
       },
       "ConversationChange": {
         "type": "object",
+        "required": [
+          "conversationId",
+          "changeSeq",
+          "messageId",
+          "messageVersion",
+          "changeKind",
+          "occurredAt"
+        ],
         "properties": {
           "conversationId": {
             "type": "string",
@@ -3229,6 +3362,17 @@
       },
       "Draft": {
         "type": "object",
+        "required": [
+          "id",
+          "contextKind",
+          "contextId",
+          "generation",
+          "version",
+          "consumedVersion",
+          "state",
+          "payload",
+          "updatedAt"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -3255,6 +3399,8 @@
             "type": "string"
           },
           "payload": {
+            "x-penfii-free-form": true,
+            "description": "Whatever the client keeps of an unsent text: the server does not read it.",
             "type": "object"
           },
           "updatedAt": {
@@ -3482,6 +3628,12 @@
       },
       "ChannelMember": {
         "type": "object",
+        "required": [
+          "userId",
+          "displayName",
+          "role",
+          "joinedAt"
+        ],
         "properties": {
           "userId": {
             "type": "string",
@@ -4785,7 +4937,8 @@
           },
           "hasAvatar": {
             "type": "boolean"
-          }
+          },
+          "avatarRevision": { "type": "integer", "format": "int64", "minimum": 0, "description": "Version of the profile photo; grows with every upload and removal." }
         },
         "required": [
           "userId",
@@ -5581,7 +5734,7 @@
           "teamId": { "type": ["string", "null"], "format": "uuid" },
           "teamName": { "type": ["string", "null"] },
           "teamStatus": { "type": ["string", "null"], "enum": ["ACTIVE", "ARCHIVED", "GONE", null], "description": "The invited Team's state now; null when the invitation names no Team." },
-          "emailStatus": { "type": ["string", "null"], "enum": ["NOT_CONFIGURED", "SENT", "FAILED", null], "description": "The last e-mail delivery of the link; null when none was recorded (an invitation from before e-mail delivery existed). It never changes status." },
+          "emailStatus": { "type": ["string", "null"], "enum": ["NOT_CONFIGURED", "SENT", "FAILED", "PENDING", null], "description": "The last e-mail delivery of the link; PENDING while it is being sent; a send whose result was never recorded reads as FAILED after 150 s; null when none was recorded (an invitation from before e-mail delivery existed). It never changes status." },
           "emailAttemptedAt": { "type": ["string", "null"], "format": "date-time" },
           "emailError": { "type": ["string", "null"], "description": "A fixed short phrase saying why a FAILED delivery failed." }
         },
@@ -5655,6 +5808,8 @@
             "format": "uuid"
           },
           "data": {
+            "x-penfii-free-form": true,
+            "description": "What one action records about itself: the keys differ by action code.",
             "type": "object",
             "additionalProperties": true
           },
@@ -5917,6 +6072,24 @@
       "Readiness": {
         "type": "object",
         "properties": {
+          "receipts": {
+            "type": "object",
+            "description": "The event receipts behind `checks.workers`; absent when the process keeps no reading.",
+            "properties": {
+              "oldestWaitingSeconds": { "type": ["integer", "null"], "description": "Null when nothing is waiting." },
+              "dead": { "type": "integer", "description": "Receipts a consumer gave up on." },
+              "takenAt": { "type": "string", "format": "date-time" },
+              "consumers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": { "consumer": { "type": "string" }, "oldestWaitingSeconds": { "type": "integer" } },
+                  "required": ["consumer", "oldestWaitingSeconds"]
+                }
+              }
+            },
+            "required": ["oldestWaitingSeconds", "dead", "takenAt", "consumers"]
+          },
           "searchIndex": {
             "type": "object",
             "description": "The last comparison of the document counts of the search index with PostgreSQL, made every 10 minutes; absent when there is none. It does not change `status`.",
@@ -5971,7 +6144,8 @@
                   "disabled"
                 ],
                 "description": "The object storage answered a metadata request within 2 seconds (`unavailable` marks the instance degraded; `disabled` when no storage is configured)."
-              }
+              },
+              "workers": { "type": "string", "enum": ["ok", "degraded", "unknown"], "description": "How far the event consumers are behind; absent when the process keeps no reading. `degraded` marks the instance degraded." }
             },
             "required": [
               "database",
@@ -6196,6 +6370,7 @@
           "role"
         ],
         "properties": {
+          "expectedRole": {"type": ["string", "null"], "enum": ["MANAGER", "MEMBER", null], "description": "The role the client had read; null: none (PFI-239). A role changed since is refused with 409 version_conflict. Absent compares nothing."},
           "role": {
             "type": "string",
             "enum": [
@@ -6220,6 +6395,7 @@
           "role"
         ],
         "properties": {
+          "expectedRole": {"type": ["string", "null"], "enum": ["ADMIN", "EDITOR", "VIEWER", null], "description": "The role the client had read; null: none (PFI-239). A role changed since is refused with 409 version_conflict. Absent compares nothing."},
           "role": {
             "$ref": "#/components/schemas/ProjectRole"
           }
@@ -6258,6 +6434,17 @@
       },
       "Webhook": {
         "type": "object",
+        "required": [
+          "id",
+          "channelId",
+          "name",
+          "authMode",
+          "actorId",
+          "actorDisplayName",
+          "revoked",
+          "createdAt",
+          "rotatedAt"
+        ],
         "properties": {
           "id": { "type": "string", "format": "uuid" },
           "channelId": { "type": "string", "format": "uuid" },
@@ -6633,7 +6820,23 @@
     "/v1/session/logout": {
       "post": {
         "summary": "Revoke the session cookie",
+        "description": "Ends the session of the cookie and the Web Push subscription of its browser, and clears the cookie. With `sessionId` it does so only when the cookie is that session, still live or already revoked: a sign-out that could not reach the server is finished later without touching a session made since. For any other session it answers 204 and leaves the cookie alone (no `Set-Cookie`).",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "sessionId": { "type": "string", "format": "uuid" }
+                }
+              }
+            }
+          }
+        },
         "responses": {
+          "400": { "description": "the body is not the optional `{sessionId}` object" },
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "204": {
             "description": "cleared"
@@ -6865,6 +7068,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -6985,10 +7189,7 @@
             "description": "The user",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/User"}
               }
             }
           },
@@ -7047,10 +7248,14 @@
       "get": {
         "summary": "Profile photo of a person who shares a workspace with the caller",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "v", "in": "query", "required": false, "schema": { "type": "integer", "format": "int64" }, "description": "The person's avatarRevision. When it is the current one the answer may be cached for a day (immutable)." },
+          { "name": "If-None-Match", "in": "header", "required": false, "schema": { "type": "string" } }
         ],
         "responses": {
-      "503": { "$ref": "#/components/responses/DbUnavailable" }, "200": { "description": "image bytes" },
+      "503": { "$ref": "#/components/responses/DbUnavailable" }, "200": { "description": "image bytes", "headers": { "ETag": { "schema": { "type": "string" }, "description": "\"a{avatarRevision}\"" }, "Cache-Control": { "schema": { "type": "string" } }, "Vary": { "schema": { "type": "string" }, "description": "Cookie" } } },
+        "304": { "description": "The caller has this version already (If-None-Match)." },
+        "400": {"description": "A query parameter that is not known or not a number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
         "404": {"description": "Not available: no photo, or a person who shares no Workspace with the caller.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}} }
       }
     },
@@ -7594,7 +7799,7 @@
     },
     "/v1/workspaces/{id}/departments/{department_id}": {
       "patch": {
-        "summary": "Rename a department or move it under another. Workspace owner or admin only.",
+        "summary": "Rename a department or move it under another. Workspace owner or admin only. Leaving `parentId` out moves the department to the top level, as null does.",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
           { "name": "department_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -7606,6 +7811,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "expected": {"type": "object", "description": "The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before.", "properties": {"name": {"type": "string"}, "parentId": {"type": ["string", "null"], "format": "uuid"}}, "additionalProperties": false},
                   "name": { "type": "string" },
                   "parentId": { "type": ["string", "null"], "format": "uuid" }
                 },
@@ -7616,6 +7822,7 @@
           }
         },
         "responses": {
+          "409": { "description": "version_conflict: a value named in `expected` was changed since it was read", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
             "description": "updated",
@@ -7759,9 +7966,11 @@
         ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "timeZone": { "type": "string" } }, "additionalProperties": false } } }
+          "content": { "application/json": { "schema": { "type": "object", "properties": {
+                  "expected": {"type": "object", "description": "The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before.", "properties": {"name": {"type": "string"}, "timeZone": {"type": "string"}}, "additionalProperties": false}, "name": { "type": "string" }, "timeZone": { "type": "string" } }, "additionalProperties": false } } }
         },
         "responses": {
+          "409": { "description": "version_conflict: a value named in `expected` was changed since it was read", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": { "description": "updated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Workspace" } } } },
           "400": { "description": "validation" },
@@ -7780,9 +7989,11 @@
         ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "description": { "type": ["string", "null"] } }, "additionalProperties": false } } }
+          "content": { "application/json": { "schema": { "type": "object", "properties": {
+                  "expected": {"type": "object", "description": "The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before.", "properties": {"name": {"type": "string"}, "description": {"type": ["string", "null"]}}, "additionalProperties": false}, "name": { "type": "string" }, "description": { "type": ["string", "null"] } }, "additionalProperties": false } } }
         },
         "responses": {
+          "409": { "description": "version_conflict: a value named in `expected` was changed since it was read", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": { "description": "updated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Team" } } } },
           "400": { "description": "validation" },
@@ -10896,10 +11107,7 @@
             "description": "Workflow: version, mode, active states, transitions, canManage and (admins) the caller's draft",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WorkflowDefinition"}
               }
             }
           }
@@ -10962,10 +11170,7 @@
             "description": "The saved draft",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WorkflowDraft"}
               }
             }
           }
@@ -11046,10 +11251,7 @@
             "description": "Validation report: valid, errors, warnings, impact",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WorkflowValidation"}
               }
             }
           }
@@ -11118,10 +11320,7 @@
             "description": "The new definition",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WorkflowDefinition"}
               }
             }
           },
@@ -11211,15 +11410,12 @@
             "description": "Created state",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WorkflowStateChanged"}
               }
             }
           },
           "409": {
-            "description": "Workflow version conflict",
+            "description": "Workflow version conflict, or the name is another live State's (409 state_name_taken; case and surrounding spaces ignored)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11304,15 +11500,12 @@
             "description": "Updated state",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WorkflowStateChanged"}
               }
             }
           },
           "409": {
-            "description": "Workflow version conflict",
+            "description": "Workflow version conflict, or the name is another live State's (409 state_name_taken; case and surrounding spaces ignored)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11367,10 +11560,7 @@
             "description": "New workflow version",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WorkflowVersion"}
               }
             }
           },
@@ -11472,13 +11662,7 @@
             "description": "Visible active project tickets",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/Ticket"}}
               }
             }
           }
@@ -11653,13 +11837,7 @@
             "description": "Recent visible activity",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/TicketActivity"}}
               }
             }
           }
@@ -11930,10 +12108,7 @@
             "description": "History: revision metadata and changed field names, newest first. `nextBefore` continues the list. Raw snapshots are never returned.",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/RevisionPage"}
               }
             }
           }
@@ -11960,13 +12135,7 @@
             "description": "Ticket comments; each carries its attachments (empty while the Ticket is not live) and what the requester may do with it (canEdit, canDelete)",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/TicketComment"}}
               }
             }
           }
@@ -12019,12 +12188,7 @@
             "description": "Created comment",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["bodyMd", "version"],
-                  "properties": { "bodyMd": { "type": "string" }, "version": { "type": "integer" } },
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/TicketComment"}
               }
             }
           },
@@ -12258,13 +12422,7 @@
             "description": "Active project labels",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/TicketLabel"}}
               }
             }
           }
@@ -12314,10 +12472,7 @@
             "description": "Created project label",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/TicketLabel"}
               }
             }
           }
@@ -13026,10 +13181,7 @@
             "description": "One revision compared with its previous revision and the current Ticket, with restorable fields",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/RevisionDetail"}
               }
             }
           }
@@ -13072,10 +13224,7 @@
             "description": "Ticket Activity, newest first, with readable field changes. `nextCursor` continues the list.",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ActivityPage"}
               }
             }
           }
@@ -13114,10 +13263,7 @@
             "description": "Options: transitionId (null = free move), name, toStatusId, allowed, blocked {code,message}, inputs [{field,hasValue,current}], reasonRequired, commentRequired",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/TransitionOptions"}
               }
             }
           }
@@ -14188,13 +14334,7 @@
             "description": "Direct children the caller can see",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/Ticket"}}
               }
             }
           }
@@ -14221,13 +14361,7 @@
             "description": "Active workspace members who can be assigned",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectMember"}}
               }
             }
           }
@@ -14254,13 +14388,7 @@
             "description": "Active ticket types of the project",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/TicketType"}}
               }
             }
           }
@@ -14379,10 +14507,7 @@
             "description": "{suggestion, prefix:{value,valid,available}}",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/PrefixCheck"}
               }
             }
           }
@@ -14532,7 +14657,7 @@
             "description": "Shared Views and the caller's personal Views",
             "content": {
               "application/json": {
-                "schema": {"type": "array", "items": {"type": "object", "additionalProperties": true}}
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectView"}}
               }
             }
           }
@@ -14565,10 +14690,7 @@
             "description": "Created View",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ProjectView"}
               }
             }
           },
@@ -14668,10 +14790,7 @@
             "description": "Updated View",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ProjectView"}
               }
             }
           },
@@ -14810,10 +14929,7 @@
             "description": "Predecessors and successors the viewer can see",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/TicketDependencies"}
               }
             }
           }
@@ -14846,10 +14962,7 @@
             "description": "Dependencies of the waiting Ticket",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/TicketDependencies"}
               }
             }
           },
@@ -15805,10 +15918,7 @@
             "description": "TicketDependencies after the waiver",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/TicketDependencies"}
               }
             }
           },
@@ -15896,10 +16006,7 @@
             "description": "TicketDependencies after the waiver is lifted",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/TicketDependencies"}
               }
             }
           },
@@ -15989,13 +16096,7 @@
             "description": "The caller's own Views for a Team or the Workspace",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectView"}}
               }
             }
           },
@@ -16029,10 +16130,7 @@
             "description": "Created View (always personal)",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ProjectView"}
               }
             }
           },
@@ -16177,10 +16275,7 @@
             "description": "The Tickets of the scope the caller can see, each with its Project, Channel and State (ScopeDataset). At most 1000; truncated says so",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ScopeDataset"}
               }
             }
           },
@@ -16237,10 +16332,7 @@
             "description": "BulkResult: every Ticket with ok/code/message. A failure on one never hides or undoes another",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/BulkResult"}
               }
             }
           },
@@ -16315,10 +16407,7 @@
             "description": "What closing would do: done, canceled, unfinished (only Tickets the caller can see), targets and the default target",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/SprintClosePreview"}
               }
             }
           },
@@ -16367,10 +16456,7 @@
             "description": "Recorded participation: each Task with outcome, carriedTo/carriedFrom, inBaseline, needsNextAssignment. Works for open and closed Sprints",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/SprintResults"}
               }
             }
           },
@@ -16408,13 +16494,7 @@
             "description": "The caller's Favorites; targets the caller can no longer open are omitted",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/FavoriteItem"}}
               }
             }
           }
@@ -16439,10 +16519,7 @@
             "description": "The Favorite (saving again keeps its place)",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/FavoriteItem"}
               }
             }
           },
@@ -16535,13 +16612,7 @@
             "description": "Favorites in the new order",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/FavoriteItem"}}
               }
             }
           }
@@ -16621,13 +16692,7 @@
             "description": "The caller's Later cards",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/LaterItem"}}
               }
             }
           }
@@ -16652,10 +16717,7 @@
             "description": "The card (the same object keeps one active card)",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/LaterItem"}
               }
             }
           },
@@ -16737,10 +16799,7 @@
             "description": "Updated card. DONE or ARCHIVED never completes the object",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/LaterItem"}
               }
             }
           },
@@ -16843,10 +16902,7 @@
             "description": "Shared Pins the caller may see (ProjectPins)",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ProjectPins"}
               }
             }
           }
@@ -16871,10 +16927,7 @@
             "description": "Pins after adding",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ProjectPins"}
               }
             }
           },
@@ -17060,13 +17113,7 @@
             "description": "The caller's unsent messages in the Workspace, newest first (DraftItem[]). Drafts of conversations the caller can no longer write to are left out",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/DraftItem"}}
               }
             }
           }
@@ -17125,10 +17172,7 @@
             "description": "Designation after the change. Only a direct EDITOR can hold one; it does not widen visibility",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ProjectDesignation"}
               }
             }
           },
@@ -17393,10 +17437,7 @@
             "description": "Items (state, snoozedUntil, archivedAt), nextCursor, unreadCount (the count stops at 100; archived and snoozed items are not counted) and unreadCapped",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/InboxPage"}
               }
             }
           }
@@ -17432,10 +17473,7 @@
             "description": "The item's new state and version",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/InboxCommandResult"}
               }
             }
           },
@@ -17506,10 +17544,7 @@
             "description": "How many items changed",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ChangedCount"}
               }
             }
           }
@@ -17553,10 +17588,7 @@
             "description": "mode AUTO, EXPLICIT, OPT_OUT or NONE, and watching",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           }
@@ -17582,10 +17614,7 @@
             "description": "The subscription",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           },
@@ -17621,10 +17650,7 @@
             "description": "The subscription",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           },
@@ -17662,10 +17688,7 @@
             "description": "mode AUTO, EXPLICIT, OPT_OUT or NONE, and watching",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           }
@@ -17691,10 +17714,7 @@
             "description": "The subscription",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           },
@@ -17730,10 +17750,7 @@
             "description": "The subscription",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           },
@@ -17771,10 +17788,7 @@
             "description": "mode AUTO, EXPLICIT, OPT_OUT or NONE, and watching",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           }
@@ -17800,10 +17814,7 @@
             "description": "The subscription",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           },
@@ -17839,10 +17850,7 @@
             "description": "The subscription",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscription"}
               }
             }
           },
@@ -17893,10 +17901,7 @@
             "description": "items",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/WatchSubscriptionList"}
               }
             }
           }
@@ -17914,10 +17919,7 @@
             "description": "Preferences and version",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/NotificationPreferences"}
               }
             }
           }
@@ -17933,10 +17935,7 @@
             "description": "Saved preferences",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/NotificationPreferences"}
               }
             }
           },
@@ -17996,10 +17995,7 @@
             "description": "channelIds",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/MutedChannels"}
               }
             }
           }
@@ -18017,10 +18013,7 @@
             "description": "configured and publicKey",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/VapidPublicKey"}
               }
             }
           }
@@ -18038,10 +18031,7 @@
             "description": "items",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/PushSubscriptionList"}
               }
             }
           }
@@ -18084,10 +18074,7 @@
             "description": "the subscription",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/PushSubscription"}
               }
             }
           }
@@ -18502,10 +18489,7 @@
             "description": "muted",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ChannelMute"}
               }
             }
           },
@@ -18541,10 +18525,7 @@
             "description": "muted",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ChannelMute"}
               }
             }
           }
@@ -18572,10 +18553,7 @@
             "description": "The Reminder",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ReminderInfo"}
               }
             }
           },
@@ -18688,10 +18666,7 @@
             "description": "members, viaGroups, viaTeams, capabilities, recentChanges",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/ProjectPermissions"}
               }
             }
           },
@@ -18739,10 +18714,7 @@
             "description": "items",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/FavoriteFolderList"}
               }
             }
           }
@@ -18768,10 +18740,7 @@
             "description": "The folder",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/FavoriteFolder"}
               }
             }
           },
@@ -18884,10 +18853,7 @@
             "description": "The folder",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/FavoriteFolder"}
               }
             }
           },
@@ -18942,10 +18908,7 @@
             "description": "movedToTopLevel",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/FavoriteFolderDeleted"}
               }
             }
           }
@@ -19085,7 +19048,7 @@
         "responses": {
           "200": {
             "description": "The file, as `POST /v1/workspaces/{id}/files` answers it (state QUARANTINED or AVAILABLE while the checks run, REJECTED when its type is refused)",
-            "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } }
+            "content": { "application/json": { "schema": {"$ref": "#/components/schemas/FileObject"} } }
           },
           "400": {
             "description": "The size does not match what the upload was started with, or is outside the limit",
@@ -19218,10 +19181,7 @@
             "description": "The finished file",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/FileObject"}
               }
             }
           },
@@ -19402,10 +19362,7 @@
             "description": "The organization and its members",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/OrganizationDirectory"}
               }
             }
           },
@@ -19444,6 +19401,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "expected": {"type": "object", "description": "The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before.", "properties": {"description": {"type": ["string", "null"]}}, "additionalProperties": false},
                   "visibility": {
                     "type": "string",
                     "enum": [
@@ -19464,15 +19422,13 @@
           }
         },
         "responses": {
+          "409": { "description": "version_conflict: a value named in `expected` was changed since it was read", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
             "description": "The channel",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/Channel"}
               }
             }
           },
@@ -19543,10 +19499,7 @@
             "description": "The upload",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/FileObject"}
               }
             }
           },
@@ -19593,10 +19546,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocTree"}
               }
             }
           }
@@ -19781,12 +19731,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["contentMd"],
-                  "properties": { "contentMd": { "type": "string" } },
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocPage"}
               }
             }
           },
@@ -19822,10 +19767,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocPage"}
               }
             }
           },
@@ -20555,10 +20497,7 @@
           "description": "ok",
           "content": {
             "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": true
-              }
+              "schema": {"$ref": "#/components/schemas/DocMovePreview"}
             }
           }
         },
@@ -20641,10 +20580,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocMoved"}
               }
             }
           },
@@ -20812,10 +20748,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocPage"}
               }
             }
           },
@@ -20917,7 +20850,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {"type": "array", "items": {"type": "object", "additionalProperties": true}}
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/DocParticipant"}}
               }
             }
           },
@@ -20953,7 +20886,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {"type": "array", "items": {"type": "object", "additionalProperties": true}}
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/DocParticipant"}}
               }
             }
           },
@@ -21075,10 +21008,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocCommentPage"}
               }
             }
           },
@@ -21114,12 +21044,7 @@
             "description": "The comment",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["bodyMd", "version"],
-                  "properties": { "bodyMd": { "type": "string" }, "version": { "type": "integer" } },
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocComment"}
               }
             }
           },
@@ -21306,10 +21231,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocOk"}
               }
             }
           },
@@ -21367,7 +21289,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {"type": "array", "items": {"type": "object", "additionalProperties": true}}
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/DocTemplate"}}
               }
             }
           }
@@ -21393,10 +21315,7 @@
             "description": "The template",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocTemplate"}
               }
             }
           },
@@ -21618,7 +21537,7 @@
           },
           "400": { "description": "Invalid JSON, legacy document or request larger than 1 MiB" },
           "401": { "description": "Authentication required" },
-          "429": { "description": "Rate limited" },
+          "429": { "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } }, "description": "Rate limited" },
           "503": { "$ref": "#/components/responses/DbUnavailable" }
         }
       }
@@ -21796,10 +21715,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocBackrefPage"}
               }
             }
           }
@@ -21843,10 +21759,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/TicketReferencePage"}
               }
             }
           },
@@ -22371,10 +22284,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocVersionList"}
               }
             }
           },
@@ -22410,10 +22320,7 @@
             "description": "Created",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/DocVersionSummary"}
               }
             }
           },
@@ -22509,12 +22416,7 @@
             "description": "ok",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["contentMd"],
-                  "properties": { "contentMd": { "type": "string" } },
-                  "additionalProperties": true
-                }
+                "schema": {"allOf": [{"$ref": "#/components/schemas/DocVersionSummary"}, {"type": "object", "required": ["contentMd"], "properties": {"contentMd": {"type": "string"}}}]}
               }
             }
           },
@@ -22806,6 +22708,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -22890,6 +22793,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -22993,6 +22897,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23076,6 +22981,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23200,6 +23106,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23271,6 +23178,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23343,6 +23251,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23520,6 +23429,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23673,6 +23583,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23798,6 +23709,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23880,6 +23792,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -23951,6 +23864,7 @@
             }
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate_limited",
             "content": {
               "application/json": {
@@ -25178,6 +25092,7 @@
             "description": "MCP is not enabled, or unknown modern method (-32601)"
           },
           "429": {
+            "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
             "description": "rate limited, or too many open subscription streams for this grant"
           }
         }
@@ -26358,7 +26273,7 @@
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "projectId", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }],
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
-          "200": { "description": "Home data", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "200": { "description": "Home data", "content": { "application/json": { "schema": {"$ref": "#/components/schemas/DocHome"} } } },
           "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         },
@@ -26372,7 +26287,7 @@
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "projectId", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }, { "name": "kind", "in": "query", "required": false, "schema": { "type": "string", "enum": ["VIEWED", "EDITED", "COMMENTED"] } }, { "name": "cursor", "in": "query", "required": false, "schema": { "type": "string" } }, { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 50 } }],
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
-          "200": { "description": "items, nextCursor and recording (whether the caller's openings are being recorded now)", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "200": { "description": "items, nextCursor and recording (whether the caller's openings are being recorded now)", "content": { "application/json": { "schema": {"$ref": "#/components/schemas/DocRecentPage"} } } },
           "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         },
@@ -26386,7 +26301,7 @@
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "projectId", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }, { "name": "kind", "in": "query", "required": false, "schema": { "type": "string", "enum": ["CREATED", "EDITED", "COMMENTED", "VERSION"] } }, { "name": "cursor", "in": "query", "required": false, "schema": { "type": "string" } }, { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 50 } }],
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
-          "200": { "description": "items and nextCursor", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "200": { "description": "items and nextCursor", "content": { "application/json": { "schema": {"$ref": "#/components/schemas/DocActivity"} } } },
           "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         },
@@ -27137,7 +27052,7 @@
         },
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
-          "200": { "description": "the Project pins", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "200": { "description": "the Project pins", "content": { "application/json": { "schema": {"$ref": "#/components/schemas/ProjectPins"} } } },
           "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "not allowed to manage pins", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
@@ -27201,7 +27116,7 @@
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
             "description": "ok",
-            "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } }
+            "content": { "application/json": { "schema": {"$ref": "#/components/schemas/DocOk"} } }
           },
           "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "not allowed to manage or move the page", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -28784,6 +28699,26 @@
         ]
       }
     },
+    "/v1/workspaces/{id}/storage": {
+      "get": {
+        "operationId": "getWorkspaceStorage",
+        "summary": "What the Workspace's files take",
+        "description": "Owners and admins only (403 for anyone else). Finished uploads and removed files whose object is not deleted yet, each counted once: used in a Doc before a Ticket before a message, then those nothing uses. Sizes are the uploaded bytes; the database and the disks are the server operator's (`admin-cli storage-report`).",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "measured now",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkspaceStorage" } } }
+          },
+          "401": { "description": "not signed in" },
+          "403": { "description": "not an owner or admin" },
+          "404": { "description": "not a member of this Workspace" },
+          "503": { "$ref": "#/components/responses/DbUnavailable" }
+        }
+      }
+    },
     "/v1/workspaces/{id}/ticket-trash": {
       "get": {
         "operationId": "listWorkspaceTicketTrash",
@@ -30356,13 +30291,7 @@
             "description": "Active workspace members who can be assigned",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                }
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectMember"}}
               }
             }
           },
@@ -30474,7 +30403,7 @@
           "400": { "description": "The body is not an object with text and an optional format, the format is not plain or markdown, the text is empty or cannot be converted, or the body is too large", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Unknown credential, bad signature, revoked webhook, or disabled actor", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "idempotency_conflict (the delivery id was used with another body or format), channel_read_only (the Team is archived) or message_limit_unconfigured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "429": { "description": "rate_limited: more than 60 posts a minute for this webhook, or repeated authentication failures from one address; the body carries retryAfterSeconds", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "429": { "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } }, "description": "rate_limited: more than 60 posts a minute for this webhook, or repeated authentication failures from one address; the body carries retryAfterSeconds", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -30571,10 +30500,7 @@
             "description": "The plan or the result.",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                "schema": {"$ref": "#/components/schemas/MoveTicketResult"}
               }
             }
           },

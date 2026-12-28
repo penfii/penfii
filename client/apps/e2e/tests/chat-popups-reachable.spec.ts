@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { crc32, deflateSync } from 'node:zlib'
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
@@ -28,6 +29,21 @@ async function messageMenu(page: Page, scope: Locator, which: 'first' | 'last') 
   await expectReachable(menu.getByRole('menuitem'))
   await page.keyboard.press('Escape')
   await expect(menu).toHaveCount(0)
+}
+
+/** The quick reactions that open from the toolbar: in the thread panel the toolbar ends at the window's edge. */
+async function reactionStrip(page: Page, scope: Locator, which: 'first' | 'last') {
+  const message = which === 'first' ? scope.locator('.message').first() : scope.locator('.message').last()
+  await message.scrollIntoViewIfNeeded()
+  await message.hover()
+  const toggle = message.getByRole('button', { name: 'Add reaction' })
+  await toggle.click()
+  await expectReachable(message.locator('.reaction-popover button'))
+  // The helper hit-tests each button's middle, which a strip cut by a few pixels passes: its box is checked too.
+  const strip = (await message.locator('.reaction-popover').boundingBox())!
+  expect(strip.x + strip.width, 'the strip ends inside the window').toBeLessThanOrEqual(page.viewportSize()!.width)
+  await toggle.click()
+  await expect(message.locator('.reaction-popover')).toHaveCount(0)
 }
 
 /**
@@ -137,7 +153,9 @@ for (const size of SIZES) {
 
     // The lowest and the highest message, and the composer under them.
     await messageMenu(page, column, 'last')
+    await reactionStrip(page, column, 'last')
     await messageMenu(page, column, 'first')
+    await reactionStrip(page, column, 'first')
     await authorCard(page, column)
     await composerPopups(page, column.locator('.composer'))
     await formatMore(page, column.locator('.composer'))
@@ -150,7 +168,9 @@ for (const size of SIZES) {
     const thread = page.locator('.thread-panel')
     await expect(thread.locator('.message').last()).toBeVisible()
     await messageMenu(page, thread, 'last')
+    await reactionStrip(page, thread, 'last')
     await messageMenu(page, thread, 'first')
+    await reactionStrip(page, thread, 'first')
     await authorCard(page, thread)
     await composerPopups(page, page.locator('.thread-column .composer'))
     await formatMore(page, page.locator('.thread-column .composer'))
@@ -181,3 +201,40 @@ for (const size of SIZES) {
     }
   })
 }
+
+/** A plain grey picture, wider than a phone's screen. */
+function widePng(width: number, height: number) {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data])
+    const out = Buffer.alloc(body.length + 8)
+    out.writeUInt32BE(data.length, 0)
+    body.copy(out, 4)
+    out.writeUInt32BE(crc32(body), body.length + 4)
+    return out
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8 // one byte a pixel, greyscale
+  const rows = Buffer.alloc((width + 1) * height, 0x80)
+  for (let row = 0; row < height; row += 1) rows[row * (width + 1)] = 0
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+}
+
+test('a wide picture keeps Download and Close on a phone\'s screen', async ({ page, request }) => {
+  const owner = await apiAs(request, accountA.email)
+  const workspace = await owner.workspaceId()
+  const channel = await owner.createChannel(workspace, `e2e-viewer-${randomUUID().slice(0, 6)}`)
+  await logIn(page, accountA.email)
+  await page.goto(`/w/${workspace}/c/${channel.conversationId}`)
+  await page.locator('input[type="file"]').setInputFiles({ name: 'wide.png', mimeType: 'image/png', buffer: widePng(1200, 500) })
+  await page.getByRole('button', { name: 'Send' }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: /wide\.png/ }).first().click()
+  const viewer = page.getByRole('dialog', { name: 'Media viewer' })
+  await expectReachable(viewer.getByRole('button', { name: 'Close' }))
+  await expectReachable(viewer.getByRole('link', { name: /Download/ }))
+  const picture = (await viewer.locator('img').boundingBox())!
+  expect(picture.x).toBeGreaterThanOrEqual(0)
+  expect(picture.x + picture.width).toBeLessThanOrEqual(390)
+})

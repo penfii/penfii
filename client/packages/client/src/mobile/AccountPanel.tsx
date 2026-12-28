@@ -27,7 +27,7 @@ export function AccountPanel({ workspaceId }: { workspaceId: string }) {
   return (
     <section className="mobile-account" aria-label={t('account.title')}>
       <div className="mobile-account-id">
-        <Avatar name={name || t('account.title')} userId={user?.id} hasAvatar={user?.hasAvatar} />
+        <Avatar name={name || t('account.title')} userId={user?.id} hasAvatar={user?.hasAvatar} revision={user?.avatarRevision} initial />
         <span>
           <strong>{name}</strong>
           {user?.email ? <small>{user.email}</small> : null}

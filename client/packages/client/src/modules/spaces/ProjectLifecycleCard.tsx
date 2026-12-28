@@ -5,9 +5,9 @@ import type { SpaceLifecycleCommand } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { notify } from '../../design/notices'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { LifecycleConfirm, type ImpactItem } from './LifecycleConfirm'
 import { isArchived, stateOf, type LifecycleFailure } from './lifecycle'
 import { useSpaceCommand } from './useSpaceCommand'
@@ -106,7 +106,7 @@ function ProjectLifecycleCardBody({ workspaceId, projectId }: { workspaceId: str
       return
     }
     const separate = (space.data?.channels ?? []).filter((channel) => channel.projectId === projectId && Boolean(channel.archivedAt)).length
-    const lines = [t('life.done.projectUnarchived', { name }), separate > 0 ? t('life.unarchived.channels', { count: String(separate) }) : '']
+    const lines = [t('life.done.projectUnarchived', { name }), separate > 0 ? t('life.unarchived.channels', { count: separate }) : '']
     notify({ message: lines.filter(Boolean).join(' ') })
   }
 
@@ -117,7 +117,7 @@ function ProjectLifecycleCardBody({ workspaceId, projectId }: { workspaceId: str
       title: t('life.project.archive.readOnly', { tickets: count(impact.tickets), docs: count(impact.docs), channels: count(impact.channels) }),
       hint: t('life.project.archive.readOnlyHint'),
     },
-    ...(impact.rules ? [{ key: 'automation', title: t('life.project.archive.automation', { count: String(impact.rules) }), hint: t('life.project.archive.automationHint') }] : []),
+    ...(impact.rules ? [{ key: 'automation', title: t('life.project.archive.automation', { count: impact.rules }), hint: t('life.project.archive.automationHint') }] : []),
     ...(impact.sprint ? [{ key: 'sprint', title: t('life.project.archive.sprint', { name: impact.sprint }), hint: t('life.project.archive.sprintHint') }] : []),
     { key: 'people', title: t('life.project.archive.people'), hint: t('life.project.archive.peopleHint') },
   ]
@@ -168,7 +168,7 @@ function ProjectLifecycleCardBody({ workspaceId, projectId }: { workspaceId: str
       <LifecycleConfirm
         open={pending === 'trash'}
         title={t('life.project.trash.confirmTitle', { name })}
-        lead={impact.members === null ? t('life.project.trash.confirmLeadUnknown') : t('life.project.trash.confirmLead', { count: String(impact.members) })}
+        lead={impact.members === null ? t('life.project.trash.confirmLeadUnknown') : t('life.project.trash.confirmLead', { count: impact.members })}
         items={trashItems}
         notes={[t('life.project.trash.keepNote'), ...(archived ? [] : [t('life.project.trash.archiveFirst')])]}
         confirmLabel={t('life.project.trash.button')}

@@ -27,6 +27,12 @@ describe('the answer to creating an invitation', () => {
     expect(invitation).not.toHaveProperty('linkProblem')
   })
 
+  it('keeps a delivery that is still on its way, not reading it as "no e-mail"', async () => {
+    answer({ ...created, emailStatus: 'PENDING' })
+    const invitation = await createPenfiiClient().createInvitation('w1', { email: 'a@example.com', role: 'MEMBER' })
+    expect(invitation.emailStatus).toBe('PENDING')
+  })
+
   it.each(['role', 'expiresAt'])('is refused as an invalid answer when %s is missing', async (field) => {
     answer({ ...created, [field]: undefined })
     await expect(createPenfiiClient().createInvitation('w1', { email: 'a@example.com', role: 'MEMBER' })).rejects.toMatchObject({

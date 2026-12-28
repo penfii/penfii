@@ -41,6 +41,13 @@ describe('Enter in a table (CC-08)', () => {
     expect(ended.start).toBe(ended.value.length)
   })
 
+  it('Enter twice from the end of the last row leaves the table, the caret being where the first Enter put it (UI-2-A-6)', () => {
+    const added = tableEnter(at(TABLE, TABLE.length))!
+    const ended = tableEnter(at(added.value, added.start))!
+    expect(ended.value).toBe(`${TABLE}\n\n`)
+    expect(ended.start).toBe(ended.value.length)
+  })
+
   it('anywhere else Enter is a newline as before', () => {
     expect(tableEnter(at(TABLE, 3))).toBeNull()
     expect(tableEnter(at(TABLE, TABLE.indexOf('\n')))).toBeNull()

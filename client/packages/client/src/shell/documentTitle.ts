@@ -3,7 +3,7 @@ import { useLocation } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import type { Space } from '@penfii/contracts'
 import { useI18n } from '../i18n/I18nProvider'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { claimTitle } from '../app/titleOwner'
 
 /**

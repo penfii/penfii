@@ -4,11 +4,11 @@
  * also across tabs, so that no tab removes what another is just registering.
  */
 import { api } from '../../api'
-import { mirrorOwner, ownerOf, ownerStamp, setOwner } from './pushOwner'
+import { mirrorOwner, ownerOf, ownerStamp, PUSH_RESTORE_PREFIX, setOwner } from '../../data/pushOwner'
+import { clearPendingLogout, markPendingLogout } from '../../data/pendingLogout'
 import { deviceLabel, urlBase64ToBytes } from './pushSupport'
 
-/** Kept through a sign-out (see `purgeUserStorage`); holds nothing but that this person had push on here. */
-export const PUSH_RESTORE_PREFIX = 'penfii.push.restore.'
+export { PUSH_RESTORE_PREFIX }
 /** The longest a sign-out waits for the push clean-up before it asks the server anyway. */
 export const PUSH_SIGN_OUT_WAIT_MS = 3000
 const LOCK = 'penfii.push'
@@ -65,13 +65,18 @@ export async function subscribeThisDevice(registration: ServiceWorkerRegistratio
     await subscription.unsubscribe()
     return null
   }
+  await register(subscription)
+  return subscription
+}
+
+/** Records the subscription for the signed-in person, as part of their session. */
+async function register(subscription: PushSubscription): Promise<void> {
   const json = subscription.toJSON()
   if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) throw new Error('incomplete subscription')
   await api.subscribePush(
     { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } },
     { userAgent: navigator.userAgent.slice(0, 400), label: deviceLabel(navigator.userAgent) },
   )
-  return subscription
 }
 
 /**
@@ -95,6 +100,9 @@ export async function checkPushOwner(userId: string, before: string | null | und
       if (mine === false || (mine === null && before !== undefined && before !== userId)) {
         await attempt(() => subscription.unsubscribe())
         await closeShown(registration)
+      } else if (mine === true) {
+        // Again, so that the server knows which session it belongs to now (a new sign-in, a row of an earlier release).
+        await attempt(() => register(subscription))
       }
     }
     const marker = `${PUSH_RESTORE_PREFIX}${userId}`
@@ -143,13 +151,18 @@ async function removeForSignOut(found: () => void): Promise<void> {
 export async function signOutOfServer(userId: string | undefined): Promise<void> {
   let sent: Promise<boolean> | null = null
   const send = (keepalive: boolean) => (sent ??= api.logout({ keepalive }).then(() => true, () => false))
+  // Before anything is sent: a tab closed or a network lost on the way leaves the mark.
+  markPendingLogout(null)
   let subscribed = false
   if (allowed()) {
     const leaving = () => void send(true)
     window.addEventListener('pagehide', leaving)
     let timer: number | undefined
     await Promise.race([
-      attempt(() => removeForSignOut(() => { subscribed = true })),
+      attempt(() => removeForSignOut(() => {
+        subscribed = true
+        markPendingLogout(userId ?? null)
+      })),
       new Promise<void>((resolve) => { timer = window.setTimeout(resolve, PUSH_SIGN_OUT_WAIT_MS) }),
     ])
     window.clearTimeout(timer)
@@ -157,7 +170,9 @@ export async function signOutOfServer(userId: string | undefined): Promise<void>
   }
   // Only after the server has ended the session: with the cookie still alive a reload signs the person in again, and
   // push must not come back by itself then.
-  if (!await send(false) || !userId) return
+  const reached = await send(false)
+  if (reached) clearPendingLogout()
+  if (!reached || !userId) return
   // A tab opened while the session was still alive may have recorded the person again.
   if (ownerOf(ownerStamp()) === userId) {
     setOwner(null)

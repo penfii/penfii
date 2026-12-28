@@ -74,12 +74,25 @@ restored hashes against the recorded hashes. `restore` also runs `ANALYZE` on th
 different moments. The completion marker is authoritative. A completed best-effort backup writes
 `BEST-EFFORT.sha256` and returns 2. A completed consistent backup writes `SHA256SUMS` and returns 0.
 
+For a daily backup from a timer, `scripts/backup-run.sh PARENT_DIR` takes a verified `--pause` backup, writes an encrypted off-site copy and, only when you set `BACKUP_KEEP`, removes older runs. See [Schedule backups](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#schedule-backups) and [how long to keep backups](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#how-long-to-keep-backups).
+
 Set `SOURCE_PROJECT` if you started the source with a different Compose project name, and `SOURCE_COMPOSE_FILES`
 (absolute paths, separated by `:`) if you start it with more Compose files than `compose.yaml`. The rehearsal uses its
 own project and opens on `http://127.0.0.1:18080`. If you copy the install by hand, keep `minio/setup.sh` readable
 by the one-shot container (`chmod 644 minio/setup.sh` is sufficient) and keep `.env` private.
 The backup holds clear-text data and secrets. Encrypt it before copying it elsewhere and keep the key separate.
 [Backup scheduling and retention](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#backup)
+
+## Restore or move
+
+With the installation the backup came from stopped, in a new directory of the same or a newer release and without a `.env`:
+
+```sh
+scripts/restore.sh --source-stopped --erasures /path/to/erasures.jsonl [--public-url https://penfii.example.com] /path/to/backup
+```
+
+The list is what was erased for good ([how to export it](https://github.com/penfii/penfii/blob/v@VERSION@/docs/operations.md#keep-the-list-of-erasures)); it is erased again before the service starts. Without any list, say `--no-erasures`. Everybody signs in again afterwards, unless you say `--keep-sessions` (for a move with nothing written since the backup). It uses the backup's settings and refuses a project that already has data. What a new address changes:
+[Restore or move to another host](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#restore-or-move-to-another-host).
 
 ## Upgrade
 
@@ -92,9 +105,11 @@ The backup holds clear-text data and secrets. Encrypt it before copying it elsew
 
    ```sh
    docker compose pull
-   docker compose up -d
+   docker compose up -d --wait --wait-timeout 900
    ```
 
+   From v0.7.2 or earlier, the database image moves to Debian 13: `db-setup` rebuilds the indexes first, so the start
+   takes longer, and the old core-api must be stopped ([From v0.7.2 to v0.8.0](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#from-v072-to-v080)).
    `db-setup` applies pending migrations before core-api starts. Both directories use the Compose project name
    `penfii`, so the data volumes (`penfii-pg`, `penfii-os`, `penfii-files`) carry over.
 

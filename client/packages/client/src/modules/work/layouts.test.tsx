@@ -268,6 +268,20 @@ describe('Work in a Team or the Workspace: a Table, never a Board', () => {
     expect(await screen.findByLabelText('Open A-1')).toBeTruthy()
     expect(api.getScopeDataset).toHaveBeenCalledWith('w', { kind: 'WORKSPACE' }, 'ASSIGNED', [])
   })
+
+  // PFI-276: My Work is read again for `work.changed` while someone uses it.
+  it('drops a Ticket that left the list from the choice and gives its focus to the next row', async () => {
+    const tickets = ['A-1', 'A-2', 'A-3'].map((key, index) => scoped({ id: `t${index + 1}`, key, title: key, projectId: 'pa' }))
+    const answer = (list: ScopedTicket[]) => ({ projects: [project('pa', 'Alpha')], truncated: false, tickets: list })
+    api.getScopeDataset.mockResolvedValue(answer(tickets))
+    const { client } = mount('/w/w/my-work', <Work target={{ kind: 'WORKSPACE', workspaceId: 'w' }} lens="ASSIGNED" />, '/w/:workspaceId/my-work')
+    const open = await screen.findByLabelText('Open A-2')
+    open.focus()
+    api.getScopeDataset.mockResolvedValue(answer([tickets[0]!, tickets[2]!]))
+    await client.invalidateQueries({ queryKey: ['scope-dataset'] })
+    await waitFor(() => expect(screen.queryByLabelText('Open A-2')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByLabelText('Open A-3'))
+  })
 })
 
 describe('bulk changes from a Table', () => {

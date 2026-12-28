@@ -34,14 +34,14 @@ function autoText(row: TrashRow, t: Translate, locale: string): string {
 function subline(row: LifecycleRow, t: Translate): string {
   const parts: Array<string | null | undefined> = []
   if (row.kind === 'DOC') {
-    parts.push(row.doc.pages > 1 ? t('life.trash.docPages', { count: String(row.doc.pages) }) : null)
+    parts.push(row.doc.pages > 1 ? t('life.trash.docPages', { count: row.doc.pages }) : null)
   } else if (row.kind === 'TICKET') {
     parts.push(rowProjectName(row))
     if ('archived' in row.ticket && row.ticket.archived) parts.push(t('life.trash.restoresArchived'))
     if ('trashed' in row.ticket && row.ticket.trashed) parts.push(t('life.archive.alsoTrashed'))
   } else if (row.kind === 'PROJECT') {
     parts.push(row.space.ticketPrefix)
-    if ('ticketCount' in row.space && row.space.ticketCount != null) parts.push(t('life.archive.tickets', { count: String(row.space.ticketCount) }))
+    if ('ticketCount' in row.space && row.space.ticketCount != null) parts.push(t('life.archive.tickets', { count: row.space.ticketCount }))
     if ('restoresTo' in row.space && row.space.restoresTo === 'ARCHIVED') parts.push(t('life.trash.restoresArchived'))
   } else {
     const space = row.space

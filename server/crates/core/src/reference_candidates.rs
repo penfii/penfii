@@ -38,7 +38,8 @@ pub async fn candidates(
     if !(1..=MAX_LIMIT).contains(&limit) {
         return Err(CoreError::validation("limit must be between 1 and 8"));
     }
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     let mut out = ReferenceCandidates {
         tickets: Vec::new(),

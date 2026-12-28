@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 import { ApiError } from '@penfii/api-client'
 import type { DocPage } from '@penfii/contracts'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 
 type Options = { onFrame: (data: string) => void; onStop?: (status: number) => void; path: () => string; probe?: () => Promise<unknown> }
 
@@ -14,6 +14,7 @@ const hoisted = vi.hoisted(() => ({
 }))
 
 vi.mock('../../realtime/liveSocket', () => ({
+  backoffMs: (failures: number) => failures * 1_000,
   openLiveSocket: (options: Options) => {
     hoisted.options = options
     return { close: hoisted.close }
@@ -213,6 +214,58 @@ describe('startDocLive', () => {
     hoisted.options?.onFrame(frame('doc.gone'))
     await settle()
     expect(client.getQueryState(queryKeys.docComments('d1'))?.isInvalidated).toBe(false)
+    done()
+  })
+})
+
+describe('a read of an open page that fails (PFI-267)', () => {
+  const down = () => new ApiError(502, 'bad_gateway', 'bad gateway', undefined)
+  const title = () => client.getQueryData<DocPage>(queryKeys.doc('d1'))?.title
+
+  it('is tried again with growing pauses, and at once when the browser is online again', async () => {
+    await open()
+    hoisted.getDoc.mockRejectedValue(down())
+    hoisted.options?.onFrame(frame('doc.changed'))
+    await settle()
+    hoisted.getDoc.mockResolvedValue(page({ revisionNo: 2, title: 'changed' }))
+    expect(title()).toBe('T')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await settle()
+    expect(title()).toBe('changed')
+
+    hoisted.getDoc.mockRejectedValue(down())
+    hoisted.options?.onFrame(frame('doc.changed'))
+    await settle()
+    hoisted.getDoc.mockResolvedValue(page({ revisionNo: 3, title: 'again' }))
+    window.dispatchEvent(new Event('online'))
+    await settle()
+    expect(title()).toBe('again')
+    stop()
+  })
+
+  it('is not tried again once the page is closed', async () => {
+    await open()
+    hoisted.getDoc.mockRejectedValue(down())
+    hoisted.options?.onFrame(frame('doc.changed'))
+    await settle()
+    const reads = hoisted.getDoc.mock.calls.length
+    stop()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(hoisted.getDoc.mock.calls.length).toBe(reads)
+  })
+})
+
+describe('a page that went to the trash while open (UI-1-R-4)', () => {
+  it('does not ask again for its comments and references, which answer 404 there', async () => {
+    const done = await open()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    hoisted.getDoc.mockResolvedValue(page({ revisionNo: 2, trash: {} as DocPage['trash'] }))
+    hoisted.options?.onFrame(frame('doc.changed'))
+    await settle()
+    const asked = invalidate.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey))
+    expect(asked).toContain(JSON.stringify(queryKeys.all.docTree('w1')))
+    expect(asked).not.toContain(JSON.stringify(queryKeys.docComments('d1')))
+    expect(asked).not.toContain(JSON.stringify(queryKeys.all.docReferences))
     done()
   })
 })

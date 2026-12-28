@@ -1,0 +1,26 @@
+# Added to docker/compose.yaml by stack.sh: the reference machine of PFI-264 (every server container on the same four
+# CPUs, with the memory limits below) and nothing published but the web container, on a free loopback port.
+x-pinned: &pinned
+  cpuset: ${PERF_SERVER_CPUS}
+  # A long run must keep every request line: verdict.py reads them all.
+  logging: {driver: json-file, options: {max-size: "2g", max-file: "1"}}
+
+services:
+  postgres: {<<: *pinned, mem_limit: 2g, shm_size: 256m}
+  opensearch: {<<: *pinned, mem_limit: 2g, image: "${PERF_OPENSEARCH_IMAGE}"}
+  minio: {<<: *pinned, mem_limit: 512m}
+  core-api: {<<: *pinned, mem_limit: 1g, image: "${PERF_CORE_IMAGE}"}
+  db-setup: {cpuset: "${PERF_SERVER_CPUS}", image: "${PERF_CORE_IMAGE}"}
+  admin-cli: {cpuset: "${PERF_SERVER_CPUS}", image: "${PERF_CORE_IMAGE}"}
+  web:
+    <<: *pinned
+    image: "${PERF_WEB_IMAGE}"
+    ports: !override ["127.0.0.1:${PENFII_HTTP_PORT}:8080"]
+
+networks:
+  frontend:
+    ipam: !override
+      config: [{subnet: "${PERF_SUBNET}"}]
+  data:
+    ipam:
+      config: [{subnet: "${PERF_DATA_SUBNET}"}]

@@ -10,6 +10,24 @@ class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message) }
 }
 
+/**
+ * One request of the API as whoever `request` is signed in as, with the headers a write needs, for a test that looks at
+ * the status itself (a refusal, a 204). The body is parsed JSON, and `undefined` when there is none.
+ */
+export async function callStatus<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<{ status: number; body: T }> {
+  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
+  const text = await response.text()
+  return { status: response.status(), body: (text ? JSON.parse(text) : undefined) as T }
+}
+
+/** The same for a request that has to succeed: the body, and a failure that says what the server answered. */
+export async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
+  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
+  const text = await response.text()
+  expect(response.ok(), `${method} ${path} -> ${response.status()}: ${text}`).toBe(true)
+  return (text ? JSON.parse(text) : undefined) as T
+}
+
 /** The API as a signed-in person, for preparing data and reading back what the screens should show. */
 export class Api {
   constructor(
@@ -131,6 +149,10 @@ export class Api {
     return this.call('DELETE', `/v1/channels/${channelId}/members/${userId}`)
   }
 
+  async sendMessage(conversationId: string, bodyMd: string): Promise<unknown> {
+    return this.call('POST', `/v1/conversations/${conversationId}/messages`, { bodyMd })
+  }
+
   async messages(conversationId: string): Promise<{ items?: Array<{ bodyMd: string | null }> } & Json> {
     return this.call('GET', `/v1/conversations/${conversationId}/messages`)
   }
@@ -201,4 +223,11 @@ export async function apiAs(playwrightRequest: APIRequestContext, email: string)
   const api = new Api(playwrightRequest)
   await api.login(email)
   return api
+}
+
+/** A signed-in request context of one person's own: another device of theirs, or what they do outside the screens. */
+export async function deviceOf(email: string): Promise<APIRequestContext> {
+  const context = await playwrightRequest.newContext({ baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080', ignoreHTTPSErrors: true })
+  await call(context, 'POST', '/v1/session/login', { email, password: passwordFor(email) })
+  return context
 }

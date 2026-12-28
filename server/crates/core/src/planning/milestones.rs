@@ -231,7 +231,7 @@ pub async fn delete_milestone(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor),

@@ -52,7 +52,8 @@ pub async fn docs_without_manager(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<DocWithoutManager>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     crate::admin::require_manager(&mut conn, workspace_id, actor).await?;
     let rows = sqlx::query_as::<_, (Uuid, String, String, Uuid, String, DateTime<Utc>, DateTime<Utc>)>(&format!(
         "SELECT p.id, p.title, p.visibility, p.created_by, u.display_name, p.created_at, p.updated_at
@@ -198,7 +199,7 @@ pub async fn recover_manager(
         },
     )
     .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor),

@@ -11,8 +11,8 @@ import { Button, Field, Select } from '../design/ui'
 import { MultiSelect } from '../design/MultiSelect'
 import { useSubmitOnce } from '../design/useSubmitOnce'
 import { useI18n } from '../i18n/I18nProvider'
-import { queryKeys } from '../queryKeys'
-import { queries } from '../queries'
+import { queryKeys } from '../data/queryKeys'
+import { queries } from '../data/queries'
 import { openPendingDm } from './pendingDm'
 import { startedConversation } from './pendingDm'
 import { errorText } from '../ui/errorText'
@@ -23,12 +23,13 @@ import { TEAM_ROLES } from '../modules/spaces/TeamMembersPanel'
 import { visibilityHint, visibilityLabel } from '../modules/spaces/visibilityLabel'
 import { InviteResult } from '../modules/admin/InviteResult'
 import { ShortMarkdownField } from '../modules/markdown-editor/ShortField'
-import { shortLength, shortText } from '../modules/markdown-editor/shortCount'
+import { shortLength, shortText } from '../ui/shortCount'
 import type { MarkdownEditorHandle } from '../modules/markdown-editor/types'
 import { refreshTeamData } from '../modules/spaces/teamState'
 import { focusFirstOver } from '../ui/countedInput'
 import { TICKET_PREFIX_MAX } from '../ui/fieldLimits'
 import { LABEL_MAX } from '../ui/labelRule'
+import { QueryError } from '../ui/QueryError'
 
 export type CreateKind = 'team' | 'project' | 'channel' | 'dm' | 'group' | 'invite' | 'task' | 'document'
 
@@ -223,6 +224,7 @@ function CreateDialogs({
           workspaceId={workspaceId}
           invited={invited}
           teams={offerTeams}
+          onClose={onClose}
           onSubmit={async (email, role, teamId) => {
             setNotice(null)
             setInvited(null)
@@ -256,7 +258,7 @@ function TeamDialog({ workspaceId, onSubmit }: { workspaceId: string; onSubmit: 
   const [description, setDescription] = useState('')
   const [members, setMembers] = useState<Array<{ id: string; displayName: string; role: TeamRole }>>([])
   return (
-    <form
+    <form className="stack"
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         if (focusFirstOver(event.currentTarget)) return
@@ -330,7 +332,7 @@ function ProjectDialog({
   const [teamIds, setTeamIds] = useState<string[]>([])
   const prefix = useTicketPrefix(workspaceId, name)
   return (
-    <form
+    <form className="stack"
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         if (focusFirstOver(event.currentTarget)) return
@@ -400,7 +402,7 @@ function ChannelDialog({
   const [teamId, setTeamId] = useState('')
   const teams = activeTeams(space?.teams ?? []).filter((team) => space?.projects.find((item) => item.id === projectId)?.teamIds.includes(team.id))
   return (
-    <form
+    <form className="stack"
       noValidate
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
@@ -514,7 +516,7 @@ function PeopleDialog({
   }
 
   return (
-    <form
+    <form className="stack"
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         if (!multiple || picked.length < 2) return
@@ -552,7 +554,7 @@ function PeopleDialog({
           </li>
         ))}
       </ul>
-      {results.isError ? <p className="form-error">{t('error.generic')}</p> : null}
+      {results.isError ? <QueryError query={results} message={t('error.generic')} compact /> : null}
       {multiple ? (
         <div className="dialog-actions">
           <p className="hint">{picked.length < 2 ? t('shell.chat.groupNeed') : picked.map((person) => person.displayName).join(', ')}</p>
@@ -567,11 +569,13 @@ function InviteDialog({
   workspaceId,
   invited,
   teams,
+  onClose,
   onSubmit,
 }: {
   workspaceId: string
   invited: InvitationCreated | null
   teams: Team[]
+  onClose: () => void
   onSubmit: (email: string, role: string, teamId: string | null) => Promise<boolean>
 }) {
   const { t } = useI18n()
@@ -584,8 +588,26 @@ function InviteDialog({
   const [sent, setSent] = useState(false)
   const workspaces = useQuery(queries.workspaces())
   const isOwner = workspaces.data?.find((workspace) => workspace.id === workspaceId)?.role === 'OWNER'
+  const done = sent && invited !== null
+  // The result takes the place of the form, so the keyboard moves to what is left: the link's Copy button, or Close.
+  const result = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (done) (result.current?.querySelector<HTMLElement>('.invite-link button') ?? result.current?.querySelector<HTMLElement>('.invite-done button:last-child'))?.focus()
+  }, [done])
+  const [another, setAnother] = useState(false)
+  if (done) {
+    return (
+      <div ref={result} className="stack">
+        <InviteResult invitation={invited} />
+        <div className="row-actions invite-done">
+          <Button type="button" variant="secondary" onClick={() => { setSent(false); setAnother(true) }}>{t('admin.invite.another')}</Button>
+          <Button type="button" onClick={onClose}>{t('close')}</Button>
+        </div>
+      </div>
+    )
+  }
   return (
-    <form
+    <form className="stack"
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         setSent(false)
@@ -598,8 +620,8 @@ function InviteDialog({
         })
       }}
     >
-      <Field label={t('invite.email')}>
-        <input type="email" required value={email} onChange={(event) => { setEmail(event.target.value); setSent(false) }} />
+      <Field label={t('invite.email')} hint={t('admin.invite.emailSeen')}>
+        <input type="email" required autoFocus={another} value={email} onChange={(event) => { setEmail(event.target.value); setSent(false) }} />
       </Field>
       <Field label={t('invite.role')} hint={isOwner ? undefined : t('admin.invite.roleHint')}>
         <select value={role} onChange={(event) => setRole(event.target.value)}>
@@ -620,7 +642,7 @@ function InviteDialog({
           {teamProjects.isPending ? <p className="hint">{t('loading')}</p> : null}
           {teamProjects.data && withRole.length > 0 ? (
             <>
-              <strong>{t('invite.teamProjects', { count: String(withRole.length) })}</strong>
+              <strong>{t('invite.teamProjects', { count: withRole.length })}</strong>
               <p className="hint">{t('invite.teamProjectsBody', { team: picked.name, projects: withRole.map((project) => `${project.name} (${t(`permissions.role.${project.teamRole!}`)})`).join(', ') })}</p>
             </>
           ) : null}
@@ -628,7 +650,6 @@ function InviteDialog({
         </div>
       ) : null}
       <Button type="submit">{t('create.invite')}</Button>
-      {sent && invited ? <InviteResult invitation={invited} /> : null}
     </form>
   )
 }

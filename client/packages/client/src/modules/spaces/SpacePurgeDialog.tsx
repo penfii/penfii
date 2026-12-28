@@ -101,7 +101,7 @@ export function SpacePurgeDialog({ item, onClose, onStart, onDone }: { item: Tra
                 <h3 id="life-purge-removes">{t('life.purge.removes')}</h3>
                 <ul className="life-impact">
                   <li><strong>{label}</strong></li>
-                  {counted.map((name) => <li key={name}>{t(`life.purge.count.${name}`, { count: String(data.counts[name]) })}</li>)}
+                  {counted.map((name) => <li key={name}>{t(`life.purge.count.${name}`, { count: data.counts[name] })}</li>)}
                   {counted.length === 0 && data.restricted.length === 0 ? <li><small>{t('life.purge.nothing')}</small></li> : null}
                 </ul>
                 {data.restricted.length > 0 ? <p className="hint life-confirm-note">{t('life.purge.restricted', { kinds: data.restricted.map((kind) => t(`life.purge.restricted.${kind}`)).join(', ') })}</p> : null}

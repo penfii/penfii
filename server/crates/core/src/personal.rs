@@ -302,9 +302,9 @@ async fn resolve_raw(
             }
             found.title = Some(row.try_get("filename")?);
             found.subtitle = Some(format!(
-                "{} · {} KB",
+                "{} · {}",
                 row.try_get::<String, _>("display_name")?,
-                (row.try_get::<i64, _>("byte_size")? + 1023) / 1024
+                format_size(row.try_get("byte_size")?)
             ));
             // The message to open it from: the first one the person can read.
             let places = sqlx::query(
@@ -606,30 +606,19 @@ pub async fn order_favorites(
     Ok(())
 }
 
-#[cfg(test)]
-mod order_tests {
-    use super::{FavoriteOrderScope, favorite_order};
-
-    #[test]
-    fn all_puts_the_named_first_and_keeps_the_rest_in_order() {
-        let current = ["a", "b", "c", "d", "e"];
-        let got = favorite_order(&current, &["d", "zz", "b", "d"], FavoriteOrderScope::All);
-        assert_eq!(got, ["d", "b", "a", "c", "e"]);
+/// A file size in the words the web app uses beside an attachment (`formatSize.ts`).
+fn format_size(bytes: i64) -> String {
+    const UNITS: [&str; 3] = ["KB", "MB", "GB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
     }
-
-    #[test]
-    fn listed_swaps_only_within_the_named_places() {
-        // A folder holds b and d; a, c and e (other groups, hidden ones) keep their places.
-        let current = ["a", "b", "c", "d", "e"];
-        let got = favorite_order(&current, &["d", "b"], FavoriteOrderScope::Listed);
-        assert_eq!(got, ["a", "d", "c", "b", "e"]);
-        let got = favorite_order(&current, &["d", "b", "b", "zz"], FavoriteOrderScope::Listed);
-        assert_eq!(got, ["a", "d", "c", "b", "e"]);
-        assert_eq!(
-            favorite_order(&current, &[], FavoriteOrderScope::Listed),
-            current
-        );
+    let mut size = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while unit + 1 < UNITS.len() && bytes >= 1024_i64.pow(unit as u32 + 2) {
+        size /= 1024.0;
+        unit += 1;
     }
+    format!("{size:.1} {}", UNITS[unit])
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -803,11 +792,11 @@ pub async fn update_later(
     .ok_or(CoreError::NotFound)?;
     let version: i64 = row.try_get("version")?;
     if version != expected_version {
-        return Err(CoreError::conflict_extra(
+        return Err(CoreError::stale(
             "version_conflict",
             "version conflict",
-            serde_json::from_value(serde_json::json!({"currentVersion":version}))
-                .unwrap_or_default(),
+            "currentVersion",
+            version,
         ));
     }
     let note = match note {
@@ -873,7 +862,9 @@ pub async fn list_pins(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<ProjectPins, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let rows = sqlx::query(
         "SELECT p.id,p.kind,p.url,p.title,p.position,p.pinned_by,p.created_at,
@@ -1067,7 +1058,7 @@ pub async fn add_pin(
         return Err(CoreError::conflict("pin_exists", "this is already pinned"));
     }
     // The title and the address are free text and stay out of the entry.
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace_id,
         Some(actor_id),
@@ -1164,7 +1155,7 @@ pub async fn remove_pin(pool: &PgPool, actor_id: Uuid, pin_id: Uuid) -> Result<(
         .bind(pin_id)
         .execute(&mut *tx)
         .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace_id,
         Some(actor_id),
@@ -1241,21 +1232,19 @@ pub async fn set_designation(
                 .bind(project_id)
                 .fetch_one(&mut *tx)
                 .await?;
-        sqlx::query(
-            "INSERT INTO penfii.audit_entries(id,workspace_id,actor_user_id,action_code,outcome_code,target_kind,target_id,command_id,data)
-             VALUES($1,$2,$3,'project.designation.set','OK','PROJECT',$4,$5,$6)",
-        )
-        .bind(Uuid::new_v4())
-        .bind(workspace)
-        .bind(actor_id)
-        .bind(project_id)
-        .bind(crate::origin::command_id(Uuid::new_v4()))
-        .bind(crate::origin::audit_data(serde_json::json!({
+        crate::audit::audit(
+            &mut tx,
+            workspace,
+            Some(actor_id),
+            "project.designation.set",
+            "PROJECT",
+            project_id,
+            serde_json::json!({
             "userId": user_id,
             "before": {"canWaiveDependencies": was_waive, "canManagePins": was_pins},
             "after": {"canWaiveDependencies": can_waive_dependencies, "canManagePins": can_manage_pins},
-        })))
-        .execute(&mut *tx)
+        }),
+        )
         .await?;
     }
     tx.commit().await?;
@@ -1418,7 +1407,8 @@ pub async fn list_folders(
     actor_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<FavoriteFolder>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     crate::access::require_member(&mut conn, workspace_id, actor_id).await?;
     let rows = sqlx::query("SELECT id,name,position FROM penfii.favorite_folders WHERE user_id=$1 AND workspace_id=$2 ORDER BY position,id")
         .bind(actor_id)
@@ -1601,4 +1591,30 @@ pub async fn move_favorite(
     }
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::{FavoriteOrderScope, favorite_order};
+
+    #[test]
+    fn all_puts_the_named_first_and_keeps_the_rest_in_order() {
+        let current = ["a", "b", "c", "d", "e"];
+        let got = favorite_order(&current, &["d", "zz", "b", "d"], FavoriteOrderScope::All);
+        assert_eq!(got, ["d", "b", "a", "c", "e"]);
+    }
+
+    #[test]
+    fn listed_swaps_only_within_the_named_places() {
+        // A folder holds b and d; a, c and e (other groups, hidden ones) keep their places.
+        let current = ["a", "b", "c", "d", "e"];
+        let got = favorite_order(&current, &["d", "b"], FavoriteOrderScope::Listed);
+        assert_eq!(got, ["a", "d", "c", "b", "e"]);
+        let got = favorite_order(&current, &["d", "b", "b", "zz"], FavoriteOrderScope::Listed);
+        assert_eq!(got, ["a", "d", "c", "b", "e"]);
+        assert_eq!(
+            favorite_order(&current, &[], FavoriteOrderScope::Listed),
+            current
+        );
+    }
 }

@@ -32,7 +32,7 @@ const DEV_ORIGINS: [&str; 2] = ["http://localhost:5173", "http://127.0.0.1:5173"
 pub(crate) fn allowed_origins_from_env() -> Vec<String> {
     let lookup = &penfii_core::config::process_env;
     // Not set, or empty: the dev server origins. A list that cannot be read was refused when the process
-    // started (`config::startup_checks`); if it gets here anyway, no origin is allowed beyond the server's own.
+    // started (`config::Settings::read`); if it gets here anyway, no origin is allowed beyond the server's own.
     match penfii_core::config::origins(lookup, "PENFII_ALLOWED_ORIGINS") {
         Ok(list) if penfii_core::config::get(lookup, "PENFII_ALLOWED_ORIGINS").is_some() => list,
         Ok(_) => DEV_ORIGINS.iter().map(|o| (*o).to_owned()).collect(),

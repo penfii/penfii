@@ -4,8 +4,8 @@ import { isUnauthorized } from '@penfii/api-client'
 import { useLocation, useNavigate } from 'react-router'
 import { takeReturn } from '../../app/returnTo'
 import { sessionRefusedAt, signedOutHere } from '../../app/userBoundary'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 
 /**
  * What the sign-in page does with a person who may already be signed in:

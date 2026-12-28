@@ -1,4 +1,4 @@
-import { shortLength } from '../modules/markdown-editor/shortCount'
+import { shortLength } from './shortCount'
 
 /** The server's `require_label` rule, shared by every name it checks that way: trimmed, 1 to 200 characters, no control characters. */
 export const LABEL_MAX = 200

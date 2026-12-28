@@ -10,6 +10,19 @@
 #   docker/release/smoke.sh web     DIR    the web container answers the app shell and proxies /v1 to core-api
 #   docker/release/smoke.sh restart DIR    stop and start every container (volumes kept), wait until healthy
 #   docker/release/smoke.sh rehearse DIR   back up, restore, verify and remove a seeded ZIP install's rehearsal
+#   docker/release/smoke.sh doctor  DIR    `admin-cli doctor` on the healthy stack, then with postgres and with core-api
+#                                          stopped (both are started again); /status is not on the public port
+#   docker/release/smoke.sh backup  DIR    `scripts/backup-run.sh`: a backup, --check, --rehearse, what `doctor` and
+#                                          `files-verify` then say, and a failed run with the object store stopped.
+#                                          With `age` installed, also the encrypted copy, decrypted and verified.
+#   docker/release/smoke.sh restore DIR    back up a seeded ZIP install, stop it, restore into an empty project with
+#                                          `scripts/restore.sh` under another public address, `check` there, remove
+#                                          that project and start the source again; the refusals are checked first
+#   docker/release/smoke.sh upgrade OLD_DIR NEW_DIR
+#                                          OLD_DIR: the unpacked ZIP of the previous release, NEW_DIR: of this one.
+#                                          Install and seed the old one, back it up, start the new one on the same
+#                                          volumes, `check`, collation and unique indexes, then the way back: that
+#                                          backup restored into the old release. SMOKE_IMAGE_PREFIX: the new images'.
 #   docker/release/smoke.sh down    DIR    stop; with PURGE=1 also delete THIS project's volumes
 #
 # Settings (environment): SMOKE_PROJECT (Compose project, default penfii-smoke), SMOKE_PORT (default 18081, on
@@ -25,10 +38,20 @@
 # The owner is smoke-owner@example.test; the password is generated into DIR/.env-secrets. Test values only: nothing
 # here is for a real installation.
 set -euo pipefail
-[ "$#" -eq 2 ] || { sed -n '2,26p' "$0"; exit 2; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2; }
+if [ "${1:-}" = upgrade ]; then
+  [ "$#" -eq 3 ] || usage
+  NEW="$(cd "$3" && pwd)"
+elif [ "${1:-}" = gone ]; then
+  [ "$#" -eq 3 ] || usage
+  ID="$3"
+else
+  [ "$#" -eq 2 ] || usage
+fi
 CMD="$1"; DIR="$(cd "$2" && pwd)"
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/smoke.sh"
 P="${SMOKE_PROJECT:-penfii-smoke}"; PORT="${SMOKE_PORT:-18081}"; SUBNET="${SMOKE_SUBNET:-172.29.251.0/24}"; DATA_SUBNET="${SMOKE_DATA_SUBNET:-172.29.253.0/26}"
-URL="http://127.0.0.1:$PORT"
+URL="${SMOKE_URL:-http://127.0.0.1:$PORT}"
 NETWORKS="$DIR/smoke-networks.yaml"
 # The data network's range is not a setting of the install's compose.yaml (its default is left to Docker, as it is for a
 # customer), so the smoke stack adds it in a second file that `env` wrote.
@@ -106,13 +129,8 @@ retire_rehearsal_upload() {
   fi
 }
 
-rehearse() (
-  umask 077
-  local work copy backup script before after window marker
-  work="$(mktemp -d)"
-  backup="$work/backup"
-  copy="$work/install"
-  script="$copy/scripts/restore-rehearsal.sh"
+# What the backup tools read, for `rehearse` and `backup`.
+backup_tool_env() {
   export SOURCE_PROJECT="$P"
   export SOURCE_ENV="$DIR/.env"
   # The backup tools read the source with the same Compose files: from compose.yaml alone, Compose 2 sees the pinned
@@ -123,6 +141,16 @@ rehearse() (
   export REHEARSAL_SUBNET="${SMOKE_REHEARSAL_SUBNET:-172.29.252.0/24}"
   export REHEARSAL_DATA_SUBNET="${SMOKE_REHEARSAL_DATA_SUBNET:-172.29.253.64/26}"
   export REHEARSAL_EDGE_SUBNET="${SMOKE_REHEARSAL_EDGE_SUBNET:-172.29.253.128/26}"
+}
+
+rehearse() (
+  umask 077
+  local work copy backup script before after window marker
+  work="$(mktemp -d)"
+  backup="$work/backup"
+  copy="$work/install"
+  script="$copy/scripts/restore-rehearsal.sh"
+  backup_tool_env
   marker="${REHEARSAL_PROJECT}_rehearsal-marker"
   cleanup_rehearsal() {
     local rc=$?
@@ -184,6 +212,208 @@ rehearse() (
   ok "ZIP backup, isolated restore, non-root setup, verification and cleanup; source services unchanged"
 )
 
+# doctor_run EXPECTED_STATUS 'python expression over `status` (check id to status) and `rc`'
+doctor_run() {
+  local out rc=0 started=$SECONDS
+  out="$(dc run --rm --no-deps -T admin-cli doctor --json)" || rc=$?
+  [ $((SECONDS - started)) -le 30 ] || die "doctor took more than 30 s"
+  python3 -I -c 'import json,sys
+report, rc = json.loads(sys.argv[1]), int(sys.argv[2])
+status = {c["id"]: c["status"] for c in report["checks"]}
+order = "database schema collation api storage search disk deliveries mail push background backup files config".split()
+assert list(status) == order, list(status)
+assert eval(sys.argv[3]), (rc, status)' "$out" "$rc" "$1" || die "doctor: $out"
+}
+
+doctor() {
+  # Nothing fails on a new install, and only the backup that was never made warns. The disk is the machine's, not the
+  # install's: it may warn too.
+  doctor_run 'all(s in ("ok", "skip") or (i in ("disk", "backup") and s == "warn") for i, s in status.items()) and status["backup"] == "warn" and rc == 3'
+  ok "doctor on the healthy stack"
+  local body
+  body="$(curl -sS -f "$URL/status")" || die "GET /status"
+  ! grep -q 'openSockets' <<< "$body" || die "the operator status is served on the public port"
+  ok "/status is not on the public port"
+  dc stop postgres
+  doctor_run 'rc == 4 and status["database"] == "fail" and status["schema"] == "skip" and status["storage"] == "ok"'
+  ok "doctor without postgres"
+  dc up -d --wait --wait-timeout 300
+  dc stop core-api
+  doctor_run 'rc == 4 and status["api"] == "fail" and status["database"] == "ok" and status["storage"] == "ok" and status["search"] == "ok"'
+  ok "doctor without core-api"
+  dc up -d --wait --wait-timeout 300
+}
+
+# backup_value FIELD: a value of the `backup` check of `doctor`.
+backup_value() {
+  dc run --rm --no-deps -T admin-cli doctor --json | python3 -I -c 'import json,sys
+print([c for c in json.load(sys.stdin)["checks"] if c["id"] == "backup"][0]["values"].get(sys.argv[1], ""))' "$1" || true
+}
+
+backups() (
+  umask 077
+  local work parent last newest rc=0
+  work="$(mktemp -d)"
+  parent="$work/backups"
+  mkdir "$parent"
+  backup_tool_env
+  trap 'rm -rf -- "$work"; dc up -d --wait --wait-timeout 300 >/dev/null 2>&1 || true' EXIT
+  if command -v age >/dev/null && command -v age-keygen >/dev/null; then
+    age-keygen -o "$work/key" 2>/dev/null
+    BACKUP_AGE_RECIPIENT="$(age-keygen -y "$work/key")"
+    export BACKUP_AGE_RECIPIENT BACKUP_OFFSITE_DIR="$work/offsite"
+    mkdir "$BACKUP_OFFSITE_DIR"
+  else
+    echo "skipped: age is not installed, so the encrypted copy is not checked"
+  fi
+
+  (cd "$DIR" && BACKUP_KEEP=1 scripts/backup-run.sh "$parent")
+  (cd "$DIR" && scripts/backup-run.sh --check "$parent" --max-age-hours 26)
+  (cd "$DIR" && scripts/backup-run.sh --rehearse "$parent")
+  dc run --rm --no-deps -T admin-cli files-verify
+  doctor_run 'status["backup"] == "ok" and status["files"] == "ok"'
+  [ -n "$(backup_value lastRehearsalAt)" ] || die "doctor does not show the rehearsal"
+  last="$(backup_value lastSuccessAt)"
+  [ -n "$last" ] || die "doctor does not show the backup"
+  ok "backup, --check and --rehearse succeeded, and doctor shows both times"
+
+  if [ -n "${BACKUP_OFFSITE_DIR:-}" ]; then
+    newest="$(ls "$BACKUP_OFFSITE_DIR" | grep '\.tar\.age$' | tail -n 1)"
+    mkdir "$work/decrypted"
+    age -d -i "$work/key" "$BACKUP_OFFSITE_DIR/$newest" | tar -C "$work/decrypted" -xf -
+    local copy="$work/decrypted/${newest%.tar.age}"
+    (cd "$DIR" && scripts/restore-rehearsal.sh restore "$copy")
+    (cd "$DIR" && scripts/restore-rehearsal.sh verify "$copy") || rc=$?
+    (cd "$DIR" && scripts/restore-rehearsal.sh down "$copy")
+    [ "$rc" = 0 ] || die "the decrypted copy did not verify"
+    ok "the encrypted copy decrypts to a backup that restores and verifies"
+  fi
+
+  dc stop minio
+  rc=0
+  (cd "$DIR" && scripts/backup-run.sh "$parent") || rc=$?
+  [ "$rc" = 1 ] || die "a backup with the object store stopped exited $rc"
+  doctor_run 'status["backup"] == "fail"'
+  [ "$(backup_value lastSuccessAt)" = "$last" ] || die "a failed backup moved the last success"
+  ok "a failed backup is recorded as failed and keeps the last success"
+)
+
+# `restore.sh`, the way a move to another host uses it: the source stopped, an empty project, another address.
+restored() (
+  umask 077
+  local work backup copy rc=0
+  work="$(mktemp -d)"; backup="$work/backup"; copy="$work/install"
+  local target="$P-restored" url="http://localhost:$PORT"
+  cleanup_restored() {
+    local code=$?
+    if [ -f "$copy/.env" ]; then
+      docker compose -p "$target" --env-file "$copy/.env" -f "$copy/compose.yaml" down -v >/dev/null 2>&1 || true
+    fi
+    rm -r -- "$work" || true
+    return "$code"
+  }
+  trap cleanup_restored EXIT
+  backup_tool_env
+  # A ticket that is in the backup and is erased for good afterwards must not come back with the restore.
+  login
+  local gone
+  gone="$(api POST "/v1/projects/$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["project"])' "$DIR/smoke-state.json")/tickets" \
+    '{"title":"Smoke erased ticket","hierarchyKind":"TASK"}' | jget id)"
+  (cd "$DIR" && scripts/backup.sh --pause "$backup")
+  api POST "/v1/tickets/$gone/commands/trash" '{}' >/dev/null
+  api POST "/v1/tickets/$gone/commands/purge" '{}' >/dev/null
+  dc run --rm --no-deps -T admin-cli erasures export > "$work/erasures.jsonl"
+  grep -q "$gone" "$work/erasures.jsonl" || die "the erasure list does not name the purged ticket"
+  mkdir "$copy"
+  cp -rp "$DIR/compose.yaml" "$DIR/minio" "$DIR/scripts" "$copy/"   # -p: the setup job is not root
+  [ ! -f "$NETWORKS" ] || export RESTORE_COMPOSE_FILES="$NETWORKS"
+
+  ! RESTORE_PROJECT="$target" "$copy/scripts/restore.sh" --no-erasures "$backup" >/dev/null 2>&1 || die "restore without --source-stopped"
+  ! RESTORE_PROJECT="$target" "$copy/scripts/restore.sh" --source-stopped "$backup" >/dev/null 2>&1 || die "restore without an erasure list"
+  ! RESTORE_PROJECT="$P" "$copy/scripts/restore.sh" --source-stopped --no-erasures "$backup" >/dev/null 2>&1 ||
+    die "restore into a project that has data"
+  [ ! -e "$copy/.env" ] || die "a refused restore wrote .env"
+  [ -z "$(docker volume ls -q --filter "name=^${target}_")" ] || die "a refused restore made volumes"
+  ok "restore refuses without --source-stopped, without an erasure list and into a project that is not empty"
+
+  dc down
+  RESTORE_PROJECT="$target" "$copy/scripts/restore.sh" --source-stopped --erasures "$work/erasures.jsonl" --public-url "$url" "$backup" || rc=$?
+  [ "$rc" = 0 ] || die "restore.sh exited $rc"
+  cp "$DIR/.env-secrets" "$DIR/smoke-state.json" "$copy/"
+  [ ! -f "$NETWORKS" ] || cp "$NETWORKS" "$copy/"
+  SMOKE_PROJECT="$target" SMOKE_URL="$url" "$SELF" check "$copy"
+  SMOKE_PROJECT="$target" SMOKE_URL="$url" "$SELF" gone "$copy" "$gone"
+  ok "restored into an empty project under $url, and the erased ticket stayed erased"
+  docker compose -p "$target" --env-file "$copy/.env" -f "$copy/compose.yaml" down -v
+  dc up -d --wait --wait-timeout 300
+)
+
+psql_dc() { dc exec -T postgres psql -X -U penfii -d penfii -v ON_ERROR_STOP=1 -qAt -c "$1"; }
+
+# The three databases carry the version of the library in this image, the unique indexes hold what they should, and a
+# second row with an existing Korean or English unique value is refused.
+collation_checks() {
+  local bad out
+  bad="$(psql_dc "SELECT datname FROM pg_database WHERE datname IN ('penfii','postgres','template1')
+    AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)")"
+  [ -z "$bad" ] || die "collation version differs: $bad"
+  psql_dc "CREATE EXTENSION amcheck" >/dev/null
+  psql_dc "SELECT bt_index_check(i.indexrelid::regclass, true, checkunique => true) FROM pg_index i
+    JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE a.amname = 'btree' AND n.nspname = 'penfii'" >/dev/null || die "an index fails amcheck"
+  psql_dc "DROP EXTENSION amcheck" >/dev/null
+  local table row
+  for table in "users:email = '$OWNER'" "favorite_folders:name = '즐겨찾기 Smoke'"; do
+    row="${table#*:}"; table="${table%%:*}"
+    [ "$(psql_dc "SELECT count(*) FROM penfii.$table WHERE $row")" = 1 ] || die "$table: no row to repeat"
+    out="$(psql_dc "INSERT INTO penfii.$table SELECT (jsonb_populate_record(t, jsonb_build_object('id', gen_random_uuid()))).*
+      FROM penfii.$table t WHERE $row" 2>&1)" && die "$table accepted a duplicate"
+    grep -q 'unique constraint' <<< "$out" || die "$table refused for another reason: $out"
+  done
+  ok "collation versions agree, indexes pass amcheck, duplicates are refused"
+}
+
+upgrade() (
+  umask 077
+  local work backup
+  work="$(mktemp -d)"; backup="$work/backup"
+  export SMOKE_PROJECT="$P" SMOKE_PORT="$PORT"
+  "$SELF" env "$DIR"
+  printf 'PENFII_MCP_ENABLED=0\n' >> "$DIR/.env"
+  "$SELF" up "$DIR"; "$SELF" seed "$DIR"
+  login
+  api POST "/v1/workspaces/$(api GET /v1/workspaces | jget 0.id)/favorite-folders" '{"name":"즐겨찾기 Smoke"}' >/dev/null
+  "$SELF" check "$DIR"
+  backup_tool_env
+  cleanup_upgrade() {
+    local code=$?
+    [ ! -d "$backup/rehearsal" ] || "$DIR/scripts/restore-rehearsal.sh" down "$backup" || true
+    rm -r -- "$work" || true
+    return "$code"
+  }
+  trap cleanup_upgrade EXIT
+  (cd "$DIR" && scripts/backup.sh --pause "$backup")
+  dc down
+
+  cp "$DIR/.env" "$DIR/.env-secrets" "$DIR/smoke-state.json" "$NEW/"
+  cp "$NETWORKS" "$NEW/"
+  [ -z "${SMOKE_IMAGE_PREFIX:-}" ] || printf 'PENFII_IMAGE_PREFIX=%s\n' "$SMOKE_IMAGE_PREFIX" >> "$NEW/.env"
+  "$SELF" up "$NEW"; "$SELF" check "$NEW"; "$SELF" web "$NEW"
+  local old="$DIR"
+  DIR="$NEW" NETWORKS="$NEW/smoke-networks.yaml"
+  doctor_run 'all(status[i] == "ok" for i in ("schema", "collation", "api", "database", "storage"))'
+  collation_checks
+  ok "upgraded"
+
+  # Going back is a restore of the old backup by the old release; the upgraded volumes are not reused.
+  "$old/scripts/restore-rehearsal.sh" restore "$backup"
+  "$old/scripts/restore-rehearsal.sh" verify "$backup"
+  # `verify` compares counts and hashes; this reads the content back through the previous release itself.
+  SMOKE_URL="http://127.0.0.1:$REHEARSAL_PORT" "$SELF" check "$old"
+  "$old/scripts/restore-rehearsal.sh" down "$backup"
+  ok "the pre-upgrade backup restores into the previous release"
+)
+
 case "$CMD" in
   env)
     [ -f "$DIR/.env.example" ] || die "no .env.example in $DIR"
@@ -231,8 +461,14 @@ case "$CMD" in
       --data-binary "@$f" -o /dev/null || die "file bytes upload"
     api POST /v1/tickets/$tid/attachments "{\"fileId\":\"$fid\"}" >/dev/null
     ok "file uploaded and attached ($sum)"
-    python3 -I -c 'import json,sys;json.dump(dict(zip(["ws","uid","team","project","ticket","file","sha256"],sys.argv[1:])),open(sys.argv[8],"w"))' \
-      "$ws" "$uid" "$team" "$pid" "$tid" "$fid" "$sum" "$DIR/smoke-state.json";;
+    api POST /v1/workspaces/$ws/teams "{\"name\":\"가람 팀\",\"members\":[{\"userId\":\"$uid\",\"role\":\"MANAGER\"}]}" >/dev/null
+    kid="$(api POST /v1/projects/$pid/tickets '{"title":"한글 점검 티켓","hierarchyKind":"TASK"}' | jget id)"
+    doc="$(api POST /v1/workspaces/$ws/docs '{"title":"점검 문서 Smoke","visibility":"WORKSPACE","contentMd":"업그레이드 전에 쓴 본문 smoke body"}' | jget id)"
+    channel="$(api POST /v1/workspaces/$ws/channels '{"name":"smoke-점검","visibility":"PUBLIC"}' | jget id)"
+    api POST /v1/conversations/$channel/messages '{"bodyMd":"안녕하세요 smoke message"}' >/dev/null
+    ok "a Korean team and ticket, a doc, a channel with a message"
+    python3 -I -c 'import json,sys;json.dump(dict(zip(["ws","uid","team","project","ticket","file","sha256","korean","doc","channel"],sys.argv[1:])),open(sys.argv[11],"w"))' \
+      "$ws" "$uid" "$team" "$pid" "$tid" "$fid" "$sum" "$kid" "$doc" "$channel" "$DIR/smoke-state.json";;
   check)
     [ -f "$DIR/smoke-state.json" ] || die "no smoke-state.json: run seed first"
     st() { python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$DIR/smoke-state.json" "$1"; }
@@ -244,7 +480,20 @@ case "$CMD" in
     curl -sS -f -b "$JAR" "$URL/v1/attachments/$att/content" -o "$DIR/.smoke-download.bin" || die "file download"
     [ "$(sha256sum "$DIR/.smoke-download.bin" | cut -d' ' -f1)" = "$(st sha256)" ] || die "file bytes differ"
     ok "uploaded file downloads with identical SHA-256"
-    api GET "/v1/workspaces/$(st ws)/search?q=Smoke" >/dev/null 2>&1 && ok "search endpoint answers" || echo "note: search endpoint not checked";;
+    [ "$(api GET /v1/tickets/$(st korean) | jget title)" = "한글 점검 티켓" ] || die "Korean ticket lost"
+    api GET /v1/docs/$(st doc) | grep -q "업그레이드 전에 쓴 본문 smoke body" || die "doc lost"
+    api GET /v1/conversations/$(st channel)/messages | grep -q "안녕하세요 smoke message" || die "message lost"
+    ok "Korean ticket, doc and message are there"
+    # Indexing follows the write (and a restore rebuilds the index), so wait for it.
+    for q in Smoke "$(python3 -I -c 'import urllib.parse;print(urllib.parse.quote("한글 점검"))')"; do
+      want="$(st ticket)"; [ "$q" = Smoke ] || want="$(st korean)"
+      for i in $(seq 60); do
+        api GET "/v1/workspaces/$(st ws)/search?kind=all&q=$q" | grep -q "$want" && break
+        [ "$i" -lt 60 ] || die "search does not find the ticket for $q"
+        sleep 2
+      done
+    done
+    ok "search finds both tickets";;
   web)
     code="$(curl -sS -o "$DIR/.smoke-index.html" -w '%{http_code}' "$URL/")"; [ "$code" = 200 ] || die "GET / -> $code"
     grep -qi '<div id="root"' "$DIR/.smoke-index.html" || grep -qi '<script' "$DIR/.smoke-index.html" || die "no app shell"
@@ -263,7 +512,18 @@ case "$CMD" in
     dc stop; dc up -d --wait --wait-timeout 300; ok "restarted, healthy again";;
   rehearse)
     rehearse;;
+  doctor)
+    doctor;;
+  backup)
+    backups;;
   down)
     if [ "${PURGE:-0}" = 1 ]; then dc down -v; else dc down; fi; ok "down${PURGE:+ (volumes of $P deleted)}";;
-  *) sed -n '2,26p' "$0"; exit 2;;
+  restore)
+    restored;;
+  gone) # used by `restore`: the ticket of this id is not there
+    login
+    ! api GET "/v1/tickets/$ID" >/dev/null 2>&1 || die "an erased ticket came back";;
+  upgrade)
+    upgrade;;
+  *) usage;;
 esac

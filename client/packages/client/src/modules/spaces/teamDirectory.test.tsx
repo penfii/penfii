@@ -69,6 +69,20 @@ describe('Staged organization editing', () => {
     expect(options).toEqual(['Top level', 'Design'])
   })
 
+  it('says so when somebody else changed the department first, having sent what the dialog was filled with (PFI-239)', async () => {
+    api.updateDepartment.mockRejectedValue(new ApiError(409, 'version_conflict', 'version conflict'))
+    wrap(<Editor />)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Department settings' })[0]!)
+    const dialog = await screen.findByRole('dialog')
+    const rename = within(dialog).getByLabelText('Department name') as HTMLInputElement
+    const was = rename.value
+    fireEvent.change(rename, { target: { value: 'Other' } })
+    fireEvent.submit(rename.form!)
+    expect(await within(dialog).findByText('Someone else changed this first. The latest values are loaded. Try again.')).toBeTruthy()
+    expect(api.updateDepartment.mock.calls[0]![2]).toMatchObject({ name: 'Other', expected: { name: was } })
+    expect(rename.value).toBe('Other')
+  })
+
   it('limits a department name as the server does, and says a refusal at the form that was sent', async () => {
     api.createDepartment.mockRejectedValue(new ApiError(400, 'department_too_deep', 'too deep'))
     api.updateDepartment.mockRejectedValue(new ApiError(400, 'validation', 'name'))

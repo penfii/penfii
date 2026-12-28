@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { useParams } from 'react-router'
 import { useI18n } from '../i18n/I18nProvider'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { PersonRow, useStartDm } from '../search/DirectoryResults'
+import { QueryError } from '../ui/QueryError'
 
 export function OrganizationPage() {
   const { t } = useI18n()
@@ -13,7 +14,7 @@ export function OrganizationPage() {
 
   return (
     <div className="page-scroll">
-      {directory.isError ? <p className="form-error">{t('error.generic')}</p> : null}
+      {directory.isError ? <QueryError query={directory} message={t('error.generic')} compact /> : null}
       {organization ? (
         <header className="page-intro">
           <h1 data-directory-org={organization.name}>{organization.name}</h1>

@@ -23,8 +23,8 @@ const api = vi.hoisted(() => ({
 vi.mock('../../api', () => ({ api }))
 
 import { AutomationScreen } from './AutomationScreen'
-import { CONTEXTS, MULTI_CONTEXTS, PARENT_TARGET_ACTIONS, emptyDefinition, missingForActivation, normalize, retarget, variableLabel, variablesFor, type Definition } from './model'
-import { describeBranch, describeCondition, describeParams } from './summary'
+import { CONTEXTS, MULTI_CONTEXTS, PARENT_TARGET_ACTIONS, emptyDefinition, missingForActivation, normalize, retarget, usesDays, variableLabel, variablesFor, type Definition } from './model'
+import { describeBranch, describeCondition, describeParams, describeTrigger } from './summary'
 import { VariableText } from './VariableField'
 import { renderWithProviders } from '../../test/renderWithProviders'
 
@@ -69,6 +69,8 @@ beforeEach(() => {
   api.getProjectBoard.mockResolvedValue({ projectId: 'p1', states: [], columns: [], canEdit: true, canManageWorkflow: true, workflowVersion: 1 })
   api.getProjectLabels.mockResolvedValue([])
   api.listPeople.mockResolvedValue([])
+  api.me.mockResolvedValue({ id: 'u', displayName: 'Mina', timeZone: null })
+  api.getProjectCalendar.mockResolvedValue({ calendar: null, suggestion: null, canManage: true })
 })
 afterEach(cleanup)
 
@@ -150,6 +152,38 @@ describe('Rule Builder', () => {
   })
 
 
+  it('lets an event or manually run rule choose the zone its days are counted in (UI-3 A-1)', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    api.me.mockResolvedValue({ id: 'u', displayName: 'Mina', timeZone: 'Asia/Seoul' })
+    api.getProjectCalendar.mockResolvedValue({ calendar: null, suggestion: null, canManage: true })
+    renderAt('/w/w/automation/r1')
+    fireEvent.click(await screen.findByRole('tab', { name: /Settings/ }))
+    expect((await screen.findByLabelText(/^Time zone/) as HTMLInputElement).value).toBe('')
+    expect(screen.getByText(/empty means UTC/)).toBeTruthy()
+  })
+
+  it('says that a saved rule without a zone counts its days in UTC, and only when it counts days (UI-3 A-1)', async () => {
+    const dated = detail()
+    dated.draft.branches[0]!.actions[0]!.params.text = 'as of {{today}}'
+    api.getAutomationRule.mockResolvedValue(dated)
+    renderAt('/w/w/automation/r1')
+    expect(await screen.findByText(/days in its conditions and today are UTC days/)).toBeTruthy()
+    expect(usesDays({ children: [{ context: 'CURRENT', field: 'dueOn', operator: 'overdue' }] })).toBe(true)
+    expect(usesDays({ not: { context: 'CURRENT', field: 'priority', operator: 'is', value: 'HIGH' } })).toBe(false)
+  })
+
+  it('says nothing of UTC about a rule that counts no days', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    renderAt('/w/w/automation/r1')
+    await screen.findByRole('tab', { name: /Settings/ })
+    expect(screen.queryByText(/UTC days/)).toBeNull()
+  })
+
+  it('says a manually run rule without a button label in a sentence of its own (UI-3 A-2)', () => {
+    const t = ((key: string) => key) as Parameters<typeof describeTrigger>[1]
+    expect(describeTrigger({ kind: 'MANUAL', buttonLabel: '' } as Parameters<typeof describeTrigger>[0], t)).toBe('automation.sentence.whenManualPlain')
+  })
+
   it('opens a rule just made with the focus in its name, not on the page', async () => {
     api.getAutomationRule.mockResolvedValue(detail())
     renderWithProviders(
@@ -159,6 +193,15 @@ describe('Rule Builder', () => {
     )
     const name = (await screen.findByLabelText('Name')) as HTMLInputElement
     await waitFor(() => expect(document.activeElement).toBe(name))
+  })
+
+  it('offers a Sprint rule no condition on ticket fields in its branches', async () => {
+    api.getAutomationRule.mockResolvedValue({ ...detail(), draft: { ...detail().draft, trigger: { kind: 'EVENT', eventKind: 'sprint.started' } } })
+    renderAt('/w/w/automation/r1')
+    await screen.findByLabelText('Name')
+    fireEvent.click(screen.getByText('If', { exact: true }).closest<HTMLElement>('button, a, [role=tab]')!)
+    expect(screen.getByText('A Sprint event has no ticket, so conditions on a ticket\'s fields never hold for it.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Add a condition' })).toBeNull()
   })
 
   it('does not take the focus to the name when the rule is opened any other way', async () => {
@@ -196,13 +239,13 @@ describe('Rule Builder', () => {
     // 1,999 and 2,000 scalars (spaces around them are not counted) are fine; 2,001 is marked, kept and not sent.
     fireEvent.change(box, { target: { value: ` ${'👍'.repeat(1999)} ` } })
     expect(box.getAttribute('aria-invalid')).toBeNull()
-    expect(screen.getByText('1999 of 2000 characters · 1 left')).toBeTruthy()
+    expect(screen.getByText('1,999 of 2,000 characters · 1 left')).toBeTruthy()
     fireEvent.change(box, { target: { value: ` ${'👍'.repeat(2000)} ` } })
     expect(box.getAttribute('aria-invalid')).toBeNull()
     fireEvent.change(box, { target: { value: `${'👍'.repeat(1999)}\n👍` } })
     expect(box.value).toBe(`${'👍'.repeat(1999)}\n👍`)
     expect(box.getAttribute('aria-invalid')).toBe('true')
-    expect(screen.getByText(/2001 of 2000 characters · 1 over the limit/)).toBeTruthy()
+    expect(screen.getByText(/2,001 of 2,000 characters · 1 over the limit/)).toBeTruthy()
     const save = screen.getByRole('button', { name: 'Save draft' })
     fireEvent.click(save)
     await waitFor(() => expect(document.activeElement).toBe(box))
@@ -263,7 +306,7 @@ describe('Rule Builder', () => {
     renderAt('/w/w/automation/r1')
     fireEvent.click(await screen.findByRole('button', { name: 'Validate' }))
     fireEvent.click(await screen.findByRole('tab', { name: /Then/ }))
-    expect(await screen.findByText('add a text')).toBeTruthy()
+    expect((await screen.findByRole('alert')).textContent).toBe('Branch 1 · Action 1 — add a text')
   })
 
   it('asks the approver to confirm the scope before it activates, with the hash it was shown', async () => {
@@ -420,6 +463,13 @@ describe('A new rule and its sentence (PR-20)', () => {
     const leaf = { field: 'status', operator: 'is', value: '0b8f2c1e-1111-4222-8333-944455556666' }
     expect(describeCondition(leaf as never, missing as never)).toContain('"value":"automation.sentence.chosen"')
     expect(describeCondition({ field: 'title', operator: 'equals', value: 'x' } as never, missing as never)).toContain('"value":"x"')
+    // UI-1-S-12: the catalog says so on the console when it is asked for a key it lacks, so only an option is looked up.
+    const asked: string[] = []
+    const recorded = (key: string) => { asked.push(key); return key }
+    describeCondition(leaf as never, recorded as never)
+    describeCondition({ field: 'title', operator: 'equals', value: 'x' } as never, recorded as never)
+    describeCondition({ field: 'priority', operator: 'is', value: 'URGENT' } as never, recorded as never)
+    expect(asked.filter((key) => key.startsWith('automation.value.'))).toEqual(['automation.value.URGENT'])
   })
 
   it('puts a variable where the cursor is and goes on behind it', () => {
@@ -446,6 +496,15 @@ describe('A new rule and its sentence (PR-20)', () => {
 })
 
 describe('Preview', () => {
+  it('says so when no ticket matches the search (UI-3 A-3)', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    api.search.mockResolvedValue({ results: [] })
+    renderAt('/w/w/automation/r1')
+    fireEvent.click(await screen.findByRole('tab', { name: /Preview/ }))
+    fireEvent.change(await screen.findByLabelText(/^Find a ticket|^Search/), { target: { value: 'zz' } })
+    expect(await screen.findByText('No ticket matches.')).toBeTruthy()
+  })
+
   it('renders each action as readable text', async () => {
     api.getAutomationRule.mockResolvedValue(detail())
     api.search.mockResolvedValue({ results: [{ id: 't1', title: 'Fix login', kind: 'ticket' }] })

@@ -15,6 +15,12 @@ export function formatDate(locale: string, options: Intl.DateTimeFormatOptions, 
   }).join('')
 }
 
+/** `YYYY-MM-DD` of an instant on this machine's clock: a UTC day is yesterday there until the offset has passed. */
+export function localDay(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${String(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
 export function formatStamp(iso: string, locale: string): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso

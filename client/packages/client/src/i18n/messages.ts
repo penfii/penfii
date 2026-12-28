@@ -1,4 +1,5 @@
 import type { ko } from './messages.ko'
+import type { pagesKo } from './pages.ko'
 import type { automationScreenKo } from '../modules/automation/screenMessages'
 import type { webhookGuideScreenKo } from '../modules/conversations/webhookGuideScreenMessages'
 import type { lifecycleScreenKo } from '../modules/spaces/lifecycleScreenMessages'
@@ -20,6 +21,7 @@ export type Locale = 'ko-KR' | 'en-US'
  */
 export type MessageKey =
   | keyof typeof ko
+  | keyof typeof pagesKo
   | keyof typeof automationScreenKo
   | keyof typeof webhookGuideScreenKo
   | keyof typeof lifecycleScreenKo

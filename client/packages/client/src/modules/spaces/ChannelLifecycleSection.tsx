@@ -5,7 +5,7 @@ import type { SpaceLifecycleCommand } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { notify } from '../../design/notices'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import { LifecycleConfirm, type ImpactItem } from './LifecycleConfirm'
 import { stateOf, type LifecycleFailure, type ReadOnlyBy } from './lifecycle'
@@ -90,7 +90,7 @@ function ChannelLifecycleSectionBody({
 
   const webhookCount = webhooks.data ? webhooks.data.items.filter((item) => !item.revoked).length : null
   const archiveItems: ImpactItem[] = [
-    { key: 'webhook', title: webhookCount === null || webhookCount === 0 ? t('life.channel.archive.webhookAny') : t('life.channel.archive.webhook', { count: String(webhookCount) }), hint: t('life.channel.archive.webhookHint') },
+    { key: 'webhook', title: webhookCount === null || webhookCount === 0 ? t('life.channel.archive.webhookAny') : t('life.channel.archive.webhook', { count: webhookCount }), hint: t('life.channel.archive.webhookHint') },
     { key: 'automation', title: t('life.channel.archive.automation'), hint: t('life.channel.archive.automationHint') },
   ]
   const trashItems: ImpactItem[] = [{ key: 'tickets', title: t('life.channel.trash.tickets'), hint: t('life.channel.trash.ticketsHint') }]

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
-import { createQueryClient } from '../../app/queryClient'
+import { createQueryClient } from '../../data/queryClient'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
@@ -8,7 +8,7 @@ vi.mock('../../api', () => ({ api }))
 
 import { TicketFieldsSection } from './TicketFieldsSection'
 import { WorkspaceAdmin } from './WorkspaceAdmin'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { render } from '@testing-library/react'
 import { RouterProvider, createMemoryRouter } from 'react-router'

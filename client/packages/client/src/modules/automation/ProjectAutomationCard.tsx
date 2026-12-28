@@ -1,16 +1,15 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { automationKeys } from './keys'
 import { ManualRunDialog, useManualRules } from './ManualRun'
+import { automationQueries } from './queries'
 
 /** The Automation entry of the Project's settings: how many rules the Project has and a link to its list. */
 export function ProjectAutomationCard({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
   const { t } = useI18n()
-  const rules = useQuery({ queryKey: [...automationKeys.list(workspaceId), projectId, '', ''], queryFn: () => api.listAutomationRules(workspaceId, { projectId }) })
+  const rules = useQuery(automationQueries.rules(workspaceId, { projectId }))
   const manual = useManualRules(projectId, 'PROJECT')
   const [open, setOpen] = useState<(typeof manual)[number] | null>(null)
   const active = rules.data?.rules.filter((r) => r.state === 'ACTIVE').length ?? 0
@@ -19,7 +18,7 @@ export function ProjectAutomationCard({ workspaceId, projectId }: { workspaceId:
       <div className="workflow-card-main">
         <h3 id="automation-card-title">{t('automation.title')}</h3>
         <p className="hint">{t('automation.card.lead')}</p>
-        {rules.data ? <p className="hint">{t('automation.card.count', { total: String(rules.data.rules.length), active: String(active) })}</p> : null}
+        {rules.data ? <p className="hint">{t('automation.card.count', { total: rules.data.rules.length, active: active })}</p> : null}
         {manual.length ? (
           <div className="automation-rule-actions" role="group" aria-label={t('automation.card.manual')}>
             {manual.map((rule) => <Button key={rule.ruleId} variant="secondary" onClick={() => setOpen(rule)}>{rule.buttonLabel || rule.name}</Button>)}

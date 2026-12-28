@@ -57,7 +57,7 @@ describe('a page in the trash', () => {
     const box = (await banner()).closest('[role="status"]') as HTMLElement
     expect(within(box).getByText(/박민호/)).toBeTruthy()
     expect(within(box).getByText('자동 삭제 없음 · 복원하거나 영구 삭제할 때까지')).toBeTruthy()
-    expect(within(box).getByText('복원 위치: 공간 문서 (최상위)')).toBeTruthy()
+    expect(within(box).getByText('복원 위치: 프로젝트 없음 (최상위)')).toBeTruthy()
     expect(within(box).getByRole('button', { name: '복원' })).toBeTruthy()
     expect(within(box).getByRole('button', { name: '영구 삭제…' })).toBeTruthy()
     // Nothing that writes: no edit, no share, no more-menu, no comments; the history is still there to read.
@@ -84,6 +84,55 @@ describe('a page in the trash', () => {
   })
 })
 
+// UI-3-S-2: trashed while somebody was writing: their text is kept, and the page says so.
+describe('a trashed page with unsaved changes in this browser', () => {
+  afterEach(() => localStorage.removeItem('penfii.doc.editDraft.v2:u1:p1'))
+
+  it.each([[true], [false]])('says they are kept (there are some: %s)', async (kept) => {
+    if (kept) {
+      localStorage.setItem('penfii.doc.editDraft.v2:u1:p1', JSON.stringify({
+        v: 2, markdown: '본문 그리고 더', title: '회의록', baseRevision: 3, restoredFrom: null, staleRestricted: 0, savedAt: Date.now(), baseMarkdown: '본문',
+      }))
+    }
+    mount()
+    await banner()
+    await screen.findByText('본문')
+    if (kept) expect(await screen.findByText(/저장하지 않은 변경은 이 브라우저에 남아 있습니다/)).toBeTruthy()
+    else expect(screen.queryByText(/저장하지 않은 변경은/)).toBeNull()
+  })
+})
+
+describe('the top level of a Project (UI-1-R-3)', () => {
+  const inProject = () => trashed({ projectId: 'pr' })
+  beforeEach(() => {
+    api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'pr', name: 'Alpha' }], channels: [], dms: [] })
+    api.getDoc.mockResolvedValue(inProject())
+  })
+
+  it('names the Project the page goes back into, on the banner and in the list of places', async () => {
+    api.restoreDoc.mockRejectedValueOnce(refusal(409, 'restore_place_required'))
+    api.getDocRestorePlaces.mockResolvedValue({ top: true, items: [], truncated: false })
+    mount()
+    await banner()
+    expect(await screen.findByText('복원 위치: Alpha (최상위)')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '복원' }))
+    const dialog = await screen.findByRole('dialog', { name: '복원할 위치를 선택해 주세요' })
+    expect(await within(dialog).findByRole('radio', { name: 'Alpha (최상위)' })).toBeTruthy()
+  })
+
+  it('keeps the top level on offer, without a name, when the Project is not among those the person is given', async () => {
+    api.getSpace.mockResolvedValue({ teams: [], projects: [], channels: [], dms: [] })
+    api.restoreDoc.mockRejectedValueOnce(refusal(409, 'restore_place_required'))
+    api.getDocRestorePlaces.mockResolvedValue({ top: true, items: [], truncated: false })
+    mount()
+    await banner()
+    expect(await screen.findByText('복원 위치: 최상위')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '복원' }))
+    const dialog = await screen.findByRole('dialog', { name: '복원할 위치를 선택해 주세요' })
+    expect(await within(dialog).findByRole('radio', { name: '최상위' })).toBeTruthy()
+  })
+})
+
 describe('restoring', () => {
   it('goes back to the original place at once and says so', async () => {
     api.restoreDoc.mockResolvedValue({ id: 'p1', restored: ['p1'], parentId: null, pages: 1, doc: trashed({ trash: undefined, rights: { edit: true, manage: true } }) })
@@ -103,7 +152,7 @@ describe('restoring', () => {
     fireEvent.click(screen.getByRole('button', { name: '복원' }))
     const dialog = await screen.findByRole('dialog', { name: '복원할 위치를 선택해 주세요' })
     expect(within(dialog).getByText('원래 위치를 사용할 수 없습니다. 권한이 있는 위치만 보여 드립니다.')).toBeTruthy()
-    expect(await within(dialog).findByRole('radio', { name: '공간 문서 (최상위)' })).toBeTruthy()
+    expect(await within(dialog).findByRole('radio', { name: '프로젝트 없음 (최상위)' })).toBeTruthy()
     const confirm = within(dialog).getByRole('button', { name: '복원' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true)
     expect(within(dialog).queryByRole('searchbox')).toBeNull()
@@ -127,7 +176,7 @@ describe('restoring', () => {
     const dialog = await screen.findByRole('dialog', { name: '복원할 위치를 선택해 주세요' })
     expect(await within(dialog).findByRole('searchbox', { name: '위치 검색' })).toBeTruthy()
     expect(within(dialog).getByText('위치가 더 있습니다. 검색으로 좁혀 보세요.')).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('radio', { name: '공간 문서 (최상위)' }))
+    fireEvent.click(within(dialog).getByRole('radio', { name: '프로젝트 없음 (최상위)' }))
     fireEvent.click(within(dialog).getByRole('button', { name: '복원' }))
     await waitFor(() => expect(api.restoreDoc).toHaveBeenLastCalledWith('p1', { parentId: null }))
   })

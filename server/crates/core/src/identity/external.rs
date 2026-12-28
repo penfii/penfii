@@ -13,8 +13,8 @@ use uuid::Uuid;
 use super::provider::{
     AuthProviders, AuthorizeRequest, CompleteRequest, ExternalProfile, Provider,
 };
-use super::session::{mark_reauthenticated, require_recent_authentication};
-use super::{AuthSession, insert_session, normalize_email, token_hash};
+use super::session::{mark_reauthenticated, reauth_methods, require_recent_authentication};
+use super::{AuthSession, insert_session, normalize_email, replace_session, token_hash};
 use crate::error::CoreError;
 use crate::limits::Limits;
 
@@ -221,15 +221,9 @@ pub async fn start(
             if input.intent == Intent::Link {
                 require_recent_authentication(pool, session).await?;
             } else {
-                let linked: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM penfii.external_identities
-                                    WHERE user_id = $1 AND provider_id = $2)",
-                )
-                .bind(session.user.id)
-                .bind(provider_id)
-                .fetch_one(pool)
-                .await?;
-                if !linked {
+                // Only a way that `reauth_required` offers: linked, and able to prove what this account needs.
+                let offered = reauth_methods(pool, session.user.id).await?;
+                if !offered.contains(&format!("provider:{}", input.provider_key)) {
                     return Err(CoreError::NotFound);
                 }
             }
@@ -304,6 +298,8 @@ pub struct CallbackOutcome {
     pub new_session: Option<(String, i64)>,
     /// The presented session was revoked and its cookie should be cleared.
     pub clear_session: bool,
+    /// The person whose session this sign-in replaced.
+    pub replaced: Option<Uuid>,
 }
 
 struct Attempt {
@@ -316,6 +312,44 @@ struct Attempt {
     invitation_id: Option<Uuid>,
     return_to: String,
     keep_signed_in: bool,
+    /// When the attempt was made and when it came back, both by the database's clock (seconds since the epoch).
+    created_at: f64,
+    returned_at: f64,
+}
+
+/// Seconds by which the provider's clock may differ from the database's.
+const CLOCK_SKEW_SECONDS: f64 = 60.0;
+
+/// What `auth_time` says about the sign-in at the provider that an attempt led to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    /// The person authenticated after the attempt was made.
+    Fresh,
+    /// The provider answered from an older sign-in (or with a time that cannot be).
+    Stale,
+    /// The provider did not say.
+    Missing,
+}
+
+fn proof(auth_time: Option<f64>, created_at: f64, returned_at: f64) -> Proof {
+    match auth_time {
+        None => Proof::Missing,
+        Some(at)
+            if at >= created_at - CLOCK_SKEW_SECONDS && at <= returned_at + CLOCK_SKEW_SECONDS =>
+        {
+            Proof::Fresh
+        }
+        Some(_) => Proof::Stale,
+    }
+}
+
+async fn has_password(conn: &mut PgConnection, user_id: Uuid) -> Result<bool, CoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM penfii.password_credentials WHERE user_id = $1)",
+    )
+    .bind(user_id)
+    .fetch_one(conn)
+    .await?)
 }
 
 fn with_query(path: &str, key: &str, value: &str) -> String {
@@ -335,6 +369,7 @@ fn error_code(error: &CoreError) -> &'static str {
             "wrong_account" => "wrong_account",
             "email_mismatch" => "email_mismatch",
             "account_exists_sign_in" => "account_exists_sign_in",
+            "reauth_stale" => "reauth_stale",
             "id_token_invalid" => "id_token_invalid",
             "invalid_attempt" => "invalid_attempt",
             _ => "provider_error",
@@ -371,6 +406,7 @@ pub async fn callback(
         redirect: with_query(return_to, "auth_error", code),
         new_session: None,
         clear_session: false,
+        replaced: None,
     };
     let (Some(provider), Some(redirect_uri), Some(state)) = (
         providers.get(input.provider_key),
@@ -388,7 +424,9 @@ pub async fn callback(
            AND a.browser_hash = $3
            AND p.id = a.provider_id AND p.provider_key = $2
          RETURNING a.provider_id, a.intent, a.pkce_verifier, a.nonce, a.user_id, a.session_id,
-                   a.invitation_id, a.return_to, a.keep_signed_in",
+                   a.invitation_id, a.return_to, a.keep_signed_in,
+                   EXTRACT(EPOCH FROM a.created_at)::float8 AS created_at,
+                   EXTRACT(EPOCH FROM now())::float8 AS returned_at",
     )
     .bind(token_hash(state))
     .bind(input.provider_key)
@@ -411,6 +449,9 @@ pub async fn callback(
                 invitation_id: row.try_get("invitation_id").unwrap_or_default(),
                 return_to: row.try_get("return_to").unwrap_or_else(|_| "/".into()),
                 keep_signed_in: row.try_get("keep_signed_in").unwrap_or(false),
+                // A time that cannot be read proves nothing.
+                created_at: row.try_get("created_at").unwrap_or(f64::MAX),
+                returned_at: row.try_get("returned_at").unwrap_or(0.0),
             }
         }
         _ => return failed("/", "invalid_attempt"),
@@ -502,14 +543,21 @@ async fn act(
                 }
                 None => sign_up(&mut tx, provider, &profile, attempt.provider_id).await?,
             };
-            let token = insert_session(&mut tx, user_id, lifetime, provider.key(), device).await?;
+            // PFI-282: for an account with a password a provider sign-in that does not prove itself is not a
+            // recent authentication. An account with only a provider has no other way to prove itself.
+            let recent = !has_password(&mut tx, user_id).await?
+                || proof(profile.auth_time, attempt.created_at, attempt.returned_at)
+                    == Proof::Fresh;
+            let (token, session_id) =
+                insert_session(&mut tx, user_id, lifetime, provider.key(), device, recent).await?;
+            let replaced = replace_session(&mut tx, presented, session_id, user_id).await?;
             audit_login(&mut tx, user_id, provider.key()).await?;
             tx.commit().await?;
-            revoke_presented(pool, presented).await?;
             Ok(CallbackOutcome {
                 redirect: back,
                 new_session: Some((token, lifetime.cookie_seconds)),
                 clear_session: false,
+                replaced,
             })
         }
         Intent::Invite => {
@@ -589,7 +637,7 @@ async fn act(
             .bind(user_id)
             .execute(&mut *tx)
             .await?;
-            let team = crate::organization::place_invited_team(
+            let team = crate::invitations::place_invited_team(
                 &mut tx,
                 workspace_id,
                 user_id,
@@ -599,10 +647,12 @@ async fn act(
                 None,
             )
             .await?;
-            let token = insert_session(&mut tx, user_id, lifetime, provider.key(), device).await?;
+            let (token, session_id) =
+                // The account was made above: it has no password.
+                insert_session(&mut tx, user_id, lifetime, provider.key(), device, true).await?;
+            let replaced = replace_session(&mut tx, presented, session_id, user_id).await?;
             audit_login(&mut tx, user_id, provider.key()).await?;
             tx.commit().await?;
-            revoke_presented(pool, presented).await?;
             // The Team step's outcome travels with the redirect so the page can say it.
             let redirect = match team {
                 Some(outcome) => {
@@ -615,6 +665,7 @@ async fn act(
                 redirect,
                 new_session: Some((token, lifetime.cookie_seconds)),
                 clear_session: false,
+                replaced,
             })
         }
         Intent::Link | Intent::Reauth => {
@@ -641,6 +692,7 @@ async fn act(
                     redirect: with_query(&back, "auth", "linked"),
                     new_session: None,
                     clear_session: false,
+                    replaced: None,
                 })
             } else {
                 // The provider must return the person's own identity, not just some login.
@@ -659,6 +711,18 @@ async fn act(
                         "the provider returned a different account",
                     ));
                 }
+                let proof = proof(profile.auth_time, attempt.created_at, attempt.returned_at);
+                if proof == Proof::Missing {
+                    tracing::warn!(provider = provider.key(), "the provider sent no auth_time");
+                }
+                if proof == Proof::Stale
+                    || (proof == Proof::Missing && has_password(&mut tx, session.user.id).await?)
+                {
+                    return Err(CoreError::conflict(
+                        "reauth_stale",
+                        "the provider did not prove a new sign-in",
+                    ));
+                }
                 refresh_identity(&mut tx, &profile, attempt.provider_id).await?;
                 tx.commit().await?;
                 mark_reauthenticated(pool, session.id, &format!("provider:{}", provider.key()))
@@ -667,6 +731,7 @@ async fn act(
                     redirect: with_query(&back, "auth", "reauthenticated"),
                     new_session: None,
                     clear_session: false,
+                    replaced: None,
                 })
             }
         }
@@ -736,14 +801,6 @@ async fn sign_up(
     }
     insert_identity(tx, user_id, profile, provider_id).await?;
     Ok(user_id)
-}
-
-/// A sign-in never keeps or upgrades the session cookie that came with it.
-async fn revoke_presented(pool: &PgPool, presented: Option<&str>) -> Result<(), CoreError> {
-    if let Some(token) = presented.filter(|token| !token.is_empty()) {
-        super::logout(pool, token).await?;
-    }
-    Ok(())
 }
 
 async fn insert_identity(
@@ -973,15 +1030,15 @@ pub async fn admin_set_password(
     .await?;
     // The operator set the password (a recovery): sessions and connected apps end, the person signs in
     // and connects again.
-    crate::admin::end_all_access(&mut tx, user_id, "password_set").await?;
-    sqlx::query(
-        "INSERT INTO penfii.audit_entries
-            (id, actor_user_id, action_code, outcome_code, target_kind, target_id, data)
-         VALUES ($1, NULL, 'user.password_set', 'OK', 'user', $2, '{\"via\":\"admin-cli\"}')",
+    crate::accounts::end_all_access(&mut tx, user_id, "password_set").await?;
+    crate::audit::write(
+        &mut *tx,
+        crate::audit::Entry::user(
+            user_id,
+            "user.password_set",
+            serde_json::json!({"via": "admin-cli"}),
+        ),
     )
-    .bind(Uuid::new_v4())
-    .bind(user_id)
-    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(user_id)

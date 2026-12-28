@@ -7,14 +7,14 @@ import type { BoardTicket, LabelGroup, ProjectMember, Ticket, TicketLabel, Ticke
 import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import type { ProjectContext } from './projectContext'
 import { PRIORITIES, isPriority } from './ticketModel'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 import { useLabelGroups } from './labelGroups'
 import { CountedInput } from '../../ui/countedInput'
 import { LABEL_NAME_MAX } from '../../ui/fieldLimits'
-import { shortLength } from '../markdown-editor/shortCount'
+import { shortLength } from '../../ui/shortCount'
 
 /*
  * Field editors shared by the Create Ticket panel and the Ticket detail panel, so both read and

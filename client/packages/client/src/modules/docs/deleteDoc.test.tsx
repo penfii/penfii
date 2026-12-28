@@ -76,7 +76,10 @@ function mount(props: { selectedId?: string | null; onSelect?: () => void; onGon
     { route: '/w/w/docs', path: '/w/:workspaceId/docs' },
   )
 }
-const ask = async (title: string) => fireEvent.click(await screen.findByRole('button', { name: `휴지통으로 보내기: ${title}` }))
+const ask = async (title: string) => {
+  fireEvent.click(await screen.findByRole('button', { name: `더보기: ${title}` }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '휴지통으로 보내기' }))
+}
 const dialog = () => screen.getByRole('dialog')
 const deleteButton = () => within(dialog()).getByRole('button', { name: '휴지통으로 이동' }) as HTMLButtonElement
 

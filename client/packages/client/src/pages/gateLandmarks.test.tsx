@@ -21,6 +21,8 @@ describe('the pages before sign-in', () => {
     renderWithProviders(element, { route, path })
     const main = await screen.findByRole('main')
     expect(main.querySelector('.gate-panel')).not.toBeNull()
+    // The sign-in page's own frame (UI-1 C-7), not a bare name and title beside the card.
+    expect(main.querySelectorAll('.gate-story .pillar')).toHaveLength(3)
     expect(document.querySelectorAll('main, [role="main"]')).toHaveLength(1)
   })
 })
@@ -28,5 +30,6 @@ describe('the pages before sign-in', () => {
 it('does not call the page that confirms an address a password reset', async () => {
   renderWithProviders(<ConfirmEmailPage />, { route: '/confirm-email', path: '/confirm-email' })
   const main = await screen.findByRole('main')
-  expect(main.querySelector('.gate-story p')!.textContent).toBe('Confirm your e-mail address')
+  expect((await screen.findByRole('heading', { level: 1 })).textContent).toBe('Confirm your e-mail address')
+  expect(main.textContent).not.toContain('Reset your password')
 })

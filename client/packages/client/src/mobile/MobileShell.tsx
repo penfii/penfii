@@ -64,7 +64,6 @@ export function MobileShell({ section, workspaceId, slots }: { section: ShellSec
   return (
     <>
       <div className={['mobile-shell', root ? 'is-root' : 'is-push', online ? '' : 'is-offline'].filter(Boolean).join(' ')} data-section={area} data-thread={threadBase ? '' : undefined} data-chrome={collapsed || keyboard ? 'collapsed' : undefined} data-keyboard={keyboard ? '' : undefined}>
-        {online ? null : <p className="mobile-offline" role="status">{t('mobile.offline')}</p>}
         {root ? (
           <RootBar workspaceId={workspaceId} area={area} title={sectionLabel} />
         ) : threadBase ? (

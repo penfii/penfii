@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { useSettledText } from '../work/LoadMore'
 import { docTrashList, lifecycleQueries } from './lifecycleQueries'
 import {

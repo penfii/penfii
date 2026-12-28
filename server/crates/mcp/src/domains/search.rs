@@ -9,7 +9,6 @@ use penfii_core::search::{self, SearchError, SearchParams};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
     Operation, Toolset, WorkspaceResolver, object_schema, uuid_property, workspace_id_property,
@@ -75,15 +74,13 @@ pub(super) async fn run(
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
+) -> Result<Done, Failure> {
     if op.id != "search.query" {
-        return None;
+        return Err(super::no_handler(op.id));
     }
-    Some(
-        search_workspace(ctx, principal, args)
-            .await
-            .map_err(query_name),
-    )
+    search_workspace(ctx, principal, args)
+        .await
+        .map_err(query_name)
 }
 
 /// Folds the index status of one core search into the answer's: ready only if every search was,

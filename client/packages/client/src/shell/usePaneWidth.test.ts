@@ -34,12 +34,37 @@ afterEach(() => {
 })
 
 describe('thread width', () => {
-  it('opens fitted to a narrow desktop while the person has not set a width, and at 420 once the window allows it', () => {
+  it('shows a smaller stored width at 280 without rewriting it, and 420 as the default', () => {
+    setViewport(1920)
+    localStorage.setItem(THREAD_WIDTH_KEY, '100')
+    const small = thread()
+    expect(small.result.current.width).toBe(280)
+    expect(small.result.current.min).toBe(280)
+    expect(localStorage.getItem(THREAD_WIDTH_KEY)).toBe('100')
+    small.unmount()
+    localStorage.setItem(THREAD_WIDTH_KEY, '420')
+    expect(thread().result.current).toMatchObject({ width: 798, unset: true })
+  })
+
+  it('stops a drag at 280 above the closing edge', () => {
+    setViewport(1920)
+    localStorage.setItem(THREAD_WIDTH_KEY, '500')
+    const { result } = thread()
+    expect(result.current).toMatchObject({ width: 500, unset: false })
+    act(() => result.current.beginDrag(press(1_000, 1_000), -1))
+    pointer('pointermove', 1_350)
+    pointer('pointerup', 1_350)
+    expect(result.current.width).toBe(280)
+    expect(localStorage.getItem(THREAD_WIDTH_KEY)).toBe('280')
+  })
+
+  it('takes half of what is beside it while the person has not set a width, keeping the main column at 640', () => {
     const { result } = thread()
     // 1024 - rail 76 - "Show sidebar" strip 24 - main 640.
     expect(result.current.width).toBe(284)
+    expect(result.current.unset).toBe(true)
     setViewport(1280)
-    expect(result.current.width).toBe(420)
+    expect(result.current.width).toBe(540)
     expect(localStorage.getItem(THREAD_WIDTH_KEY)).toBeNull()
   })
 
@@ -189,11 +214,11 @@ describe('shell pane behaviour kept on the common resize hook', () => {
     const { result, rerender } = renderHook(({ panel }: { panel: string | null }) => usePaneWidth('thread', { threadOpen: true, panel }), {
       initialProps: { panel: null as string | null },
     })
-    expect(result.current.width).toBe(420)
+    expect(result.current.width).toBe(670)
     rerender({ panel: 'ticket:a' })
     expect(result.current.width).toBe(280)
     rerender({ panel: null })
-    expect(result.current.width).toBe(420)
+    expect(result.current.width).toBe(670)
   })
 
   it('takes the room again for a width the person set when the Detail Panel opens', () => {
@@ -217,8 +242,8 @@ describe('shell pane behaviour kept on the common resize hook', () => {
       seen.push(result.current.width)
     }
     pointer('pointerup', 500)
-    expect(seen).toEqual([520, 620, 720, 820, 920])
-    expect(localStorage.getItem(THREAD_WIDTH_KEY)).toBe('920')
+    expect(seen).toEqual([770, 870, 970, 1020, 1020])
+    expect(localStorage.getItem(THREAD_WIDTH_KEY)).toBe('1020')
   })
 
   it('reports the widest width the room allows for each pane', () => {

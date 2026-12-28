@@ -32,8 +32,8 @@
 # deployment); the Rust crates are listed from Cargo.lock in the source SBOM, not read from the binary.
 set -euo pipefail
 
-SYFT_IMAGE="ghcr.io/anchore/syft:v1.57.2"
-GRYPE_IMAGE="ghcr.io/anchore/grype:v0.122.1"
+SYFT_IMAGE="ghcr.io/anchore/syft:v1.58.0"
+GRYPE_IMAGE="ghcr.io/anchore/grype:v0.124.0"
 CDX_IMAGE="cyclonedx/cyclonedx-cli:0.33.1"
 PYTHON_IMAGE="python:3.13.18-slim"
 

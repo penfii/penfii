@@ -5,8 +5,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useReauth } from './reauth'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { formatDate } from '../../format'
 
 /** Account → sign-in methods and sessions. Every change goes through the one reauth dialog. */
@@ -73,6 +73,7 @@ export function SignInMethods() {
     </section>
     <section className="card settings-card account-sessions">
       <h2>{t('sessions.title')}</h2>
+      <p className="hint">{t('sessions.signedOutNoPush')}</p>
       {sessions.isError ? <QueryError query={sessions} compact /> : null}
       <ul className="plain-list">
         {sessions.data?.items.map((session) => (

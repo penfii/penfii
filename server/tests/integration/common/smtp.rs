@@ -16,6 +16,12 @@ pub enum Mode {
     Refuse,
     /// Answers the greeting and then nothing (until [`FakeSmtp::release_hung`], or 30 s, then it closes).
     Hang,
+    /// Turns the connection away at the greeting (554).
+    Reject,
+    /// Answers the greeting, then waits for [`FakeSmtp::release_hung`] before it takes the message (250).
+    HoldThenAccept,
+    /// The same, then refuses the message (550).
+    HoldThenRefuse,
 }
 
 #[derive(Debug, Clone)]
@@ -144,8 +150,17 @@ async fn serve(
 ) -> std::io::Result<()> {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
+    if mode == Mode::Reject {
+        write
+            .write_all(b"554 marker-smtp-reply go away\r\n")
+            .await?;
+        return Ok(());
+    }
     write.write_all(b"220 fake ESMTP\r\n").await?;
-    if mode == Mode::Hang {
+    if matches!(
+        mode,
+        Mode::Hang | Mode::HoldThenAccept | Mode::HoldThenRefuse
+    ) {
         let released = release.notified();
         tokio::pin!(released);
         released.as_mut().enable();
@@ -154,14 +169,19 @@ async fn serve(
             () = released => {}
             () = tokio::time::sleep(Duration::from_secs(30)) => {}
         }
-        return Ok(());
+        if mode == Mode::Hang {
+            return Ok(());
+        }
     }
     let mut to = String::new();
     while let Some(line) = lines.next_line().await? {
         let upper = line.to_ascii_uppercase();
         if upper.starts_with("EHLO") || upper.starts_with("HELO") {
             write.write_all(b"250 fake\r\n").await?;
-        } else if upper.starts_with("MAIL FROM") || upper.starts_with("RSET") {
+        } else if upper.starts_with("MAIL FROM")
+            || upper.starts_with("RSET")
+            || upper.starts_with("NOOP")
+        {
             write.write_all(b"250 ok\r\n").await?;
         } else if upper.starts_with("RCPT TO") {
             to = line
@@ -180,7 +200,7 @@ async fn serve(
                 data.push_str(&row);
                 data.push('\n');
             }
-            if mode == Mode::Refuse {
+            if matches!(mode, Mode::Refuse | Mode::HoldThenRefuse) {
                 write.write_all(b"550 refused\r\n").await?;
             } else {
                 received.lock().unwrap().push(Received {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { TypedDialog } from '../../ui/TypedDialog'
 import { QueryError } from '../../ui/QueryError'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Webhook, WebhookCreated } from '@penfii/contracts'
 import { api } from '../../api'
@@ -14,18 +14,19 @@ import { useClipboardCopy } from '../../ui/clipboard'
 import { formatStamp } from '../../format'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { LABEL_MAX } from '../../ui/labelRule'
+import { conversationQueries } from './queries'
 
 /** Incoming webhooks for one channel. The secret from create or rotate stays on screen until the person dismisses it. */
 export function ChannelWebhooksButton({ channelId, canIssue = true }: { channelId: string; canIssue?: boolean }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   // One plain row in the channel's settings: what there is, and the way to manage it (no title repeated as a bar).
-  const { data } = useQuery({ queryKey: queryKeys.channelWebhooks(channelId), queryFn: () => api.listChannelWebhooks(channelId) })
+  const { data } = useQuery(conversationQueries.webhooks(channelId))
   const active = data?.items.filter((webhook) => !webhook.revoked).length
   return (
     <>
       <div className="settings-row">
-        <h3>{active === undefined ? t('channel.webhooks') : t('channel.webhooks.count', { count: String(active) })}</h3>
+        <h3>{active === undefined ? t('channel.webhooks') : t('channel.webhooks.count', { count: active })}</h3>
         <Button type="button" variant="secondary" aria-label={t('channel.webhooks.manageLabel')} onClick={() => setOpen(true)}>{t('channel.manage')}</Button>
       </div>
       {open ? <ChannelWebhooks channelId={channelId} canIssue={canIssue} onClose={() => setOpen(false)} /> : null}
@@ -39,10 +40,7 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
   const queryClient = useQueryClient()
   const reauth = useReauth()
   const { confirm, dialog: confirmDialog } = useConfirm()
-  const list = useQuery({
-    queryKey: queryKeys.channelWebhooks(channelId),
-    queryFn: () => api.listChannelWebhooks(channelId),
-  })
+  const list = useQuery(conversationQueries.webhooks(channelId))
   const [name, setName] = useState('')
   const [actor, setActor] = useState('')
   const [mode, setMode] = useState<'URL_SECRET' | 'SIGNATURE'>('URL_SECRET')
@@ -171,7 +169,7 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
               ))}
             </ul>
             {canIssue ? (
-            <form onSubmit={(event) => void create(event)}>
+            <form className="stack" onSubmit={(event) => void create(event)}>
               <label>
                 {t('channel.webhooks.name')}
                 <CountedInput value={name} limit={LABEL_MAX} required onChange={(event) => setName(event.target.value)} />

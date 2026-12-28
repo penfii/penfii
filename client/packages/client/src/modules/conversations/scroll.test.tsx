@@ -48,6 +48,37 @@ afterEach(() => {
 })
 
 describe('conversation follow scroll', () => {
+  // WebKit has no scroll anchoring of its own: a reader above the end must not lose their message to a re-wrap.
+  it('keeps the message a reader sees first where it was when the width changes', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const metrics = { width: 360, height: 200, contentHeight: 1000 }
+    const rows = { height: 100 }
+    let scroller: HTMLDivElement | null = null
+    render(<FollowProbe initialize={(element) => {
+      scroller = element
+      setMetrics(element, metrics)
+      element.getBoundingClientRect = () => ({ top: 0, bottom: metrics.height }) as DOMRect
+      if (element.querySelector('[data-message-id]')) return
+      for (let at = 0; at < 10; at += 1) {
+        const row = document.createElement('p')
+        row.dataset.messageId = String(at)
+        row.getBoundingClientRect = () => ({ top: at * rows.height - element.scrollTop, bottom: (at + 1) * rows.height - element.scrollTop }) as DOMRect
+        element.append(row)
+      }
+    }} />)
+    const list = scroller as unknown as HTMLDivElement
+    const top = () => list.querySelector<HTMLElement>('[data-message-id="4"]')!.getBoundingClientRect().top
+    list.scrollTop = 370
+    act(() => { list.dispatchEvent(new Event('scroll')) })
+    expect(top()).toBe(30)
+
+    // Narrower: every row is taller, and the browser leaves the scroll position as it was.
+    Object.assign(metrics, { width: 250, contentHeight: 1500 })
+    rows.height = 150
+    act(() => TestResizeObserver.latest!.deliver())
+    expect(top()).toBe(30)
+  })
+
   it('keeps the bottom anchored when the composer changes the scroller height', () => {
     vi.stubGlobal('ResizeObserver', TestResizeObserver)
     const metrics = { width: 360, height: 200, contentHeight: 1000 }

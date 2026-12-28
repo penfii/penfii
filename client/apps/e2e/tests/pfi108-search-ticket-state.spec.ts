@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { request as newRequest, type APIRequestContext, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 /**
  * PFI-108: a ticket in the search results shows its real state (the board's chip: a custom state too, never colour alone),
@@ -11,15 +11,7 @@ import { apiAs, logIn } from '../support/api'
  * after the page reads again.
  */
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080'
-const HEADERS = { 'x-penfii-client': '1' }
 const LONG_STATE = 'Waiting for the customer to confirm the delivery window and the invoice address'
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : {}) as T
-}
 
 type Seed = { workspaceId: string; title: string; ids: { progress: string; done: string; canceled: string; custom: string } }
 let seed: Seed

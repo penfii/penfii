@@ -16,7 +16,7 @@ import { navFoldKey } from '../layoutPrefs'
 import { ArchivedChannelsGroup } from './ArchivedChannelsGroup'
 import { isArchived } from '../../modules/spaces/lifecycle'
 import { FavoriteButton } from '../../modules/personal/SavedButtons'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { myProjects } from '../../pages/projectsModel'
 
 export const projectViews = [
@@ -36,7 +36,8 @@ const NAV_PROJECT_LIMIT = 8
  * person takes part in with the starred ones first. Projects the person is not in, and Teams, are reached from All
  * projects and from the global Teams.
  */
-export function ProjectList({ workspaceId, apiProjects }: { workspaceId: string; apiProjects: Project[] }) {
+export function ProjectList({ workspaceId, apiProjects: read, loading = false }: { workspaceId: string; apiProjects: Project[] | undefined; loading?: boolean }) {
+  const apiProjects = read ?? []
   const { t } = useI18n()
   const open = useCreate()
   const location = useLocation()
@@ -66,10 +67,11 @@ export function ProjectList({ workspaceId, apiProjects }: { workspaceId: string;
       <section className="tree-block">
         <h3>
           <Link className={atProjects && !browsing ? 'tree-heading-link active' : 'tree-heading-link'} aria-current={atProjects && !browsing ? 'page' : undefined} to={base}>
-            {t('shell.projects.mine')} <span className="list-count">{total}</span>
+            {t('shell.projects.mine')} {read ? <span className="list-count">{total}</span> : null}
           </Link>
         </h3>
-        {total === 0 ? <p className="tree-empty">{apiProjects.length === 0 ? t('tree.emptyProjects') : t('projects.nav.empty')}</p> : null}
+        {loading && !read ? <p className="tree-empty" role="status">{t('loading')}</p> : null}
+        {read && total === 0 ? <p className="tree-empty">{apiProjects.length === 0 ? t('tree.emptyProjects') : t('projects.nav.empty')}</p> : null}
         <ul>
           {mine.favorites.map((project) => (
             <li key={project.id}>
@@ -85,7 +87,7 @@ export function ProjectList({ workspaceId, apiProjects }: { workspaceId: string;
             </li>
           ))}
         </ul>
-        {hidden > 0 ? <Link className="tree-more" to={base}>{t('projects.nav.more', { count: String(total) })}</Link> : null}
+        {hidden > 0 ? <Link className="tree-more" to={base}>{t('projects.nav.more', { count: total })}</Link> : null}
       </section>
     </>
   )
@@ -100,12 +102,15 @@ export function ProjectNav({
   participating,
   listed = true,
   projectRecord,
+  channelsUnread,
 }: {
   workspaceId: string
   projectId: string
   /** The Project itself, for its archived state. */
   projectRecord?: Project
   channels: Channel[]
+  /** Set while there is no list of channels yet: "none" is said only of a list that was read. */
+  channelsUnread?: 'loading' | 'failed'
   canCreate: boolean
   projectCanManage: boolean
   participating: boolean
@@ -179,7 +184,7 @@ export function ProjectNav({
             add={canCreate ? { label: t('shell.channel.create'), items: [{ id: 'channel', label: t('shell.channel.create'), run: () => open('channel', projectId) }] } : undefined}
             current={openChannel ? channelRow(openChannel) : undefined}
             // "No channels you can see" is false while archived channels are listed right below: the group says what there is (PFI-178).
-            state={projectChannels.length === 0 && archivedProjectChannels.length === 0 ? { kind: 'empty', message: t('shell.project.noChannels') } : undefined}
+            state={channelsUnread === 'loading' ? { kind: 'loading' } : !channelsUnread && projectChannels.length === 0 && archivedProjectChannels.length === 0 ? { kind: 'empty', message: t('shell.project.noChannels') } : undefined}
           >
             {(() => {
               const slice = visibleSlice(projectChannels, channelsExpanded, (channel) => channel.unreadCount > 0, undefined, (channel) => channel.id === openChannel?.id)

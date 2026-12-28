@@ -7,6 +7,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import '../../pages/settingsActions.css'
 import { useClearVisits } from './useClearVisits'
 import { useRecentSettings } from './useRecentSettings'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 const RETENTIONS: RecentVisitRetention[] = [7, 30, 90]
 
@@ -46,14 +47,14 @@ export function RecentSettings({ workspaceId }: { workspaceId: string }) {
     }
     const ok = await confirm({
       title: t('recentSettings.shortenTitle'),
-      body: count > 0 ? t('recentSettings.shortenBody', { days: String(days), count: String(count) }) : t('recentSettings.shortenBodyNone', { days: String(days) }),
+      body: count > 0 ? t('recentSettings.shortenBody', { days: String(days), count: count }) : t('recentSettings.shortenBodyNone', { days: String(days) }),
       confirmLabel: t('recentSettings.shortenConfirm'),
     })
     if (ok) save({ retentionDays: days })
   }
 
   if (settings.isPending) return <div className="page-scroll settings-page"><p className="hint" role="status">{t('loading')}</p></div>
-  if (settings.isError || !current) return <div className="page-scroll settings-page"><p className="board-error" role="alert">{t('recent.error')}</p></div>
+  if (lostRead(settings) || !current) return <div className="page-scroll settings-page"><QueryError query={settings} message={t('recent.error')} /></div>
   // While a change is on its way the control already shows it; a failure puts it back (the cache is only replaced by the answer).
   const enabled = change.isPending && change.variables?.enabled !== undefined ? change.variables.enabled : current.enabled
   const retention = change.isPending && change.variables?.retentionDays !== undefined ? change.variables.retentionDays : current.retentionDays
@@ -81,7 +82,7 @@ export function RecentSettings({ workspaceId }: { workspaceId: string }) {
           <p className="hint">{lengthened ? t('recentSettings.lengthenHint') : t('recentSettings.retentionHint')}</p>
         </fieldset>
         {failed ? <p className="board-error" role="alert">{t('recentSettings.saveFailed')}</p> : null}
-        <p className="hint" aria-live="polite">{t('recentSettings.count', { count: String(current.count), max: String(current.maxCount) })}</p>
+        <p className="hint" aria-live="polite">{t('recentSettings.count', { count: current.count, max: String(current.maxCount) })}</p>
         <div className="row-actions">
           <Link className="btn btn-secondary" to={`/w/${workspaceId}/recent`}>{t('recentSettings.openList')}</Link>
           <Button type="button" variant="danger" onClick={() => void clear()}>{t('recentSettings.clearAll')}</Button>

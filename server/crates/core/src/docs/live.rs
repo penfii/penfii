@@ -1,6 +1,6 @@
 //! Telling the open pages of a Doc that it changed.
 //!
-//! Every way a page changes (the editor's Save, an MCP or API write, the co-editing layer's materialization, the
+//! Every way a page changes (the editor's Save, an MCP or API write, the
 //! title, the width, who may read it, a Version, the deletion) already records an event. This consumer turns the
 //! ones a reader of the page can see into a [`ChangeNotice::Doc`], so one rule covers every writer. The notice
 //! carries no content and no names: the socket of an open page checks, for each person, that they may still read the
@@ -18,7 +18,7 @@ use crate::events::{EventRow, ExternalConsumer, HandlerFuture};
 use crate::platform::ChangeNotice;
 
 /// The event kinds that change what an open page shows, its comments included (the client reads the page and its
-/// comments again). References and moves are not among them: the tree is not part of the page.
+/// comments again). References and moves are not among them: the tree is not part of the page (see [`tree_changed`]).
 const KINDS: &[&str] = &[
     "doc.updated",
     "doc.layout_changed",
@@ -49,16 +49,41 @@ impl ExternalConsumer for DocLiveConsumer {
     }
 
     fn accepts(&self, event_kind: &str) -> bool {
-        KINDS.contains(&event_kind)
+        KINDS.contains(&event_kind) || matches!(event_kind, "doc.created" | "doc.moved")
     }
 
     /// Publishing twice is harmless (a client that is told twice reads once more), so a redelivered event needs no memory.
     fn handle<'a>(&'a self, pool: &'a PgPool, event: &'a EventRow) -> HandlerFuture<'a> {
         Box::pin(async move {
             // Every `doc.*` event targets its page. Nobody listening is not an error.
-            let _ = self.changes.send(ChangeNotice::Doc {
-                page_id: event.target_id,
-            });
+            if KINDS.contains(&event.kind.as_str()) {
+                let _ = self.changes.send(ChangeNotice::Doc {
+                    page_id: event.target_id,
+                });
+            }
+            if tree_changed(event) {
+                // A move takes the pages below with it, and somebody may read one of those without reading the page
+                // that was moved. The other changes record an event for each page they touch.
+                let page_ids: Vec<uuid::Uuid> = if event.kind == "doc.moved" {
+                    sqlx::query_scalar(
+                        "WITH RECURSIVE down(id) AS (
+                             SELECT $1::uuid
+                             UNION ALL
+                             SELECT p.id FROM penfii.doc_pages p JOIN down ON p.parent_id = down.id
+                             WHERE p.deleted_at IS NULL
+                         ) SELECT id FROM down",
+                    )
+                    .bind(event.target_id)
+                    .fetch_all(pool)
+                    .await?
+                } else {
+                    vec![event.target_id]
+                };
+                let _ = self.changes.send(ChangeNotice::DocTree {
+                    workspace_id: event.workspace_id,
+                    page_ids: page_ids.into(),
+                });
+            }
             if event.kind == "doc.participants_changed" {
                 for user_id in people(&event.facts, &["added", "removed"]) {
                     let _ = self.changes.send(ChangeNotice::Space { user_id });
@@ -79,6 +104,18 @@ impl ExternalConsumer for DocLiveConsumer {
             }
             Ok(())
         })
+    }
+}
+
+/// Whether the event changes what the Doc tree shows. A save of the body alone does not.
+fn tree_changed(event: &EventRow) -> bool {
+    match event.kind.as_str() {
+        "doc.created" | "doc.moved" | "doc.deleted" | "doc.restored" => true,
+        "doc.updated" => {
+            matches!(event.facts["source"].as_str(), Some("title" | "project"))
+                || event.facts["titleChanged"] == true
+        }
+        _ => false,
     }
 }
 

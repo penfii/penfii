@@ -377,7 +377,10 @@ async fn a_server_that_does_not_answer_fails_the_mail_in_time_and_not_the_invita
 async fn a_late_result_does_not_overwrite_the_state_of_a_newer_link(pool: PgPool) {
     let smtp = FakeSmtp::start(Mode::Accept).await;
     // The mailer's own time limit is only a hang guard here: the test decides when the slow mail fails.
-    let env = common::Env::with_mailer(pool, smtp.mailer(Duration::from_secs(60))).await;
+    let mailer = smtp
+        .mailer(Duration::from_secs(60))
+        .with_answer_wait(Duration::from_secs(60));
+    let env = common::Env::with_mailer(pool, mailer).await;
     // The invitation exists; its first "send again" hangs at the SMTP server, and a second one, made
     // while the first is still waiting there (its new link is stored), is quick. The slow mail fails
     // only after the quick one has stored its state, so its result is late.
@@ -406,6 +409,103 @@ async fn a_late_result_does_not_overwrite_the_state_of_a_newer_link(pool: PgPool
         preview(&env, &slow.body["inviteToken"]).await,
         StatusCode::NOT_FOUND
     );
+}
+
+/// PFI-238: the request waits only briefly for the mail server; the send goes on and records its result.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_slow_server_is_answered_pending_and_the_result_is_recorded(pool: PgPool) {
+    let smtp = FakeSmtp::start(Mode::HoldThenAccept).await;
+    let mailer = smtp
+        .mailer(Duration::from_secs(60))
+        .with_answer_wait(Duration::ZERO);
+    let env = common::Env::with_mailer(pool, mailer.clone()).await;
+
+    for (mode, address, status, error) in [
+        (
+            Mode::HoldThenAccept,
+            "taken@penfii.test",
+            "SENT",
+            Value::Null,
+        ),
+        (
+            Mode::HoldThenRefuse,
+            "refused@penfii.test",
+            "FAILED",
+            json!("the SMTP server refused the message"),
+        ),
+    ] {
+        smtp.set(mode);
+        let sent = env.invite(&env.owner, address, "MEMBER").await;
+        assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+        assert_eq!(sent.body["emailStatus"], "PENDING", "{}", sent.body);
+        assert_eq!(
+            preview(&env, &sent.body["inviteToken"]).await,
+            StatusCode::OK
+        );
+        let items = listed(&env).await;
+        assert_eq!(items[0]["emailStatus"], "PENDING", "{}", items[0]);
+        smtp.hanging().await;
+        smtp.release_hung();
+        assert_eq!(mailer.drain(Duration::from_secs(60)).await, 0);
+        let items = listed(&env).await;
+        assert_eq!(items[0]["emailStatus"], status, "{}", items[0]);
+        assert_eq!(items[0]["emailError"], error);
+    }
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_result_of_a_replaced_link_is_dropped(pool: PgPool) {
+    let smtp = FakeSmtp::start(Mode::Accept).await;
+    let mailer = smtp
+        .mailer(Duration::from_secs(60))
+        .with_answer_wait(Duration::ZERO);
+    let env = common::Env::with_mailer(pool, mailer.clone()).await;
+    smtp.next(Mode::HoldThenRefuse);
+    let first = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
+    assert_eq!(first.body["emailStatus"], "PENDING", "{}", first.body);
+    smtp.hanging().await;
+    // Nothing holds the second mail, so its answer may already say SENT. The first is let go only once the result of the
+    // second is recorded.
+    let second = reissue(&env, &first.body["id"]).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while listed(&env).await[0]["emailStatus"] != "SENT" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the second mail is sent");
+    smtp.release_hung();
+    assert_eq!(mailer.drain(Duration::from_secs(60)).await, 0);
+    let items = listed(&env).await;
+    assert_eq!(items[0]["emailStatus"], "SENT", "{}", items[0]);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_result_that_was_never_recorded_is_failed_after_a_while(pool: PgPool) {
+    let smtp = FakeSmtp::start(Mode::Accept).await;
+    let env = common::Env::with_mailer(pool, smtp.mailer(Duration::from_secs(60))).await;
+    let made = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
+    assert_eq!(made.body["emailStatus"], "SENT", "{}", made.body);
+    let lost = "the delivery result was not recorded";
+    // As a process leaves it that stopped while it was sending; the last row is from before the state was kept.
+    for (attempted, status, error) in [
+        (Some(100), json!("PENDING"), Value::Null),
+        (Some(151), json!("FAILED"), json!(lost)),
+        (None, Value::Null, Value::Null),
+    ] {
+        sqlx::query(
+            "UPDATE penfii.workspace_invitations SET email_status = NULL, email_error = NULL,
+                    email_attempted_at = now() - make_interval(secs => $1::int)",
+        )
+        .bind(attempted)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        let items = listed(&env).await;
+        assert_eq!(items[0]["emailStatus"], status, "{attempted:?}");
+        assert_eq!(items[0]["emailError"], error, "{attempted:?}");
+    }
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -688,4 +788,44 @@ async fn a_retried_request_returns_the_invitation_without_a_link_and_voids_nothi
         }
         assert!(!stored.contains("/invite/"), "{table} holds a link");
     }
+}
+
+/// PFI-238: a retry with the same key reads the delivery state as the list does, not as the row holds it: the row has
+/// no state while the mail is on its way, and none for good when the process stopped before it could record one.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_retried_request_reads_a_mail_on_its_way_as_pending_and_a_lost_one_as_failed(
+    pool: PgPool,
+) {
+    let smtp = FakeSmtp::start(Mode::HoldThenAccept).await;
+    let mailer = smtp
+        .mailer(Duration::from_secs(60))
+        .with_answer_wait(Duration::ZERO);
+    let env = common::Env::with_mailer(pool, mailer.clone()).await;
+    let first = invite_keyed(&env, "guest@penfii.test", "retry-pending-1").await;
+    assert_eq!(first.body["emailStatus"], "PENDING", "{}", first.body);
+    smtp.hanging().await;
+
+    let retry = invite_keyed(&env, "guest@penfii.test", "retry-pending-1").await;
+    assert_eq!(retry.body["id"], first.body["id"], "{}", retry.body);
+    assert_eq!(retry.body["emailStatus"], "PENDING", "{}", retry.body);
+    assert!(retry.body.get("emailError").is_none_or(Value::is_null));
+
+    sqlx::query(
+        "UPDATE penfii.workspace_invitations
+         SET email_attempted_at = now() - interval '151 seconds'",
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let lost = invite_keyed(&env, "guest@penfii.test", "retry-pending-1").await;
+    assert_eq!(lost.body["emailStatus"], "FAILED", "{}", lost.body);
+    assert_eq!(
+        lost.body["emailError"],
+        "the delivery result was not recorded"
+    );
+
+    smtp.release_hung();
+    assert_eq!(mailer.drain(Duration::from_secs(60)).await, 0);
+    let sent = invite_keyed(&env, "guest@penfii.test", "retry-pending-1").await;
+    assert_eq!(sent.body["emailStatus"], "SENT", "{}", sent.body);
 }

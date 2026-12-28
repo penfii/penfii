@@ -178,10 +178,11 @@ async fn target_key(
             } else {
                 ("DESC", ORDER_STEP as i32)
             };
+            // `o.sort_key`: a bare name in ORDER BY is the output column, the rank as text ("9728" after "17408").
             let edge: Option<String> = sqlx::query_scalar(&format!(
-                "SELECT sort_key::text FROM penfii.project_ticket_order
+                "SELECT o.sort_key::text FROM penfii.project_ticket_order o
                  WHERE project_id=$1 AND ticket_id<>$2
-                 ORDER BY sort_key {direction}, ticket_id {direction} LIMIT 1"
+                 ORDER BY o.sort_key {direction}, o.ticket_id {direction} LIMIT 1"
             ))
             .bind(project_id)
             .bind(ticket_id)
@@ -200,10 +201,11 @@ async fn target_key(
             } else {
                 ("<", "DESC", -(ORDER_STEP as i32))
             };
+            // `o.sort_key`: a bare name in ORDER BY is the output column, the rank as text ("9728" after "17408").
             let neighbour: Option<String> = sqlx::query_scalar(&format!(
-                "SELECT sort_key::text FROM penfii.project_ticket_order
+                "SELECT o.sort_key::text FROM penfii.project_ticket_order o
                  WHERE project_id=$1 AND ticket_id<>$2 AND (sort_key, ticket_id) {cmp} ($3::numeric, $4::uuid)
-                 ORDER BY sort_key {direction}, ticket_id {direction} LIMIT 1"
+                 ORDER BY o.sort_key {direction}, o.ticket_id {direction} LIMIT 1"
             ))
             .bind(project_id)
             .bind(ticket_id)

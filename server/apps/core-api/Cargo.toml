@@ -1,6 +1,6 @@
 [package]
 name = "core-api"
-version = "0.7.2"
+version = "0.8.0"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
@@ -21,15 +21,16 @@ path = "../../tests/contract.rs"
 
 [dependencies]
 axum = { workspace = true }
+chrono = { workspace = true }
 penfii-core = { workspace = true }
 penfii-http-api = { workspace = true }
+sqlx = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
-chrono = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
@@ -40,11 +41,11 @@ penfii-contracts = { workspace = true }
 penfii-core = { workspace = true, features = ["test-hooks"] }
 penfii-mcp = { workspace = true }
 rand = { workspace = true }
+reqwest = { workspace = true }
 rsa = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
-sqlx = { workspace = true }
 # The same tokio features as the dev-dependencies of penfii-core and penfii-mcp: `cargo test -p core-api` then reuses
 # what the workspace build of the test binaries compiled instead of building tokio and everything above it again.
 tokio = { workspace = true, features = ["test-util"] }

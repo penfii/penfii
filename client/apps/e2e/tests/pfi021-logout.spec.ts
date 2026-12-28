@@ -1,6 +1,7 @@
 import { expect, test } from '../support/test'
-import { accountA } from '../support/accounts'
-import { signedInContext } from '../support/api'
+import type { Page, Route } from '@playwright/test'
+import { accountA, accountB } from '../support/accounts'
+import { logIn, signedInContext } from '../support/api'
 
 // PFI-021: from the moment a person asks to sign out, the signed-in screens send no read of their own. The server ends the
 // session while the answer to the sign-out is still on its way; a read started in that time is answered 401 for a session
@@ -49,6 +50,55 @@ test.describe('PFI-021: signing out', () => {
     expect(afterClick, `the page's own calls: ${calls.join(', ')}`).toEqual([])
     answer()
     await expect(page).toHaveURL(/\/login/)
+    await context.close()
+  })
+})
+
+// PFI-254: a sign-out that never reaches the server is kept and sent later, naming its session.
+test.describe('PFI-254: signing out while offline', () => {
+  /** Signs out while the sign-out request cannot reach the server; returns a function that lets it through again. */
+  async function signOutCutOff(page: Page) {
+    const cut = (route: Route) => route.abort('internetdisconnected')
+    // Every tab of the browser is cut off from that one route.
+    await page.context().route('**/v1/session/logout', cut)
+    await page.getByRole('button', { name: accountA.name }).click()
+    await page.getByRole('menu', { name: accountA.name }).getByRole('menuitem', { name: 'Sign out' }).click()
+    await expect(page).toHaveURL(/\/login/)
+    return () => page.context().unroute('**/v1/session/logout', cut)
+  }
+  /** Only the request this block cuts off on purpose fails with this. */
+  // (Each engine words the cut request its own way; WebKit says "Blocked by Web Inspector" of anything a test cuts off.)
+  const CUT_OFF = /net::ERR_INTERNET_DISCONNECTED|\/v1\/session\/logout \((Blocked by Web Inspector|NS_ERROR_OFFLINE)\)/
+  const pending = (page: Page) => page.evaluate(() => localStorage.getItem('penfii.pendingLogout'))
+
+  test('a reload after the network returns finishes the sign-out and stays signed out', async ({ browser, watchPage, allowProblem }) => {
+    allowProblem(CUT_OFF)
+    const { context, page } = await signedInContext(browser, accountA.email, watchPage)
+    const restore = await signOutCutOff(page)
+    expect(await pending(page)).not.toBeNull()
+    // Still cut off: the session lives on the server, and this browser stays signed out all the same.
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible()
+    await restore()
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible()
+    await expect.poll(() => pending(page)).toBeNull()
+    expect((await context.request.get('/v1/me')).status()).toBe(401)
+    await context.close()
+  })
+
+  test('the late sign-out leaves the next person’s session alone', async ({ browser, watchPage, allowProblem }) => {
+    allowProblem(CUT_OFF)
+    const { context, page } = await signedInContext(browser, accountA.email, watchPage)
+    const restore = await signOutCutOff(page)
+    const other = await context.newPage()
+    watchPage(other)
+    // Signed in while the sign-out still cannot be sent: the new sign-in ends the old session by itself.
+    await logIn(other, accountB.email)
+    await restore()
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await other.reload()
+    await expect(other.getByRole('button', { name: accountB.name })).toBeVisible()
     await context.close()
   })
 })

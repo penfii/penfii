@@ -245,6 +245,8 @@ pub struct StepContext<'a> {
     /// The ticket the run works on, when it has one.
     pub ticket_id: Option<Uuid>,
     pub idem: &'a str,
+    /// The Tickets whose text the step's parameters were built from.
+    pub sources: &'a [Uuid],
     /// What the approver approved: projects, channels and channels that may receive ticket text.
     pub scope: &'a super::definition::Scope,
     /// Where open pages hear of a change. A step's write tells them exactly what the same write through the API or
@@ -278,7 +280,46 @@ async fn current_revision(ctx: &StepContext<'_>, ticket: Uuid) -> Result<i64, Co
         .revision_no)
 }
 
-/// Runs one already-rendered action. Returns what it made (ids for later steps and the history).
+/// What the step answers when its write has already committed, or `None` when it has not. A worker can stop between the
+/// command's commit and the step's record. These actions read the Ticket anew before their command, so the second call
+/// is not the first one's request (a later revision, the Ticket already moved) and the command would refuse it; the
+/// step's key is its alone, so a command of the action's kind completed under it is this step's. A client can send a key
+/// of that form too, so the result also has to be about the step's Ticket.
+pub(crate) async fn applied(
+    pool: &PgPool,
+    workspace: Uuid,
+    approver: Uuid,
+    ticket: Option<Uuid>,
+    kind: &str,
+    idem: &str,
+) -> Result<Option<Value>, CoreError> {
+    let command = match kind {
+        "change_status" => "ticket.change_status",
+        "assign" | "unassign" | "update_fields" | "set_parent" => "ticket.update",
+        "move_ticket" => "ticket.move_project",
+        _ => return Ok(None),
+    };
+    let done = crate::platform::completed_result(pool, workspace, approver, idem, command).await?;
+    let Some(ticket) = ticket else {
+        return Ok(None);
+    };
+    let id = json!(ticket);
+    let done = done.filter(|done| match kind {
+        "move_ticket" => done["tickets"]
+            .as_array()
+            .is_some_and(|moved| moved.iter().any(|one| one["id"] == id)),
+        _ => done["id"] == id,
+    });
+    Ok(done.map(|done| match kind {
+        "set_parent" => json!({"ticketId": done["id"], "parentId": done["parentId"]}),
+        "move_ticket" => {
+            let count = |field: &str| done[field].as_array().map_or(0, Vec::len);
+            json!({"ticketId": ticket, "tickets": count("tickets"), "losses": count("loss")})
+        }
+        _ => json!({"ticketId": done["id"], "revisionNo": done["revisionNo"]}),
+    }))
+}
+
 static LIMITS: std::sync::OnceLock<crate::limits::Limits> = std::sync::OnceLock::new();
 
 /// The process's configured limits, so a message the rule sends is held to the same size limit as any other.
@@ -287,6 +328,7 @@ pub fn configure_limits(limits: crate::limits::Limits) {
     let _ = LIMITS.set(limits);
 }
 
+/// Runs one already-rendered action. Returns what it made (ids for later steps and the history).
 pub async fn execute(
     ctx: &StepContext<'_>,
     kind: &str,
@@ -296,462 +338,20 @@ pub async fn execute(
         .ticket_id
         .ok_or_else(|| StepFailure::failed("no_target_ticket"));
     match kind {
-        "change_status" => {
-            let ticket = ticket?;
-            let status = uuid_param(params, "statusId")?
-                .ok_or_else(|| StepFailure::failed("invalid_statusId"))?;
-            let request = TransitionRequest {
-                transition_id: uuid_param(params, "transitionId")?,
-                inputs: params
-                    .get("inputs")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default(),
-                reason: params
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                // The action's comment is plain text (it has no format); it is stored as a Ticket comment.
-                comment: params.get("comment").and_then(Value::as_str).map(|text| {
-                    crate::legacy_markdown::plain_to_markdown(
-                        text,
-                        crate::legacy_markdown::MarkdownContext::Conversation,
-                    )
-                }),
-            };
-            let revision = current_revision(ctx, ticket)
-                .await
-                .map_err(|e| classify(&e))?;
-            let (done, change) = work::transition_ticket(
-                ctx.pool,
-                ctx.approver,
-                ticket,
-                revision,
-                status,
-                &request,
-                ctx.idem,
-            )
-            .await
-            .map_err(|e| classify(&e))?;
-            ctx.publish(change);
-            Ok(json!({"ticketId": done.id, "revisionNo": done.revision_no}))
-        }
-        "assign" | "unassign" | "update_fields" => {
-            let ticket = ticket?;
-            let mut update = TicketUpdate::default();
-            match kind {
-                "assign" => {
-                    let who = uuid_param(params, "assigneeId")?
-                        .ok_or_else(|| StepFailure::failed("invalid_assigneeId"))?;
-                    update.assignee_id = Some(Some(who));
-                }
-                "unassign" => update.assignee_id = Some(None),
-                _ => fill_update(&mut update, params)?,
-            }
-            let assigning = update.assignee_id.flatten();
-            let revision = current_revision(ctx, ticket)
-                .await
-                .map_err(|e| classify(&e))?;
-            let updated =
-                work::update_ticket(ctx.pool, ctx.approver, ticket, revision, update, ctx.idem)
-                    .await;
-            let (done, change) = match (updated, assigning) {
-                (Ok(done), _) => done,
-                (Err(error), Some(who)) => {
-                    return Err(assignee_failure(ctx, ticket, None, who, &error).await);
-                }
-                (Err(error), None) => return Err(classify(&error)),
-            };
-            ctx.publish(change);
-            Ok(json!({"ticketId": done.id, "revisionNo": done.revision_no}))
-        }
-        "comment" => {
-            let ticket = ticket?;
-            let text = params
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StepFailure::failed("invalid_text"))?;
-            let format =
-                text::format_of(params).map_err(|_| StepFailure::failed("invalid_format"))?;
-            let (made, change) = work::create_comment(
-                ctx.pool,
-                ctx.approver,
-                ticket,
-                text::message_body(format, text)?,
-                &[],
-                Some(ctx.idem),
-            )
-            .await
-            .map_err(|e| classify(&e))?;
-            ctx.publish(change);
-            Ok(json!({"commentId": made.id}))
-        }
-        "create_ticket" | "create_subtask" => {
-            let parent = if kind == "create_subtask" {
-                Some(ticket.clone()?)
-            } else {
-                uuid_param(params, "parentId")?
-            };
-            let project = match uuid_param(params, "projectId")? {
-                Some(p) => p,
-                None => project_of(ctx, ticket?).await.map_err(|e| classify(&e))?,
-            };
-            in_scope_project(ctx, project)?;
-            let title = params
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|t| !t.trim().is_empty())
-                .ok_or_else(|| StepFailure::failed("invalid_title"))?;
-            let mut input = work::TicketInput {
-                title: title.to_string(),
-                description: text::description_body(
-                    text::format_of(params).map_err(|_| StepFailure::failed("invalid_format"))?,
-                    params
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or(""),
-                )?,
-                hierarchy_kind: if kind == "create_subtask" {
-                    "SUBTASK"
-                } else {
-                    params
-                        .get("hierarchyKind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("TASK")
-                }
-                .to_string(),
-                parent_id: parent,
-                channel_id: None,
-                // A new ticket always starts in the project's initial state; another one is reached by a transition below.
-                status_id: None,
-                assignee_id: uuid_param(params, "assigneeId")?,
-                requester_id: uuid_param(params, "requesterId")?,
-                priority: params
-                    .get("priority")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                due_on: None,
-                label_ids: Vec::new(),
-                type_id: uuid_param(params, "typeId")?,
-                estimate: match params.get("estimate") {
-                    Some(v) => estimate_param(v)?,
-                    None => None,
-                },
-                schedule: None,
-                file_ids: Vec::new(),
-                origin_message_id: None,
-                derived_from: None,
-            };
-            if let Some(items) = params.get("labelIds").and_then(Value::as_array) {
-                input.label_ids = items
-                    .iter()
-                    .map(|i| {
-                        i.as_str()
-                            .and_then(|s| Uuid::parse_str(s).ok())
-                            .ok_or_else(|| StepFailure::failed("invalid_labelIds"))
-                    })
-                    .collect::<Result<_, _>>()?;
-            }
-            if let Some(due) = params.get("dueOn").and_then(Value::as_str) {
-                input.due_on = Some(
-                    chrono::NaiveDate::parse_from_str(due, "%Y-%m-%d")
-                        .map_err(|_| StepFailure::failed("invalid_dueOn"))?,
-                );
-            }
-            let assigning = input.assignee_id;
-            let created =
-                work::create_ticket(ctx.pool, ctx.approver, project, input, ctx.idem).await;
-            let (made, change) = match (created, assigning) {
-                (Ok(made), _) => made,
-                (Err(error), Some(who)) => {
-                    return Err(
-                        assignee_failure(ctx, Uuid::nil(), Some(project), who, &error).await,
-                    );
-                }
-                (Err(error), None) => return Err(classify(&error)),
-            };
-            ctx.publish(change);
-            // The wanted initial state: a plain transition, so the workflow's rules and required inputs apply. A refused
-            // move leaves the ticket in its first state and ends the step; the created ticket is never created twice.
-            if let Some(wanted) = uuid_param(params, "statusId")?
-                && made.status_id != wanted
-            {
-                let (_, change) = work::transition_ticket(
-                    ctx.pool,
-                    ctx.approver,
-                    made.id,
-                    made.revision_no,
-                    wanted,
-                    &TransitionRequest::default(),
-                    &format!("{}:initial", ctx.idem),
-                )
-                .await
-                .map_err(|e| classify(&e))?;
-                ctx.publish(change);
-            }
-            Ok(json!({"ticketId": made.id, "key": made.key}))
-        }
-        "archive" => {
-            let ticket = ticket?;
-            let (_, change) =
-                crate::ticket_lifecycle::archive_ticket(ctx.pool, ctx.approver, ticket)
-                    .await
-                    .map_err(|e| classify(&e))?;
-            ctx.publish(change);
-            Ok(json!({"ticketId": ticket}))
-        }
-        "add_dependency" | "add_relation" => {
-            let ticket = ticket?;
-            let other = uuid_param(params, "otherTicketId")?
-                .ok_or_else(|| StepFailure::failed("invalid_otherTicketId"))?;
-            in_scope_ticket(ctx, other).await?;
-            let (link_kind, predecessor, successor) = match (
-                kind,
-                params
-                    .get("direction")
-                    .and_then(Value::as_str)
-                    .unwrap_or("blocks"),
-            ) {
-                ("add_relation", _) => ("RELATED", other, ticket),
-                (_, "blockedBy") => ("BLOCKS", other, ticket),
-                _ => ("BLOCKS", ticket, other),
-            };
-            let (_, change) = crate::planning::add_dependency(
-                ctx.pool,
-                ctx.approver,
-                successor,
-                predecessor,
-                link_kind,
-                ctx.idem,
-            )
-            .await
-            .map_err(|e| classify(&e))?;
-            ctx.publish(change);
-            Ok(json!({"ticketId": ticket, "otherTicketId": other}))
-        }
-        "remove_dependency" | "remove_relation" => {
-            let ticket = ticket?;
-            let other = uuid_param(params, "otherTicketId")?
-                .ok_or_else(|| StepFailure::failed("invalid_otherTicketId"))?;
-            let id: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM penfii.ticket_dependencies WHERE ((predecessor_id=$1 AND successor_id=$2) OR (predecessor_id=$2 AND successor_id=$1)) AND (kind='RELATED') = $3 LIMIT 1",
-            )
-            .bind(ticket)
-            .bind(other)
-            .bind(kind == "remove_relation")
-            .fetch_optional(ctx.pool)
-            .await
-            .map_err(|e| classify(&e.into()))?;
-            // Already gone is the state the rule wants.
-            if let Some(id) = id {
-                let change = crate::planning::remove_dependency(ctx.pool, ctx.approver, id)
-                    .await
-                    .map_err(|e| classify(&e))?;
-                ctx.publish(change);
-            }
-            Ok(json!({"ticketId": ticket, "otherTicketId": other}))
-        }
-        "assign_sprint" | "unassign_sprint" => {
-            let ticket = ticket?;
-            let sprint = if kind == "assign_sprint" {
-                Some(
-                    uuid_param(params, "sprintId")?
-                        .ok_or_else(|| StepFailure::failed("invalid_sprintId"))?,
-                )
-            } else {
-                None
-            };
-            let (done, change) =
-                crate::planning::assign_sprint(ctx.pool, ctx.approver, ticket, sprint, ctx.idem)
-                    .await
-                    .map_err(|e| classify(&e))?;
-            ctx.publish(change);
-            Ok(json!({"ticketId": done.id}))
-        }
-        "copy_ticket" => {
-            let ticket = ticket?;
-            let project = match uuid_param(params, "projectId")? {
-                Some(p) => p,
-                None => project_of(ctx, ticket).await.map_err(|e| classify(&e))?,
-            };
-            in_scope_project(ctx, project)?;
-            let input = work::CopyInput {
-                target_project_id: project,
-                title: params
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                include: work::CopyInclude::default(),
-                status_id: None,
-            };
-            let (done, change) =
-                work::copy_ticket(ctx.pool, None, ctx.approver, ticket, input, ctx.idem)
-                    .await
-                    .map_err(|e| classify(&e))?;
-            ctx.publish(change);
-            Ok(json!({"ticketId": done.ticket.id, "key": done.ticket.key}))
-        }
-        "send_channel_message" => {
-            let channel = uuid_param(params, "channelId")?
-                .ok_or_else(|| StepFailure::failed("invalid_channelId"))?;
-            let text = params
-                .get("text")
-                .and_then(Value::as_str)
-                .filter(|t| !t.trim().is_empty())
-                .ok_or_else(|| StepFailure::failed("invalid_text"))?;
-            // Only a channel the approver approved; one outside the scope's projects must also be a disclosure
-            // destination, because the text can carry ticket information its members would not otherwise see.
-            if !ctx.scope.channel_ids.contains(&channel) {
-                return Err(StepFailure {
-                    run_state: "BLOCKED_PERMISSION",
-                    code: "channel_not_in_scope".into(),
-                    retry: false,
-                });
-            }
-            let inside: bool = sqlx::query_scalar(
-                "SELECT COALESCE(project_id = ANY($2), false) FROM penfii.channels WHERE id=$1",
-            )
-            .bind(channel)
-            .bind(&ctx.scope.project_ids)
-            .fetch_optional(ctx.pool)
-            .await
-            .map_err(|e| classify(&e.into()))?
-            .unwrap_or(false);
-            if !inside && !ctx.scope.disclosure_channel_ids.contains(&channel) {
-                return Err(StepFailure {
-                    run_state: "BLOCKED_PERMISSION",
-                    code: "disclosure_not_approved".into(),
-                    retry: false,
-                });
-            }
-            let limits = LIMITS.get_or_init(|| crate::limits::Limits::from_env().expect("limits"));
-            let format =
-                text::format_of(params).map_err(|_| StepFailure::failed("invalid_format"))?;
-            let body = text::message_body(format, text)?;
-            let sent = crate::conversation::send_message(
-                ctx.pool,
-                limits,
-                crate::conversation::SendMessage {
-                    actor_id: ctx.approver,
-                    conversation_id: channel,
-                    idempotency_key: ctx.idem.to_string(),
-                    body,
-                    thread_root_id: None,
-                    reply_to_id: None,
-                    file_ids: Vec::new(),
-                    draft_generation: None,
-                    raw: json!({"channelId": channel, "text": text}),
-                },
-            )
-            .await
-            .map_err(|e| classify(&e))?;
-            ctx.publish(sent.changes);
-            Ok(json!({"messageId": sent.value.id}))
-        }
-        "set_parent" => {
-            let ticket = ticket?;
-            let parent = uuid_param(params, "parentId")?;
-            if let Some(parent) = parent {
-                in_scope_ticket(ctx, parent).await?;
-            }
-            let revision = current_revision(ctx, ticket)
-                .await
-                .map_err(|e| classify(&e))?;
-            let update = TicketUpdate {
-                parent_id: Some(parent),
-                ..Default::default()
-            };
-            let (done, change) =
-                work::update_ticket(ctx.pool, ctx.approver, ticket, revision, update, ctx.idem)
-                    .await
-                    .map_err(|e| classify(&e))?;
-            ctx.publish(change);
-            Ok(json!({"ticketId": done.id, "parentId": parent}))
-        }
-        "notify_user" => {
-            let ticket = ticket?;
-            let recipient = uuid_param(params, "recipientId")?
-                .ok_or_else(|| StepFailure::failed("invalid_recipientId"))?;
-            let text = params
-                .get("text")
-                .and_then(Value::as_str)
-                .filter(|t| !t.trim().is_empty())
-                .ok_or_else(|| StepFailure::failed("invalid_text"))?;
-            let notice = text::notice_text(
-                text::format_of(params).map_err(|_| StepFailure::failed("invalid_format"))?,
-                text,
-            )?;
-            let mut tx = ctx.pool.begin().await.map_err(|e| classify(&e.into()))?;
-            super::notify::notice(&mut tx, ctx.approver, ticket, recipient, &notice, ctx.idem)
-                .await
-                .map_err(|e| classify(&e))?;
-            tx.commit().await.map_err(|e| classify(&e.into()))?;
-            Ok(json!({"recipientId": recipient}))
-        }
+        "change_status" => change_status(ctx, ticket?, params).await,
+        "assign" | "unassign" | "update_fields" => update_ticket(ctx, kind, ticket?, params).await,
+        "comment" => comment(ctx, ticket?, params).await,
+        "create_ticket" | "create_subtask" => create(ctx, kind, ticket, params).await,
+        "archive" => archive(ctx, ticket?).await,
+        "add_dependency" | "add_relation" => add_link(ctx, kind, ticket?, params).await,
+        "remove_dependency" | "remove_relation" => remove_link(ctx, kind, ticket?, params).await,
+        "assign_sprint" | "unassign_sprint" => set_sprint(ctx, kind, ticket?, params).await,
+        "copy_ticket" => copy(ctx, ticket?, params).await,
+        "send_channel_message" => send_message(ctx, params).await,
+        "set_parent" => set_parent(ctx, ticket?, params).await,
+        "notify_user" => notify(ctx, ticket?, params).await,
         "mirror_ticket" | "change_mirror_placement" | "remove_mirror" => {
-            let ticket = ticket?;
-            let project = uuid_param(params, "projectId")?
-                .ok_or_else(|| StepFailure::failed("invalid_projectId"))?;
-            in_scope_project(ctx, project)?;
-            let status = uuid_param(params, "statusId")?;
-            if kind == "mirror_ticket" {
-                let status = status.ok_or_else(|| StepFailure::failed("invalid_statusId"))?;
-                let (made, change) = work::mirror::add_mirror(
-                    ctx.pool,
-                    ctx.approver,
-                    ticket,
-                    work::mirror::MirrorAdd {
-                        project_id: project,
-                        status_id: status,
-                        placement: crate::planning::Placement::Last,
-                    },
-                    ctx.idem,
-                )
-                .await
-                .map_err(|e| classify(&e))?;
-                ctx.publish(change);
-                return Ok(json!({"mirrorId": made.id}));
-            }
-            let mirror: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM penfii.ticket_mirrors WHERE ticket_id=$1 AND project_id=$2",
-            )
-            .bind(ticket)
-            .bind(project)
-            .fetch_optional(ctx.pool)
-            .await
-            .map_err(|e| classify(&e.into()))?;
-            // Gone already is the state the rule wants for remove; for a placement there is nothing to place.
-            let Some(mirror) = mirror else {
-                return if kind == "remove_mirror" {
-                    Ok(json!({"removed": false}))
-                } else {
-                    Err(StepFailure::failed("mirror_not_found"))
-                };
-            };
-            if kind == "remove_mirror" {
-                let change =
-                    work::mirror::remove_mirror(ctx.pool, ctx.approver, ticket, mirror, ctx.idem)
-                        .await
-                        .map_err(|e| classify(&e))?;
-                ctx.publish(change);
-                return Ok(json!({"removed": true}));
-            }
-            let (moved, change) = work::mirror::place_mirror(
-                ctx.pool,
-                ctx.approver,
-                ticket,
-                mirror,
-                work::mirror::MirrorPlace {
-                    status_id: status,
-                    placement: crate::planning::Placement::Last,
-                    expected_version: None,
-                },
-                ctx.idem,
-            )
-            .await
-            .map_err(|e| classify(&e))?;
-            ctx.publish(change);
-            Ok(json!({"mirrorId": moved.id}))
+            mirror(ctx, kind, ticket?, params).await
         }
         "move_ticket" => {
             let ticket = ticket?;
@@ -762,6 +362,506 @@ pub async fn execute(
         }
         other => Err(StepFailure::failed(format!("action_not_available:{other}"))),
     }
+}
+
+async fn change_status(
+    ctx: &StepContext<'_>,
+    ticket: Uuid,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let status =
+        uuid_param(params, "statusId")?.ok_or_else(|| StepFailure::failed("invalid_statusId"))?;
+    let request = TransitionRequest {
+        transition_id: uuid_param(params, "transitionId")?,
+        inputs: params
+            .get("inputs")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        reason: params
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        // The action's comment is plain text (it has no format); it is stored as a Ticket comment.
+        comment: params.get("comment").and_then(Value::as_str).map(|text| {
+            crate::legacy_markdown::plain_to_markdown(
+                text,
+                crate::legacy_markdown::MarkdownContext::Conversation,
+            )
+        }),
+    };
+    let revision = current_revision(ctx, ticket)
+        .await
+        .map_err(|e| classify(&e))?;
+    let (done, change) = work::transition_ticket(
+        ctx.pool,
+        ctx.approver,
+        ticket,
+        revision,
+        status,
+        &request,
+        ctx.idem,
+    )
+    .await
+    .map_err(|e| classify(&e))?;
+    ctx.publish(change);
+    Ok(json!({"ticketId": done.id, "revisionNo": done.revision_no}))
+}
+
+async fn update_ticket(
+    ctx: &StepContext<'_>,
+    kind: &str,
+    ticket: Uuid,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let mut update = TicketUpdate::default();
+    match kind {
+        "assign" => {
+            let who = uuid_param(params, "assigneeId")?
+                .ok_or_else(|| StepFailure::failed("invalid_assigneeId"))?;
+            update.assignee_id = Some(Some(who));
+        }
+        "unassign" => update.assignee_id = Some(None),
+        _ => fill_update(&mut update, params)?,
+    }
+    let assigning = update.assignee_id.flatten();
+    let revision = current_revision(ctx, ticket)
+        .await
+        .map_err(|e| classify(&e))?;
+    let updated =
+        work::update_ticket(ctx.pool, ctx.approver, ticket, revision, update, ctx.idem).await;
+    let (done, change) = match (updated, assigning) {
+        (Ok(done), _) => done,
+        (Err(error), Some(who)) => {
+            return Err(assignee_failure(ctx, ticket, None, who, &error).await);
+        }
+        (Err(error), None) => return Err(classify(&error)),
+    };
+    ctx.publish(change);
+    Ok(json!({"ticketId": done.id, "revisionNo": done.revision_no}))
+}
+
+async fn comment(
+    ctx: &StepContext<'_>,
+    ticket: Uuid,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let text = params
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| StepFailure::failed("invalid_text"))?;
+    let format = text::format_of(params).map_err(|_| StepFailure::failed("invalid_format"))?;
+    let (made, change) = work::create_comment(
+        ctx.pool,
+        ctx.approver,
+        ticket,
+        text::message_body(format, text)?,
+        &[],
+        Some(ctx.idem),
+    )
+    .await
+    .map_err(|e| classify(&e))?;
+    ctx.publish(change);
+    Ok(json!({"commentId": made.id}))
+}
+
+async fn create(
+    ctx: &StepContext<'_>,
+    kind: &str,
+    ticket: Result<Uuid, StepFailure>,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let parent = if kind == "create_subtask" {
+        Some(ticket.clone()?)
+    } else {
+        uuid_param(params, "parentId")?
+    };
+    let project = match uuid_param(params, "projectId")? {
+        Some(p) => p,
+        None => project_of(ctx, ticket?).await.map_err(|e| classify(&e))?,
+    };
+    in_scope_project(ctx, project)?;
+    let title = params
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| StepFailure::failed("invalid_title"))?;
+    let mut input = work::TicketInput {
+        title: title.to_string(),
+        description: text::description_body(
+            text::format_of(params).map_err(|_| StepFailure::failed("invalid_format"))?,
+            params
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )?,
+        hierarchy_kind: if kind == "create_subtask" {
+            "SUBTASK"
+        } else {
+            params
+                .get("hierarchyKind")
+                .and_then(Value::as_str)
+                .unwrap_or("TASK")
+        }
+        .to_string(),
+        parent_id: parent,
+        channel_id: None,
+        // A new ticket always starts in the project's initial state; another one is reached by a transition below.
+        status_id: None,
+        assignee_id: uuid_param(params, "assigneeId")?,
+        requester_id: uuid_param(params, "requesterId")?,
+        priority: params
+            .get("priority")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        due_on: None,
+        label_ids: Vec::new(),
+        type_id: uuid_param(params, "typeId")?,
+        estimate: match params.get("estimate") {
+            Some(v) => estimate_param(v)?,
+            None => None,
+        },
+        schedule: None,
+        file_ids: Vec::new(),
+        origin_message_id: None,
+        derived_from: None,
+    };
+    if let Some(items) = params.get("labelIds").and_then(Value::as_array) {
+        input.label_ids = items
+            .iter()
+            .map(|i| {
+                i.as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .ok_or_else(|| StepFailure::failed("invalid_labelIds"))
+            })
+            .collect::<Result<_, _>>()?;
+    }
+    if let Some(due) = params.get("dueOn").and_then(Value::as_str) {
+        input.due_on = Some(
+            chrono::NaiveDate::parse_from_str(due, "%Y-%m-%d")
+                .map_err(|_| StepFailure::failed("invalid_dueOn"))?,
+        );
+    }
+    let assigning = input.assignee_id;
+    let created = work::create_ticket(ctx.pool, ctx.approver, project, input, ctx.idem).await;
+    let (made, change) = match (created, assigning) {
+        (Ok(made), _) => made,
+        (Err(error), Some(who)) => {
+            return Err(assignee_failure(ctx, Uuid::nil(), Some(project), who, &error).await);
+        }
+        (Err(error), None) => return Err(classify(&error)),
+    };
+    ctx.publish(change);
+    // The wanted initial state: a plain transition, so the workflow's rules and required inputs apply. A refused
+    // move leaves the ticket in its first state and ends the step; the created ticket is never created twice.
+    if let Some(wanted) = uuid_param(params, "statusId")?
+        && made.status_id != wanted
+    {
+        let (_, change) = work::transition_ticket(
+            ctx.pool,
+            ctx.approver,
+            made.id,
+            made.revision_no,
+            wanted,
+            &TransitionRequest::default(),
+            &format!("{}:initial", ctx.idem),
+        )
+        .await
+        .map_err(|e| classify(&e))?;
+        ctx.publish(change);
+    }
+    Ok(json!({"ticketId": made.id, "key": made.key}))
+}
+
+async fn archive(ctx: &StepContext<'_>, ticket: Uuid) -> Result<Value, StepFailure> {
+    let (_, change) = crate::work::ticket_lifecycle::archive_ticket(ctx.pool, ctx.approver, ticket)
+        .await
+        .map_err(|e| classify(&e))?;
+    ctx.publish(change);
+    Ok(json!({"ticketId": ticket}))
+}
+
+async fn add_link(
+    ctx: &StepContext<'_>,
+    kind: &str,
+    ticket: Uuid,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let other = uuid_param(params, "otherTicketId")?
+        .ok_or_else(|| StepFailure::failed("invalid_otherTicketId"))?;
+    in_scope_ticket(ctx, other).await?;
+    let (link_kind, predecessor, successor) = match (
+        kind,
+        params
+            .get("direction")
+            .and_then(Value::as_str)
+            .unwrap_or("blocks"),
+    ) {
+        ("add_relation", _) => ("RELATED", other, ticket),
+        (_, "blockedBy") => ("BLOCKS", other, ticket),
+        _ => ("BLOCKS", ticket, other),
+    };
+    let (_, change) = crate::planning::add_dependency(
+        ctx.pool,
+        ctx.approver,
+        successor,
+        predecessor,
+        link_kind,
+        ctx.idem,
+    )
+    .await
+    .map_err(|e| classify(&e))?;
+    ctx.publish(change);
+    Ok(json!({"ticketId": ticket, "otherTicketId": other}))
+}
+
+async fn remove_link(
+    ctx: &StepContext<'_>,
+    kind: &str,
+    ticket: Uuid,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let other = uuid_param(params, "otherTicketId")?
+        .ok_or_else(|| StepFailure::failed("invalid_otherTicketId"))?;
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.ticket_dependencies WHERE ((predecessor_id=$1 AND successor_id=$2) OR (predecessor_id=$2 AND successor_id=$1)) AND (kind='RELATED') = $3 LIMIT 1",
+    )
+    .bind(ticket)
+    .bind(other)
+    .bind(kind == "remove_relation")
+    .fetch_optional(ctx.pool)
+    .await
+    .map_err(|e| classify(&e.into()))?;
+    // Already gone is the state the rule wants.
+    if let Some(id) = id {
+        let change = crate::planning::remove_dependency(ctx.pool, ctx.approver, id)
+            .await
+            .map_err(|e| classify(&e))?;
+        ctx.publish(change);
+    }
+    Ok(json!({"ticketId": ticket, "otherTicketId": other}))
+}
+
+async fn set_sprint(
+    ctx: &StepContext<'_>,
+    kind: &str,
+    ticket: Uuid,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let sprint = if kind == "assign_sprint" {
+        Some(
+            uuid_param(params, "sprintId")?
+                .ok_or_else(|| StepFailure::failed("invalid_sprintId"))?,
+        )
+    } else {
+        None
+    };
+    let (done, change) =
+        crate::planning::assign_sprint(ctx.pool, ctx.approver, ticket, sprint, ctx.idem)
+            .await
+            .map_err(|e| classify(&e))?;
+    ctx.publish(change);
+    Ok(json!({"ticketId": done.id}))
+}
+
+async fn copy(ctx: &StepContext<'_>, ticket: Uuid, params: &Value) -> Result<Value, StepFailure> {
+    let project = match uuid_param(params, "projectId")? {
+        Some(p) => p,
+        None => project_of(ctx, ticket).await.map_err(|e| classify(&e))?,
+    };
+    in_scope_project(ctx, project)?;
+    let input = work::CopyInput {
+        target_project_id: project,
+        title: params
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        include: work::CopyInclude::default(),
+        status_id: None,
+    };
+    let (done, change) = work::copy_ticket(ctx.pool, None, ctx.approver, ticket, input, ctx.idem)
+        .await
+        .map_err(|e| classify(&e))?;
+    ctx.publish(change);
+    Ok(json!({"ticketId": done.ticket.id, "key": done.ticket.key}))
+}
+
+async fn send_message(ctx: &StepContext<'_>, params: &Value) -> Result<Value, StepFailure> {
+    let channel =
+        uuid_param(params, "channelId")?.ok_or_else(|| StepFailure::failed("invalid_channelId"))?;
+    let text = params
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| StepFailure::failed("invalid_text"))?;
+    // Only a channel the approver approved; one outside the scope's projects must also be a disclosure
+    // destination, because the text can carry ticket information its members would not otherwise see.
+    if !ctx.scope.channel_ids.contains(&channel) {
+        return Err(StepFailure {
+            run_state: "BLOCKED_PERMISSION",
+            code: "channel_not_in_scope".into(),
+            retry: false,
+        });
+    }
+    let inside: bool = sqlx::query_scalar(
+        "SELECT COALESCE(project_id = ANY($2), false) FROM penfii.channels WHERE id=$1",
+    )
+    .bind(channel)
+    .bind(&ctx.scope.project_ids)
+    .fetch_optional(ctx.pool)
+    .await
+    .map_err(|e| classify(&e.into()))?
+    .unwrap_or(false);
+    if !inside && !ctx.scope.disclosure_channel_ids.contains(&channel) {
+        return Err(StepFailure {
+            run_state: "BLOCKED_PERMISSION",
+            code: "disclosure_not_approved".into(),
+            retry: false,
+        });
+    }
+    let limits = LIMITS.get_or_init(|| crate::limits::Limits::from_env().expect("limits"));
+    let format = text::format_of(params).map_err(|_| StepFailure::failed("invalid_format"))?;
+    let body = text::message_body(format, text)?;
+    let sent = crate::conversation::send_message(
+        ctx.pool,
+        limits,
+        crate::conversation::SendMessage {
+            actor_id: ctx.approver,
+            conversation_id: channel,
+            idempotency_key: ctx.idem.to_string(),
+            body,
+            thread_root_id: None,
+            reply_to_id: None,
+            file_ids: Vec::new(),
+            draft_generation: None,
+            raw: json!({"channelId": channel, "text": text}),
+        },
+    )
+    .await
+    .map_err(|e| classify(&e))?;
+    ctx.publish(sent.changes);
+    Ok(json!({"messageId": sent.value.id}))
+}
+
+async fn set_parent(
+    ctx: &StepContext<'_>,
+    ticket: Uuid,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let parent = uuid_param(params, "parentId")?;
+    if let Some(parent) = parent {
+        in_scope_ticket(ctx, parent).await?;
+    }
+    let revision = current_revision(ctx, ticket)
+        .await
+        .map_err(|e| classify(&e))?;
+    let update = TicketUpdate {
+        parent_id: Some(parent),
+        ..Default::default()
+    };
+    let (done, change) =
+        work::update_ticket(ctx.pool, ctx.approver, ticket, revision, update, ctx.idem)
+            .await
+            .map_err(|e| classify(&e))?;
+    ctx.publish(change);
+    Ok(json!({"ticketId": done.id, "parentId": parent}))
+}
+
+async fn notify(ctx: &StepContext<'_>, ticket: Uuid, params: &Value) -> Result<Value, StepFailure> {
+    let recipient = uuid_param(params, "recipientId")?
+        .ok_or_else(|| StepFailure::failed("invalid_recipientId"))?;
+    let text = params
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| StepFailure::failed("invalid_text"))?;
+    let notice = text::notice_text(
+        text::format_of(params).map_err(|_| StepFailure::failed("invalid_format"))?,
+        text,
+    )?;
+    let mut tx = ctx.pool.begin().await.map_err(|e| classify(&e.into()))?;
+    super::notify::notice(
+        &mut tx,
+        ctx.approver,
+        ticket,
+        recipient,
+        &notice,
+        ctx.idem,
+        ctx.sources,
+    )
+    .await
+    .map_err(|e| classify(&e))?;
+    tx.commit().await.map_err(|e| classify(&e.into()))?;
+    Ok(json!({"recipientId": recipient}))
+}
+
+async fn mirror(
+    ctx: &StepContext<'_>,
+    kind: &str,
+    ticket: Uuid,
+    params: &Value,
+) -> Result<Value, StepFailure> {
+    let project =
+        uuid_param(params, "projectId")?.ok_or_else(|| StepFailure::failed("invalid_projectId"))?;
+    in_scope_project(ctx, project)?;
+    let status = uuid_param(params, "statusId")?;
+    if kind == "mirror_ticket" {
+        let status = status.ok_or_else(|| StepFailure::failed("invalid_statusId"))?;
+        let (made, change) = work::mirror::add_mirror(
+            ctx.pool,
+            ctx.approver,
+            ticket,
+            work::mirror::MirrorAdd {
+                project_id: project,
+                status_id: status,
+                placement: crate::planning::Placement::Last,
+            },
+            ctx.idem,
+        )
+        .await
+        .map_err(|e| classify(&e))?;
+        ctx.publish(change);
+        return Ok(json!({"mirrorId": made.id}));
+    }
+    let mirror: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.ticket_mirrors WHERE ticket_id=$1 AND project_id=$2",
+    )
+    .bind(ticket)
+    .bind(project)
+    .fetch_optional(ctx.pool)
+    .await
+    .map_err(|e| classify(&e.into()))?;
+    // Gone already is the state the rule wants for remove; for a placement there is nothing to place.
+    let Some(mirror) = mirror else {
+        return if kind == "remove_mirror" {
+            Ok(json!({"removed": false}))
+        } else {
+            Err(StepFailure::failed("mirror_not_found"))
+        };
+    };
+    if kind == "remove_mirror" {
+        let change = work::mirror::remove_mirror(ctx.pool, ctx.approver, ticket, mirror, ctx.idem)
+            .await
+            .map_err(|e| classify(&e))?;
+        ctx.publish(change);
+        return Ok(json!({"removed": true}));
+    }
+    let (moved, change) = work::mirror::place_mirror(
+        ctx.pool,
+        ctx.approver,
+        ticket,
+        mirror,
+        work::mirror::MirrorPlace {
+            status_id: status,
+            placement: crate::planning::Placement::Last,
+            expected_version: None,
+        },
+        ctx.idem,
+    )
+    .await
+    .map_err(|e| classify(&e))?;
+    ctx.publish(change);
+    Ok(json!({"mirrorId": moved.id}))
 }
 
 fn fill_update(update: &mut TicketUpdate, params: &Value) -> Result<(), StepFailure> {
@@ -818,7 +918,7 @@ fn fill_update(update: &mut TicketUpdate, params: &Value) -> Result<(), StepFail
     if let Some(v) = params.get("plannedStartAt") {
         update.schedule = Some(match v {
             Value::Null => None,
-            Value::String(s) => Some(crate::plan_fields::ScheduleInput {
+            Value::String(s) => Some(crate::work::plan_fields::ScheduleInput {
                 planned_start_at: Some(
                     chrono::DateTime::parse_from_rfc3339(s)
                         .map_err(|_| StepFailure::failed("invalid_plannedStartAt"))?
@@ -834,17 +934,21 @@ fn fill_update(update: &mut TicketUpdate, params: &Value) -> Result<(), StepFail
 }
 
 /// An estimate in the Project's own unit: a number or numeric text; `null` clears it.
-fn estimate_param(v: &Value) -> Result<Option<crate::plan_fields::EstimateInput>, StepFailure> {
+fn estimate_param(
+    v: &Value,
+) -> Result<Option<crate::work::plan_fields::EstimateInput>, StepFailure> {
     match v {
         Value::Null => Ok(None),
-        Value::Number(n) => Ok(Some(crate::plan_fields::EstimateInput {
+        Value::Number(n) => Ok(Some(crate::work::plan_fields::EstimateInput {
             value: n.to_string(),
             unit: None,
         })),
-        Value::String(s) if !s.trim().is_empty() => Ok(Some(crate::plan_fields::EstimateInput {
-            value: s.trim().to_string(),
-            unit: None,
-        })),
+        Value::String(s) if !s.trim().is_empty() => {
+            Ok(Some(crate::work::plan_fields::EstimateInput {
+                value: s.trim().to_string(),
+                unit: None,
+            }))
+        }
         _ => Err(StepFailure::failed("invalid_estimate")),
     }
 }

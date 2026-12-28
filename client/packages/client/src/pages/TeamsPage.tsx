@@ -12,7 +12,7 @@ import { useAdminAction } from '../modules/admin/useAdminAction'
 import { AddImpact } from '../modules/spaces/AddImpact'
 import { BatchAssignDialog } from '../modules/spaces/BatchAssignDialog'
 import { OrgStructureEditor } from '../modules/spaces/OrgStructureEditor'
-import { ShortLeaveGuard } from '../modules/markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from '../ui/ShortLeaveGuard'
 import { branchCounts, departmentPath, distinctPeople, matchOrg, subtreeIds, type OrgMove } from '../modules/spaces/orgTree'
 import { TeamArchiveSection, RestoreTeamButton } from '../modules/spaces/TeamArchiveSection'
 import { TeamChannelsTab } from '../modules/spaces/TeamChannelsTab'
@@ -27,12 +27,13 @@ import { formatStamp } from '../format'
 import { isWorkspaceManager } from '../modules/spaces/capabilities'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { Work } from '../modules/work/Work'
-import { queryKeys } from '../queryKeys'
-import { queries } from '../queries'
+import { queryKeys } from '../data/queryKeys'
+import { queries } from '../data/queries'
 import { OpenCreate } from '../shell/WorkspaceShell'
 import { ShortMarkdownSummary, ShortMarkdownView } from '../modules/markdown-editor/ShortField'
 import { AllTeams } from './AllTeams'
 import { useMemberSearchMemory } from './memberSearchMemory'
+import { QueryError, failedOf } from '../ui/QueryError'
 
 export function TeamsPage() {
   const { teamId } = useParams()
@@ -120,7 +121,7 @@ function OrgList() {
   const focusMissing = focusId !== null && space.isSuccess && !focusTeam
   async function toggleEditing() {
     if (editing && moves.length > 0) {
-      if (!(await confirm({ title: t('orgEdit.leaveTitle'), body: t('orgEdit.leaveBody', { count: String(moves.length) }), confirmLabel: t('orgEdit.leave') }))) return
+      if (!(await confirm({ title: t('orgEdit.leaveTitle'), body: t('orgEdit.leaveBody', { count: moves.length }), confirmLabel: t('orgEdit.leave') }))) return
       setMoves([])
     }
     setEditing((value) => !value)
@@ -130,9 +131,10 @@ function OrgList() {
       <header className="page-intro">
         <h1>{t('teams.org')}</h1>
         <p className="hint">{t('teams.lead')}</p>
-        <p className="hint org-summary">
-          {t('org.summary', { departments: String(tree.length), teams: String(liveTeams.length), people: String(everyone.filter((person) => person.state === 'ACTIVE').length) })}
-        </p>
+        {/* A count of people not read yet, or not to be read, would be a claim (UI-2 R-7). */}
+        {people.data ? <p className="hint org-summary">
+          {t('org.summary', { departments: tree.length, teams: liveTeams.length, people: everyone.filter((person) => person.state === 'ACTIVE').length })}
+        </p> : null}
         {isWorkspaceManager(role) ? (
           <Button type="button" variant="secondary" onClick={() => void toggleEditing()}>
             {editing ? t('teams.editDone') : t('teams.edit')}
@@ -158,7 +160,7 @@ function OrgList() {
         </div>
       )}
       {space.isPending || departments.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {space.isError || departments.isError || people.isError ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
+      {failedOf(space, departments, people) ? <QueryError query={failedOf(space, departments, people)!} message={t('error.generic')} compact /> : null}
       {!editing && focusId && (focusTeam || focusMissing) ? (
         <div className="org-focus-banner" role="status">
           <p>
@@ -200,9 +202,9 @@ function OrgList() {
                   <TeamCards workspaceId={workspaceId} teams={unplaced} people={everyone} mine={mine} selectedId={selectedId} focusId={found ? focusId : null} onSelect={setSelectedId} />
                 </section>
               ) : null}
-              {effectiveScope === 'all' && (needle === '' || shownUnaffiliated.length > 0) ? (
+              {effectiveScope === 'all' && people.data && (needle === '' || shownUnaffiliated.length > 0) ? (
                 <section className="card settings-card">
-                  <h2>{t('org.unaffiliatedTitle', { count: String(shownUnaffiliated.length) })}</h2>
+                  <h2>{t('org.unaffiliatedTitle', { count: shownUnaffiliated.length })}</h2>
                   <p className="hint">{t('org.unaffiliatedLead')}</p>
                   {shownUnaffiliated.length > 0 ? <PeopleList people={shownUnaffiliated} workspaceId={workspaceId} /> : null}
                 </section>
@@ -244,6 +246,7 @@ function DepartmentBranch({
   onSelect: (id: string | null) => void
   visible: (department: Department) => boolean
 }) {
+  const known = usePeople(workspaceId).data !== undefined
   const { t } = useI18n()
   const children = departments.filter((item) => item.parentId === department.id && visible(item))
   const here = teams.filter((team) => team.departmentId === department.id)
@@ -251,7 +254,7 @@ function DepartmentBranch({
   return (
     <section className="department-branch">
       <h2>{department.name}</h2>
-      <p className="hint">{t('org.branch', { teams: String(counts.teams), people: String(counts.people) })}</p>
+      {known ? <p className="hint">{t('org.branch', { teams: counts.teams, people: counts.people })}</p> : null}
       <TeamCards workspaceId={workspaceId} teams={here} people={people} mine={mine} selectedId={selectedId} focusId={focusId} onSelect={onSelect} />
       {children.map((child) => (
         <DepartmentBranch key={child.id} workspaceId={workspaceId} department={child} departments={departments} teams={teams} counted={counted} people={people} mine={mine} selectedId={selectedId} focusId={focusId} onSelect={onSelect} visible={visible} />
@@ -278,6 +281,7 @@ function TeamCards({
   focusId?: string | null
   onSelect: (id: string | null) => void
 }) {
+  const known = usePeople(workspaceId).data !== undefined
   const { t } = useI18n()
   if (teams.length === 0) return null
   return (
@@ -295,7 +299,7 @@ function TeamCards({
             {archived ? <Badge>{t('teams.archivedTag')}</Badge> : null}
             {mine.has(team.id) ? <span className="hint">{t('teams.mine')}</span> : null}
             {team.description ? <p className="hint team-card-description"><ShortMarkdownSummary source={team.description} /></p> : null}
-            {archived ? null : <p className="hint">{t('org.people', { count: String(count) })}</p>}
+            {archived || !known ? null : <p className="hint">{t('org.people', { count: count })}</p>}
             <Link to={`/w/${workspaceId}/directory/teams/${team.id}`}>{t('teams.open')}</Link>
           </li>
         )
@@ -341,6 +345,8 @@ function MembersDirectory() {
   const teamFilter = params.get('in') ?? ''
   const active = everyone.filter((person) => person.state === 'ACTIVE')
   const counts = { all: active.length, none: active.filter((person) => person.teams.length === 0).length, removed: everyone.length - active.length }
+  // Without the people read, a tab carries its name alone: "All 0" would be a claim (UI-2 R-7).
+  const tab = (key: 'members.filter.all' | 'members.filter.none' | 'members.filter.removed', count: number) => t(key, { count: people.data ? count : '' }).trim()
   const needle = query.trim().toLowerCase()
   const shown = everyone.filter((person) => {
     if (view === 'removed' ? person.state === 'ACTIVE' : person.state !== 'ACTIVE') return false
@@ -376,9 +382,9 @@ function MembersDirectory() {
       </header>
       <Tabs
         tabs={[
-          { id: 'all', label: t('members.filter.all', { count: String(counts.all) }) },
-          { id: 'none', label: t('members.filter.none', { count: String(counts.none) }) },
-          ...(manager ? [{ id: 'removed', label: t('members.filter.removed', { count: String(counts.removed) }) }] : []),
+          { id: 'all', label: tab('members.filter.all', counts.all) },
+          { id: 'none', label: tab('members.filter.none', counts.none) },
+          ...(manager ? [{ id: 'removed', label: tab('members.filter.removed', counts.removed) }] : []),
         ]}
         value={view}
         onChange={setView}
@@ -407,7 +413,7 @@ function MembersDirectory() {
               checked={selectableRows.length > 0 && selectableRows.every((person) => picked.has(person.userId))}
               onChange={(event) => setPicked(event.target.checked ? new Set(selectableRows.map((person) => person.userId)) : new Set())}
             />
-            <span>{chosen.length > 0 ? t('batch.selected', { count: String(chosen.length) }) : t('batch.select')}</span>
+            <span>{chosen.length > 0 ? t('batch.selected', { count: chosen.length }) : t('batch.select')}</span>
           </label>
           {chosen.length > 0 ? (
             <>
@@ -418,7 +424,7 @@ function MembersDirectory() {
         </div>
       ) : null}
       {people.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {people.isError ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
+      {people.isError ? <QueryError query={people} message={t('error.generic')} compact /> : null}
       {/* With nothing held (refused, or not read yet) an empty list would read as "no members". */}
       {people.data ? (
         <PeopleList
@@ -479,7 +485,7 @@ function TeamDetail({ teamId }: { teamId: string }) {
         {team?.description ? <div className="team-description"><ShortMarkdownView source={team.description} /></div> : null}
         {roster.data && projects.data ? (
           <p className="hint team-summary">
-            {t('teamPage.summary', { members: String(roster.data.length), projects: String(projects.data.length), channels: String(channels.length) })}
+            {t('teamPage.summary', { members: roster.data.length, projects: projects.data.length, channels: channels.length })}
           </p>
         ) : null}
       </header>
@@ -598,7 +604,8 @@ function AddToTeam({ workspaceId, person }: { workspaceId: string; person: Works
         <Button type="button" variant="secondary" disabled={busy || !picked} onClick={add}>{t('teams.addTo')}</Button>
       </span>
       {picked ? <AddImpact workspaceId={workspaceId} teamId={picked} /> : null}
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {/* Somebody else's change is not a failure of this one: the yellow note of board E4. */}
+      {error ? <p className={error === t('conflict.reloaded') ? 'conflict' : 'form-error'} role="alert">{error}</p> : null}
       {dialog}
     </>
   )

@@ -24,8 +24,8 @@ Status words: **DECIDED** = follows PLAN/contract doc; **PROPOSED** = my choice,
 |---|---|---|---|---|---|
 | 1 | Doc body | `doc_pages.content` (+`content_schema_version`,`content_hash`,`revision_no`) incl. `deleted_at` rows | `penfii.doc` v1 blocks | `S/core/src/docs/{content,mod,history,materialize}.rs` | `content_md text`, hash = sha256(UTF-8 text) |
 | 2 | Doc versions | `doc_versions.content` (+hash,`source_revision_no`) | same | `docs/history.rs` | `content_md` |
-| 3 | Doc templates | `doc_templates.content` (incl. deleted) | same | `docs/mod.rs` ~1940–2075 | `content_md` |
-| 4 | Doc comments | `doc_comments.body` (tombstoned rows keep body) | rich text v1 | `docs/mod.rs` ~1536–1940, `conversation/richtext.rs` | `body_md` |
+| 3 | Doc templates | `doc_templates.content` (incl. deleted) | same | `docs/templates.rs` | `content_md` |
+| 4 | Doc comments | `doc_comments.body` (tombstoned rows keep body) | rich text v1 | `docs/comments.rs`, `conversation/richtext.rs` | `body_md` |
 | 5 | Yjs working copy | `doc_collab_state.snapshot`, `doc_collab_updates.update` (bytea) | Yjs | `docs/collab/*`, `yjs.rs` | dropped in PFI-103 (M11); migration asserts `last_seq = materialized_seq` first |
 | 6 | Ticket description | `tickets.description` (+`description_schema_version`) | `penfii.doc` v1 | `work/tickets.rs` (sanitize, `RICHTEXT_MAX_BYTES` 512 KiB) | `description_md` |
 | 7 | Ticket comments | `ticket_comments.body` (+`body_schema_version`) | rich text v1 | `work/comments.rs` | `body_md` |
@@ -43,13 +43,13 @@ Status words: **DECIDED** = follows PLAN/contract doc; **PROPOSED** = my choice,
 | 19 | Search | OpenSearch docs/messages/tickets bodies, snippet (4096) | `docs::content::plain_text`, `search/mod.rs:1316,1417` | | `markdown::excerpt`, full reindex after migration |
 | 20 | Notifications | `message_mentions` table (occurrence_id, kind, user_id); event facts `mentionedUserIds`; doc comments same | | `notify.rs`, `messages.rs` | derived at write time from the Markdown (section 8); table kept |
 | 21 | Back-references (PFI-095) | `doc_backrefs(target_doc_id, source_kind DOC|TICKET, source_id)`, SQL `backref_targets(jsonb)` (0008) | | `docs/backrefs.rs` | Rust extractor (one definition); SQL function dropped in PFI-103 after backfill by Rust |
-| 22 | Doc reference targets | `doc_page_targets` (TICKET/DOC/DATABASE_RECORD/USER…), `doc_page_files` | derived | `docs/mod.rs:695 replace_references`, `Extracted.files` | derived from Markdown (section 8) |
-| 23 | Ticket history/transition rules | read description text | | `work_history.rs:54`, `work/transition_rules.rs:319` | `markdown::excerpt` |
+| 22 | Doc reference targets | `doc_page_targets` (TICKET/DOC/DATABASE_RECORD/USER…), `doc_page_files` | derived | `docs/write.rs replace_references`, `Extracted.files` | derived from Markdown (section 8) |
+| 23 | Ticket history/transition rules | read description text | | `work/work_history.rs:54`, `work/transition_rules.rs:319` | `markdown::excerpt` |
 | 24 | MCP | `doc_get/doc_create/doc_save/doc_blocks_edit`, doc comment tools, `ticket_create/update/comment/comment_edit`, `message_send/edit`, template tools, `draft_save` | wrapper `{format,value}`; bare string = plain (docs: refused) | `S/mcp/src/{markdown,doc_edit,doc_view,catalog}.rs`, `domains/*` | section 6 |
 | 25 | HTTP | conversation routes (`body`,`body_schema_version`), tickets, docs, drafts, templates | | `S/http-api/src/routes/*`, `server/api/openapi.json`, generated `client/packages/contracts` | section 6.1 |
 | 26 | Clients | web client; MCP clients (penfii-dev/-cl connectors, ChatGPT connector) | | | section 6.6 consumer list |
 
-Not carrying bodies (verified): `docs/home.rs`, `references.rs` (titles only), `visibility.rs`, `ticket_lifecycle.rs` purge of `doc_page_targets`.
+Not carrying bodies (verified): `docs/home.rs`, `references.rs` (titles only), `visibility.rs`, `work/ticket_lifecycle.rs` purge of `doc_page_targets`.
 **OPEN-I1** (tickets/chat/automation inventories pending): rows 6–13 and 15 get cross-checked when `inventory-tickets.md`/`inventory-chat.md` arrive; any extra body column they find is converted by the same rule.
 
 ---
@@ -193,7 +193,7 @@ Implementation: pulldown-cmark offset iterator (`into_offset_iter`) so rewriting
 Location: **`contracts/markdown-fixtures/`** at the repo root (outside `server/` and `client/` so both sides read it; both test harnesses load by relative path from repo root: Rust `concat!(env!("CARGO_MANIFEST_DIR"), "/../../../contracts/markdown-fixtures/…")`, vitest `new URL('../../../../../contracts/…', import.meta.url)`). Files (valid JSON, UTF-8):
 - `derive.json` — 43 cases `{id, context, markdown, derived:{mentions:[{ordinal,userId}], refs:[{kind,id}], files:[uuid], docLinks:[uuid], backrefDocs:[uuid], invalid:int, excerpt}, excerptMax?, note}` + `ids` table (the fixed uuids). Rust asserts `derive()`/`excerpt()` equal; TS asserts the renderer finds the same mention/ref/file anchors (data attributes) and the excerpt helper matches.
 - `legacy.json` — 27 cases `{id, kind:"richtext"|"doc", source:<old JSON>, markdown, losses:[kind…]}` for the converter (Rust only; TS never converts, M10).
-- `write.json` — 30 cases `{id, surface, request, expect}`: limits, empty/files-only, tombstone, round-trip, format/versioning errors, webhook, doc text edit, idempotency, file/mention checks. Every case is run: text-only cases (`any`, `limitBytes`) by `core::mdbody`'s unit test, the rest by the integration test of its surface (HTTP in `ticket_files.rs`, MCP in `mcp_content.rs` and `mcp_doc_text_edit.rs`, webhooks in `webhooks.rs`); `common/write_fixtures.rs` fails when a case has no runner. TS uses the error codes list.
+- `write.json` — 30 cases `{id, surface, request, expect}`: limits, empty/files-only, tombstone, round-trip, format/versioning errors, webhook, doc text edit, idempotency, file/mention checks. Every case is run: text-only cases (`any`, `limitBytes`) by `core::mdbody`'s unit test, the rest by the integration test of its surface (HTTP in `work/ticket_files.rs`, MCP in `mcp_content.rs` and `mcp_doc_text_edit.rs`, webhooks in `webhooks.rs`); `common/write_fixtures.rs` fails when a case has no runner. TS uses the error codes list.
 Total 99 (≥30). Gaps I know and will add in step 2 before G3 (not blockers for G1): ticket-comment mention diff on edit, `restricted` placeholder issue/restore cases (need the token function — issue/restore fixtures use a test key), reference-style link with title, 100-id hidden batch, Mermaid fence at limit, bidi/RTL text. Renderer-only safe-render cases (javascript: URL, external image, huge table) live in maint's tests and are mirrored as `derive.json` cases with an `excerpt` only.
 
 ---

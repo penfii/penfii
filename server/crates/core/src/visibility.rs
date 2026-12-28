@@ -2,7 +2,8 @@
 //!
 //! Search, Inbox, Later, Reminder and Watch all ask here. Each function answers from the same
 //! rules the screens use (`project_role::project_role`, `project_role::channel_allowed`, `access::load_conversation`
-//! and the Space listing; the last three share `access::CHANNEL_READABLE`), per container and cached for
+//! and the Space listing; the channel rule of the last three is `access::CHANNEL_ACCESS`, which the two that also
+//! look at the trash add it to), per container and cached for
 //! the call, so the rule is never copied into another SQL string. An object the person cannot see is simply absent from the answer.
 
 use std::collections::{HashMap, HashSet};
@@ -81,11 +82,12 @@ impl<'a> Cache<'a> {
     }
 }
 
-/// [`tickets`] as one SQL condition, for asking it of many people at once (an Automation step's audience): the person
+/// [`tickets`] as one SQL condition, for asking it of many people at once (an Automation step's audience, the people
+/// `work_live` tells of a Ticket change): the person
 /// `user` (an SQL expression) may read the ticket row aliased `t`, ignoring its trash state. The same rule, written for
 /// a set: [`project_role`] gives a role exactly when the person is an active member of the Workspace and
 /// `penfii.in_share_scope(project, NULL, person)` holds (every grant has a rank), and the origin channel is
-/// [`channel_allowed`] ([`access::CHANNEL_READABLE`]). The test `the_set_rule_for_reading_a_ticket_is_visibility_tickets`
+/// [`channel_allowed`] ([`access::CHANNEL_ACCESS`]). The test `the_set_rule_for_reading_a_ticket_is_visibility_tickets`
 /// checks the two agree.
 pub(crate) fn ticket_readable_sql(t: &str, user: &str) -> String {
     format!(
@@ -556,7 +558,7 @@ pub async fn doc_rights(
     actor: Uuid,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, DocRights>, CoreError> {
-    doc_rights_in(conn, actor, ids, false).await
+    doc_rights_in(conn, actor, ids, Some(false)).await
 }
 
 /// What a person may do with a Doc page that is in the trash (not erased). The share rules are those of the live page, so
@@ -568,23 +570,38 @@ pub async fn trashed_doc_rights(
     actor: Uuid,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, DocRights>, CoreError> {
-    doc_rights_in(conn, actor, ids, true).await
+    doc_rights_in(conn, actor, ids, Some(true)).await
+}
+
+/// Whether the person may read the page, live or in the trash (not erased), answered by one statement: a restore or a
+/// delete that commits around it cannot make the page look like neither.
+pub async fn reads_kept_doc(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    id: Uuid,
+) -> Result<bool, CoreError> {
+    Ok(doc_rights_in(conn, actor, &[id], None)
+        .await?
+        .get(&id)
+        .is_some_and(|rights| rights.read))
 }
 
 async fn doc_rights_in(
     conn: &mut PgConnection,
     actor: Uuid,
     ids: &[Uuid],
-    trashed: bool,
+    // `None`: either state, for [`reads_kept_doc`] and [`doc_files`], which look at `read` only.
+    trashed: Option<bool>,
 ) -> Result<HashMap<Uuid, DocRights>, CoreError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let state = if trashed {
-        "p.deleted_at IS NOT NULL AND p.purged_at IS NULL"
-    } else {
-        "p.deleted_at IS NULL"
+    let state = match trashed {
+        Some(true) => "p.deleted_at IS NOT NULL AND p.purged_at IS NULL",
+        Some(false) => "p.deleted_at IS NULL",
+        None => "p.purged_at IS NULL",
     };
+    let trashed = trashed == Some(true);
     let rows = sqlx::query(&format!(
         "SELECT p.id, p.visibility, p.created_by, wm.role AS workspace_role, pp.access_role,
                 {DOC_READABLE} AS can_read,
@@ -666,19 +683,14 @@ pub async fn doc_files(
         .iter()
         .map(|r| r.try_get("page_id"))
         .collect::<Result<_, _>>()?;
-    let mut readable = docs(conn, actor, &pages).await?;
     // A page in the trash is read-only for whoever could read it, so the pictures and files in it stay readable too.
-    readable.extend(
-        trashed_doc_rights(conn, actor, &pages)
-            .await?
-            .into_iter()
-            .filter(|(_, rights)| rights.read)
-            .map(|(id, _)| id),
-    );
+    // Both states are asked in one statement, as `reads_kept_doc` does: a restore that commits between two of them
+    // makes the page look like neither.
+    let readable = doc_rights_in(conn, actor, &pages, None).await?;
     let mut out = HashSet::new();
     for row in rows {
         let page: Uuid = row.try_get("page_id")?;
-        if readable.contains(&page) {
+        if readable.get(&page).is_some_and(|rights| rights.read) {
             out.insert(row.try_get("file_id")?);
         }
     }
@@ -792,16 +804,9 @@ pub async fn check_share_scope(
     }
     crate::access::require_project_participant(conn, project, actor).await?;
     // Sharing a page with an archived Project's people writes into it, as filing it there would.
-    let archived: bool =
-        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id=$1")
-            .bind(project)
-            .fetch_one(&mut *conn)
-            .await?;
+    let archived = crate::project_role::project_is_archived(conn, project).await?;
     if archived {
-        return Err(CoreError::conflict(
-            "project_archived",
-            "the Project is archived and takes no changes",
-        ));
+        return Err(CoreError::project_not_writable("project_archived"));
     }
     if let Some(team) = team {
         let linked: bool = sqlx::query_scalar(

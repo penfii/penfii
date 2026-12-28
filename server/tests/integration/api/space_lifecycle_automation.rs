@@ -356,6 +356,52 @@ async fn a_rule_whose_channel_is_archived_stops_with_its_own_reason_and_restorin
         again.summary.suspended_target.is_none(),
         "approving again clears the stop"
     );
+
+    // Erasing the channel takes its name out of those notices too; they stay, with their reason.
+    let line = format!(
+        "{{\"kind\":\"channel\",\"id\":\"{channel}\",\"workspaceId\":\"{workspace}\",\"at\":\"2026-01-01T00:00:00Z\"}}"
+    );
+    let named = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM penfii.domain_events WHERE facts::text LIKE '%release-notice%'
+                        AND target_kind = 'AUTOMATION_RULE')
+                  + (SELECT count(*) FROM penfii.event_recipients WHERE decision::text LIKE '%release-notice%')",
+        )
+        .fetch_one(&world.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(named().await, 2);
+    penfii_core::erasure::operator::apply(&world.pool, &line, true)
+        .await
+        .unwrap();
+    assert_eq!(named().await, 0);
+    let kept = inbox(world.owner_cookie.clone())
+        .await
+        .expect("the notice stays");
+    assert_eq!(kept["reason"], "TARGET_ARCHIVED");
+
+    // As an earlier release left it, for `scrub-erased`.
+    sqlx::query(
+        "UPDATE penfii.domain_events SET facts = facts || '{\"targetChannelName\": \"release-notice\"}'
+         WHERE event_kind = 'automation.rule_suspended'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE penfii.event_recipients SET decision = decision || '{\"targetName\": \"release-notice\"}'
+         WHERE notification_kind = 'automation.rule_suspended' AND recipient_id = $1",
+    )
+    .bind(world.owner_id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(named().await, 2);
+    penfii_core::erasure::operator::scrub(&world.pool, true)
+        .await
+        .unwrap();
+    assert_eq!(named().await, 0);
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -375,7 +421,7 @@ async fn the_sweep_tells_a_closed_channel_from_a_lost_approval(pool: PgPool) {
     channel_lifecycle(world, archived, Action::Archive).await;
     channel_lifecycle(world, trashed, Action::Trash).await;
     // The approver is disabled and the channel is archived as well: losing the approval is the reason that needs a new approver.
-    penfii_core::admin::set_account_disabled(
+    penfii_core::accounts::set_account_disabled(
         &world.pool,
         world.owner_id,
         world.workspace_id,

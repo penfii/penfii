@@ -12,6 +12,11 @@ export function browserZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 }
 
+/** The zone a person's days are counted in unless they say otherwise: their account's, else this browser's. */
+export function personZone(account: string | null | undefined): string {
+  return account || browserZone()
+}
+
 const formatters = new Map<string, Intl.DateTimeFormat>()
 
 function formatterFor(timeZone: string): Intl.DateTimeFormat {

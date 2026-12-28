@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
-import type { APIRequestContext, Page, TestInfo } from '@playwright/test'
+import type { Page, TestInfo } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { evidencePath } from '../support/evidence'
 
 // PFI-106: the short Markdown fields in Light and Dark, at 100% and at 200% zoom (a half-width window shows the page as it looks at
@@ -16,13 +16,6 @@ const VIEWS = [
   { scheme: 'light', zoom: '200', width: 640, height: 400 },
   { scheme: 'dark', zoom: '200', width: 640, height: 400 },
 ] as const
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 async function shoot(page: Page, info: TestInfo, field: string, view: (typeof VIEWS)[number]) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)

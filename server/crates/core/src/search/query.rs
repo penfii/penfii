@@ -150,7 +150,7 @@ pub fn parse(q: &str) -> Result<Parsed, Invalid> {
             return Err(Invalid::new(
                 "unsupported_syntax",
                 word,
-                "NOT, grouping and OR are not supported; list the filters you want",
+                "NOT, grouping and OR are not supported; list the filters you want, or put it in double quotes to search for it as it is",
             ));
         }
         parsed.keywords.push(word);

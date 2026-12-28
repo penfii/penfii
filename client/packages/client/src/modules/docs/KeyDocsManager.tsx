@@ -2,15 +2,16 @@ import { useEffect, useId, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Button, Dialog } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { PinsPanel } from '../personal/PinsPanel'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 /** The pins of one project, managed exactly as on its overview; someone who may not change them is told so. */
 function ProjectKeyDocs({ projectId }: { projectId: string }) {
   const { t } = useI18n()
   const pins = useQuery(queries.projectPins(projectId))
   if (pins.isPending) return <p className="hint" role="status">{t('docs.move.checking')}</p>
-  if (pins.isError) return <p className="board-error" role="alert">{t('pins.error')}</p>
+  if (lostRead(pins) || !pins.data) return <QueryError query={pins} message={t('pins.error')} compact />
   return (
     <>
       {pins.data.canManage ? null : <p className="hint">{t('docs.home.key.notAdmin')}</p>}

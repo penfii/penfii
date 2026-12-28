@@ -1,6 +1,6 @@
 import { forwardRef, useId, type InputHTMLAttributes } from 'react'
-import { ShortCount } from '../modules/markdown-editor/ShortCountLine'
-import { shortLength, shortState } from '../modules/markdown-editor/shortCount'
+import { ShortCount } from './ShortCountLine'
+import { shortLength, shortState } from './shortCount'
 
 /**
  * A one-line text input that has a limit on the server (PFI-139), for the inputs that are not inside a `Field`. It counts

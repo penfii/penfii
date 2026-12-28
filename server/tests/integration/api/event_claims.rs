@@ -7,7 +7,7 @@ use penfii_core::events::{self, EventRow, ExternalConsumer, HandlerFuture, PgCon
 use penfii_core::search::client::{OsClient, OsConfig};
 use penfii_core::search::index::{Indexer, SearchConsumer};
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::{World, workspace};
@@ -177,6 +177,249 @@ async fn a_claim_reads_no_more_when_the_history_and_the_backoff_queue_grow(pool:
     }
     assert!(one[1].0 < 1_000, "inbox claim read {} buffers", one[1].0);
     assert!(one[2].0 < 2_000, "search claim read {} buffers", one[2].0);
+}
+
+/// `count` more events with their outbox row, not yet fanned out.
+async fn undispatched(pool: &PgPool, workspace: Uuid, kind: &str, count: i64) {
+    events_of(pool, workspace, kind, None, count).await;
+    sqlx::query(
+        "INSERT INTO penfii.outbox(event_id) SELECT event_id FROM penfii.domain_events WHERE event_kind=$1",
+    )
+    .bind(kind)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Shared buffers of one statement under the plan a long-running process ends up with.
+async fn cost(
+    tx: &mut PgConnection,
+    sql: &str,
+    limit: i64,
+    workspace: Option<Option<Uuid>>,
+    due: Option<&[Uuid]>,
+) -> i64 {
+    let explain = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}");
+    let mut query = sqlx::query_scalar::<_, Value>(&explain).bind(limit);
+    if let Some(workspace) = workspace {
+        query = query.bind(workspace);
+    }
+    if let Some(due) = due {
+        query = query.bind(due);
+    }
+    let plan = query.fetch_one(tx).await.unwrap();
+    let top = &plan[0]["Plan"];
+    top["Shared Hit Blocks"].as_i64().unwrap() + top["Shared Read Blocks"].as_i64().unwrap()
+}
+
+/// What a claim of the fan-out reads, its statements chosen as `fan_out` chooses them, rolled back: shared buffers, and
+/// the `seq` of the events it takes.
+async fn fan_out_claim(pool: &PgPool, workspace: Option<Uuid>, limit: i64) -> (i64, Vec<i64>) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let bound = events::FAN_OUT_BOUND as i64 + 1;
+    let mut buffers = cost(&mut tx, events::FAN_OUT_DUE, bound, None, None).await;
+    let due: Vec<Uuid> = sqlx::query_scalar(events::FAN_OUT_DUE)
+        .bind(bound)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    let mut taken: Vec<i64> = Vec::new();
+    if !due.is_empty() {
+        let short = due.len() <= events::FAN_OUT_BOUND;
+        let sql = if short {
+            events::FAN_OUT_SHORT
+        } else {
+            events::FAN_OUT_LONG
+        };
+        let ids = short.then_some(due.as_slice());
+        buffers += cost(&mut tx, sql, limit, Some(workspace), ids).await;
+        let mut query = sqlx::query(sql).bind(limit).bind(workspace);
+        if let Some(ids) = ids {
+            query = query.bind(ids);
+        }
+        taken = query
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("seq"))
+            .collect();
+    }
+    tx.rollback().await.unwrap();
+    taken.sort_unstable();
+    (buffers, taken)
+}
+
+async fn seqs(pool: &PgPool, kind: &str) -> Vec<i64> {
+    sqlx::query_scalar("SELECT seq FROM penfii.domain_events WHERE event_kind=$1 ORDER BY seq")
+        .bind(kind)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// The statistics of `outbox` can say that events wait when none does: the last autoanalyze of a burst falls into its
+/// end, and what is delivered after it is too little to cause another. The claim must not depend on that. Believing
+/// them, it walked every event ever stored in `seq` order, twice a second, with an empty queue.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_fan_out_claim_does_not_read_the_history_when_the_statistics_are_old(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, "Queue").await;
+    let pool = world.pool.clone();
+    sqlx::query("UPDATE penfii.outbox SET dispatched_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "ALTER TABLE penfii.outbox SET (autovacuum_enabled = false);
+         ALTER TABLE penfii.domain_events SET (autovacuum_enabled = false)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    undispatched(&pool, ws, "history.made", 20_000).await;
+    // Analyzed while everything waited, then delivered; vacuumed, so that no dead entry is what is counted.
+    sqlx::raw_sql("ANALYZE penfii.outbox; ANALYZE penfii.domain_events")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE penfii.outbox SET dispatched_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for table in ["outbox", "domain_events"] {
+        sqlx::query(&format!("VACUUM penfii.{table}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let (read, taken) = fan_out_claim(&pool, None, 100).await;
+    assert!(taken.is_empty());
+    assert!(read <= 20, "an empty queue cost {read} buffers");
+
+    undispatched(&pool, ws, "new.made", 5).await;
+    let (read, taken) = fan_out_claim(&pool, None, 100).await;
+    assert_eq!(taken, seqs(&pool, "new.made").await);
+    assert!(read <= 100, "5 waiting events cost {read} buffers");
+}
+
+/// A long queue is drained a batch at a time: what a claim costs must not grow with what waits behind it.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_fan_out_claim_reads_no_more_when_the_backlog_grows(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, "Backlog").await;
+    let pool = world.pool.clone();
+    sqlx::query("UPDATE penfii.outbox SET dispatched_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut costs = Vec::new();
+    for (kind, added) in [("first.made", 5_000), ("more.made", 45_000)] {
+        undispatched(&pool, ws, kind, added).await;
+        for table in ["outbox", "domain_events"] {
+            sqlx::query(&format!("VACUUM ANALYZE penfii.{table}"))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let (read, taken) = fan_out_claim(&pool, None, 100).await;
+        assert_eq!(taken, seqs(&pool, "first.made").await[..100]);
+        costs.push(read);
+    }
+    assert!(
+        costs[1] <= costs[0] + costs[0] / 4,
+        "a claim read {costs:?} buffers with 5,000 and 50,000 events waiting"
+    );
+}
+
+/// `fan_out` itself, on both sides of the bound: nothing, a short queue and a long one, each oldest first.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn fan_out_takes_the_oldest_events_of_a_short_and_of_a_long_queue(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, "Order").await;
+    let pool = world.pool.clone();
+    let registry = Registry::default();
+    while events::fan_out(&pool, &registry, 100).await.unwrap() > 0 {}
+
+    let waiting = events::FAN_OUT_BOUND as i64 + 150;
+    undispatched(&pool, ws, "queued.made", waiting).await;
+    // `available_at` against the order of `seq`, as when a transaction that started earlier wrote later.
+    sqlx::query(
+        "UPDATE penfii.outbox o SET available_at = now() - make_interval(secs => e.seq)
+         FROM penfii.domain_events e WHERE e.event_id=o.event_id AND o.dispatched_at IS NULL",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let all = seqs(&pool, "queued.made").await;
+    let mut dispatched = 0;
+    // The first claim finds more than the bound waiting, the second one no longer.
+    for batch in [200, 100] {
+        assert_eq!(
+            events::fan_out(&pool, &registry, batch).await.unwrap() as i64,
+            batch
+        );
+        dispatched += batch as usize;
+        let done: Vec<i64> = sqlx::query_scalar(
+            "SELECT e.seq FROM penfii.outbox o JOIN penfii.domain_events e ON e.event_id=o.event_id
+             WHERE e.event_kind='queued.made' AND o.dispatched_at IS NOT NULL ORDER BY e.seq",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(done, all[..dispatched]);
+    }
+}
+
+/// The oldest events first, those of the asked Workspace only, none that is not due, and none that another fan-out
+/// holds: the next ones in their place.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_fan_out_claim_takes_the_oldest_due_events_that_nobody_holds(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, "Mine").await;
+    let other = workspace(world, "Other").await;
+    let pool = world.pool.clone();
+    // What setting the two up recorded is delivered.
+    sqlx::query("UPDATE penfii.outbox SET dispatched_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    undispatched(&pool, ws, "mine.made", 6).await;
+    undispatched(&pool, other, "other.made", 2).await;
+    let mine = seqs(&pool, "mine.made").await;
+    // The second is not due yet; `available_at` is not in the order of `seq`.
+    sqlx::query(
+        "UPDATE penfii.outbox o SET available_at = now() + CASE WHEN e.seq=$1 THEN interval '1 hour'
+             ELSE make_interval(secs => -e.seq) END
+         FROM penfii.domain_events e WHERE e.event_id=o.event_id",
+    )
+    .bind(mine[1])
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (_, taken) = fan_out_claim(&pool, Some(ws), 3).await;
+    assert_eq!(taken, [mine[0], mine[2], mine[3]]);
+    let (_, all) = fan_out_claim(&pool, None, 100).await;
+    assert_eq!(all.len(), 7);
+
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT 1 FROM penfii.outbox o JOIN penfii.domain_events e ON e.event_id=o.event_id
+         WHERE e.seq = ANY($1) FOR UPDATE OF o",
+    )
+    .bind([mine[0], mine[2]])
+    .fetch_all(&mut *holder)
+    .await
+    .unwrap();
+    let (_, taken) = fan_out_claim(&pool, Some(ws), 3).await;
+    assert_eq!(taken, [mine[3], mine[4], mine[5]]);
+    holder.rollback().await.unwrap();
 }
 
 /// Records the `seq` of every event it is given.

@@ -8,8 +8,8 @@ vi.mock('../../api', () => ({ api }))
 
 import { CalendarSection } from './ProjectPlanSettings'
 import { draftFrom, mergeCalendar, withHoliday, type CalendarDraft } from './calendarDraft'
-import { createQueryClient } from '../../app/queryClient'
-import { queryKeys } from '../../queryKeys'
+import { createQueryClient } from '../../data/queryClient'
+import { queryKeys } from '../../data/queryKeys'
 import { renderWithProviders } from '../../test/renderWithProviders'
 
 const hours = [{ from: '09:00', to: '18:00' }]

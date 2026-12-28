@@ -1,5 +1,5 @@
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
@@ -9,12 +9,13 @@ import { ActionMenu } from '../../design/ActionMenu'
 import { Button, Dialog, Select, useConfirm } from '../../design/ui'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { TICKET_PANEL } from './panelParam'
 import { errorCode, errorDetails } from './ticketModel'
 import { ReadOnlyBadge } from './ReadOnlyBadge'
 import { LABEL_NAME_MAX } from '../../ui/fieldLimits'
+import { QueryError, failedOf } from '../../ui/QueryError'
 
 
 export type GroupConflict = { ticketId: string; key: string; title: string; labelIds: string[] }
@@ -92,7 +93,7 @@ function LabelsCardBody({ workspaceId, projectId, canEdit, readOnly = false }: {
     const count = inGroup(group).length
     const ok = await confirm({
       title: t('labelGroups.delete.title', { name: group.name }),
-      body: t('labelGroups.delete.body', { count: String(count) }),
+      body: t('labelGroups.delete.body', { count: count }),
       confirmLabel: t('labelGroups.delete.confirm'),
       tone: 'danger',
     })
@@ -129,14 +130,14 @@ function LabelsCardBody({ workspaceId, projectId, canEdit, readOnly = false }: {
       <p className="hint">{t('labelGroups.lead')}</p>
       {error ? <p className="board-error" role="alert">{t(error)}</p> : null}
       {labels.isPending || groups.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {labels.isError || groups.isError ? <p className="board-error" role="alert">{t('labelGroups.loadError')}</p> : null}
-      {groups.isSuccess && labels.isSuccess ? (
+      {failedOf(labels, groups) ? <QueryError query={failedOf(labels, groups)!} message={t('labelGroups.loadError')} compact /> : null}
+      {groups.data && labels.data ? (
         <>
           {ordered.map((group) => (
             <div key={group.id} className="label-group" role="group" aria-label={group.name}>
               <div className="label-group-head">
                 {renaming === group.id ? (
-                  <form
+                  <form className="stack"
                     onSubmit={(event) => {
                       event.preventDefault()
                       if (focusFirstOver(event.currentTarget)) return

@@ -16,6 +16,92 @@ pub static SPEC: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../api/openapi.json")).expect("openapi.json is JSON")
 });
 
+/// Every component and every answer's own schema is held strictly (PFI-231): an answer may carry no property the
+/// contract does not declare. Strictness exists only in the tests: the published document says nothing about further
+/// properties, so that adding one breaks no client.
+static CHECKED: LazyLock<Value> = LazyLock::new(|| strict(&SPEC));
+
+/// `spec` with the objects of every component and every answer's own schema closed (`unevaluatedProperties: false`). An object marked `x-penfii-free-form` stays open.
+pub fn strict(spec: &Value) -> Value {
+    fn close(schema: &mut Value, bases: &mut BTreeSet<String>) {
+        let Some(map) = schema.as_object_mut() else {
+            return;
+        };
+        if map.get("x-penfii-free-form") == Some(&Value::Bool(true)) {
+            return;
+        }
+        let composed = map.contains_key("allOf");
+        if composed {
+            // The parts are judged together: each stays open, and the whole is closed.
+            for part in map["allOf"].as_array_mut().into_iter().flatten() {
+                if let Some(name) = part["$ref"]
+                    .as_str()
+                    .and_then(|r| r.strip_prefix("#/components/schemas/"))
+                {
+                    let open = format!("#/components/schemas/{name}__open");
+                    bases.insert(name.to_owned());
+                    part["$ref"] = json!(open);
+                } else if let Some(properties) = part["properties"].as_object_mut() {
+                    properties.values_mut().for_each(|v| close(v, bases));
+                }
+            }
+        }
+        if (composed || map.contains_key("properties")) && !map.contains_key("additionalProperties")
+        {
+            map.insert("unevaluatedProperties".into(), Value::Bool(false));
+        }
+        for (key, value) in map.iter_mut() {
+            match key.as_str() {
+                "properties" => {
+                    for property in value
+                        .as_object_mut()
+                        .into_iter()
+                        .flat_map(|m| m.values_mut())
+                    {
+                        close(property, bases);
+                    }
+                }
+                "items" | "additionalProperties" => close(value, bases),
+                "anyOf" | "oneOf" => {
+                    value
+                        .as_array_mut()
+                        .into_iter()
+                        .flatten()
+                        .for_each(|v| close(v, bases));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut checked = spec.clone();
+    let mut bases = BTreeSet::new();
+    for schema in checked["components"]["schemas"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        close(schema, &mut bases);
+    }
+    for item in checked["paths"].as_object_mut().unwrap().values_mut() {
+        for operation in item.as_object_mut().unwrap().values_mut() {
+            for response in operation["responses"]
+                .as_object_mut()
+                .into_iter()
+                .flat_map(|m| m.values_mut())
+            {
+                if let Some(content) = response.pointer_mut("/content/application~1json/schema") {
+                    close(content, &mut bases);
+                }
+            }
+        }
+    }
+    for name in bases {
+        checked["components"]["schemas"][format!("{name}__open")] =
+            spec["components"]["schemas"][&name].clone();
+    }
+    checked
+}
+
 pub fn check_reply(
     method: &Method,
     path: &str,
@@ -39,7 +125,7 @@ pub fn check_reply(
     let key = format!("{method} {template} {}", status.as_u16());
     let cached = COMPILED.lock().unwrap().get(&key).cloned();
     let validator = cached.unwrap_or_else(|| {
-        let validator = validator(&SPEC, &method, template, status.as_u16())
+        let validator = validator(&CHECKED, &method, template, status.as_u16())
             .unwrap_or_else(|problem| panic!("{key}: {problem}"));
         let validator = Arc::new(validator);
         COMPILED
@@ -136,13 +222,15 @@ fn record(operation: String) {
 }
 
 /// The success answers whose schema says nothing about what is in them: an object, or an array of objects, with no
-/// properties. Keyed by `METHOD /path status`.
+/// properties and no `x-penfii-free-form` mark. Keyed by `METHOD /path status`.
 pub fn loose_answers(spec: &Value) -> BTreeSet<String> {
     fn loose(schema: &Value) -> bool {
         match schema["type"].as_str() {
             Some("array") => loose(&schema["items"]),
             Some("object") => {
-                schema.get("properties").is_none() && schema["additionalProperties"] != false
+                schema.get("properties").is_none()
+                    && schema["additionalProperties"] != false
+                    && schema["x-penfii-free-form"] != true
             }
             _ => false,
         }

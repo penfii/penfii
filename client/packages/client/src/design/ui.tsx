@@ -1,7 +1,7 @@
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
-import { ShortCount } from '../modules/markdown-editor/ShortCountLine'
-import { shortLength, shortState } from '../modules/markdown-editor/shortCount'
+import { ShortCount } from '../ui/ShortCountLine'
+import { shortLength, shortState } from '../ui/shortCount'
 import { focusIsLost, focusMainRegion } from './focusMain'
 import { CloseIcon } from './icons'
 import { useSheetBack } from './sheetHistory'
@@ -29,18 +29,19 @@ export function initials(name: string): string {
   return `${words[0][0]}${words[1][0]}`.toUpperCase()
 }
 
-/** `initial`: one letter, for a circle too small or too overlapped for two (the member stack in a header, CA-19). */
+/** `initial`: one letter, for a circle of 20 px, or one of an overlapping group (the member stack in a header, CA-19). */
 /**
  * `asIcon`: the avatar is the picture on a button or link whose accessible name is the person's name, not the two letters. The
  * letters are then drawn by CSS (`data-initials`), so they are no text of the control and WCAG 2.5.3 (Label in Name) has none to match.
  */
-export function Avatar({ name, userId, hasAvatar, photoKey, initial, asIcon }: { name: string; userId?: string; hasAvatar?: boolean; photoKey?: string | number; initial?: boolean; asIcon?: boolean }) {
-  const [failed, setFailed] = useState(false)
-  if (userId && hasAvatar && !failed) {
-    const version = photoKey === undefined ? '' : `?v=${encodeURIComponent(String(photoKey))}`
+export function Avatar({ name, userId, hasAvatar, revision, initial, asIcon }: { name: string; userId?: string; hasAvatar?: boolean; revision?: number; initial?: boolean; asIcon?: boolean }) {
+  // The address that failed, not "failed": a new photo has another address and is asked for again.
+  const [failed, setFailed] = useState<string>()
+  const src = userId && hasAvatar ? `/v1/users/${userId}/avatar${revision === undefined ? '' : `?v=${String(revision)}`}` : undefined
+  if (src && failed !== src) {
     return (
       <span className="avatar has-photo" aria-hidden="true">
-        <img src={`/v1/users/${userId}/avatar${version}`} alt="" onError={() => setFailed(true)} />
+        <img src={src} alt="" onError={() => setFailed(src)} />
       </span>
     )
   }
@@ -190,13 +191,24 @@ const isFocusable = (element: HTMLElement) =>
 
 /**
  * First focus of a dialog: the element that asks for it (`data-autofocus`), else the first enabled form field of the
- * body (people start typing at once), else the first focusable of the body, else the close button. A confirmation
+ * body (people start typing at once), else the link of what the body shows (`aria-current`, a dialog with its own
+ * sidebar), else the first focusable of the body, else the close button. A confirmation
  * without fields marks its safe answer with `data-autofocus`.
  */
 function initialFocus(dialog: HTMLDialogElement) {
   const all = [...(dialog.querySelector<HTMLElement>('.dialog-body')?.querySelectorAll<HTMLElement>('*') ?? [])].filter((element) => element.closest('[hidden], [aria-hidden="true"]') === null)
-  const target = dialog.querySelector<HTMLElement>('[data-autofocus]') ?? all.find(isField) ?? all.find(isFocusable) ?? dialog.querySelector<HTMLElement>('.dialog-head button')
-  target?.focus()
+  const target = dialog.querySelector<HTMLElement>('[data-autofocus]') ?? all.find(isField) ?? all.find((element) => element.hasAttribute('aria-current') && isFocusable(element)) ?? all.find(isFocusable) ?? dialog.querySelector<HTMLElement>('.dialog-head button')
+  // A window lower than the dialog (a 400 % zoom) would scroll it to the button that takes the focus, past the title and
+  // the text to be read before that button is pressed. It stays at the top instead, with the focus on the dialog itself.
+  // Decided before anything is focused: WebKit scrolls to the focused element only later, too late to be seen here.
+  const past = target && !isField(target) && dialog.scrollHeight > dialog.clientHeight && target.getBoundingClientRect().bottom > dialog.getBoundingClientRect().bottom
+  if (!past) {
+    target?.focus()
+    return
+  }
+  dialog.tabIndex = -1
+  dialog.focus({ preventScroll: true })
+  dialog.scrollTop = 0
 }
 
 export function Dialog({
@@ -309,7 +321,7 @@ export function Dialog({
 }
 
 /** `dismissLabel` replaces "Go back" where the question keeps work going ("Keep editing"); it is never a bare "Cancel" (M45). */
-type ConfirmOptions = { title: string; body: string; confirmLabel: string; tone?: 'danger' | 'primary'; dismissLabel?: string }
+type ConfirmOptions = { title: string; body: string; /** A second line under the body. */ detail?: string; confirmLabel: string; tone?: 'danger' | 'primary'; dismissLabel?: string }
 
 /**
  * One confirmation for every destructive action, in place of the browser's `confirm()`.
@@ -332,6 +344,7 @@ export function useConfirm() {
   const dialog = pending === null ? null : (
     <Dialog open title={pending.title} onClose={() => answer(false)}>
       <p className="confirm-body">{pending.body}</p>
+      {pending.detail ? <p className="confirm-body">{pending.detail}</p> : null}
       <div className="dialog-actions">
         <Button type="button" variant="secondary" data-autofocus onClick={() => answer(false)}>{pending.dismissLabel ?? t('goBack')}</Button>
         <Button type="button" variant={pending.tone === 'primary' ? 'primary' : 'danger'} onClick={() => answer(true)}>{pending.confirmLabel}</Button>

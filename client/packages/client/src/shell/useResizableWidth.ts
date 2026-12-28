@@ -35,8 +35,10 @@ export type ShellPaneOptions = {
    * pushing the page aside. Without it a side panel never goes below `min`.
    */
   narrowerThanMin?: boolean
-  /** While the person has not chosen a width (nothing stored, or a reset), the default is shown at most this wide (given it). */
+  /** While the person has not chosen a width (nothing stored, or a reset), the width shown instead (given `fallback`). */
   fitDefault?: (width: number) => number
+  /** Narrowest width shown, when a drag may go below it on its way to closing (`min`). A smaller stored width is kept. */
+  showMin?: number
   /** Told the width the person is setting (drag or keys) before it is shown, so the page can keep the handle in view. */
   onUserResize?: (width: number) => void
 }
@@ -62,11 +64,18 @@ export function useResizableWidth({
   narrowerThanMin = false,
   fitDefault,
   onUserResize,
-}: ResizableWidthOptions & ShellPaneOptions): PaneControls & { reset: () => void } {
+  showMin = min,
+}: ResizableWidthOptions & ShellPaneOptions): PaneControls & { reset: () => void; unset: boolean } {
   const key = storageKey ?? PANE_KEY_PREFIX + name
   const wish = useRef(Math.min(readStoredWidth(key, fallback, min), Math.max(max, min)))
   // False while the pane keeps its default: nothing stored, or the default itself (earlier versions stored it on a reset).
   const chosen = useRef(wish.current !== fallback)
+  // The same, for what is drawn: the person's first choice may show the width already on screen.
+  const [unset, setUnset] = useState(!chosen.current)
+  const markChosen = useCallback((value: boolean) => {
+    chosen.current = value
+    setUnset(!value)
+  }, [])
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   const onUserResizeRef = useRef(onUserResize)
@@ -80,9 +89,9 @@ export function useResizableWidth({
   }, [min, max, room, narrowerThanMin])
   /** The width the pane shows for `value` now; while the default is kept, also fitted. */
   const shown = useCallback((value: number) => {
-    const wanted = !chosen.current && fitDefault ? Math.min(value, fitDefault(value)) : value
-    return clampWidth(wanted, min, bound(value))
-  }, [min, bound, fitDefault])
+    const wanted = !chosen.current && fitDefault ? fitDefault(value) : value
+    return clampWidth(Math.max(wanted, showMin), min, bound(value))
+  }, [min, bound, fitDefault, showMin])
   const widest = () => clampWidth(1_000_000, min, bound(1_000_000))
   const [width, setWidth] = useState(() => shown(wish.current))
 
@@ -97,13 +106,13 @@ export function useResizableWidth({
   useEffect(() => onLayoutPrefsChanged(() => {
     activeDrag.current?.()
     wish.current = Math.min(readStoredWidth(key, fallback, min), Math.max(max, min))
-    chosen.current = wish.current !== fallback
+    markChosen(wish.current !== fallback)
     setWidth(shown(wish.current))
-  }), [key, fallback, min, max, shown])
+  }), [key, fallback, min, max, shown, markChosen])
 
   /** The person set `value`: it becomes the wish, and is shown as `display` (what the drag reached) or clamped. */
   const choose = (value: number, store: boolean, display = shown(value)) => {
-    chosen.current = true
+    markChosen(true)
     wish.current = value
     onUserResizeRef.current?.(value)
     setWidth(display)
@@ -113,7 +122,7 @@ export function useResizableWidth({
   function reset() {
     activeDrag.current?.()
     clearStoredWidth(key)
-    chosen.current = false
+    markChosen(false)
     wish.current = fallback
     setWidth(shown(fallback))
   }
@@ -156,13 +165,13 @@ export function useResizableWidth({
       const next = dragSample(startWidth, (pointer.clientX - startX) * direction, min, widest())
       if (next.close && onCloseRef.current) {
         wish.current = before.wish
-        chosen.current = before.chosen
+        markChosen(before.chosen)
         setWidth(shown(before.wish))
         cleanup()
         onCloseRef.current()
         return
       }
-      const reached = next.close ? clampWidth(min, min, bound(min)) : next.width
+      const reached = clampWidth(Math.max(next.close ? min : next.width, showMin), min, bound(next.width))
       choose(reached, store, reached)
       if (store) cleanup()
     }
@@ -193,5 +202,5 @@ export function useResizableWidth({
     choose(next, true, next)
   }
 
-  return { width, min, max: widest(), beginDrag, nudge, reset }
+  return { width, min: Math.min(showMin, widest()), max: widest(), beginDrag, nudge, reset, unset }
 }

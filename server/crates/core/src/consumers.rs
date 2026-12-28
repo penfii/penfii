@@ -36,7 +36,10 @@ pub fn registry_with_push(
             crate::docs::live::DocLiveConsumer::new(sender.clone()),
         ));
         registry.external.push(std::sync::Arc::new(
-            crate::team_live::TeamLiveConsumer::new(sender),
+            crate::team_live::TeamLiveConsumer::new(sender.clone()),
+        ));
+        registry.external.push(std::sync::Arc::new(
+            crate::work::work_live::WorkLiveConsumer::new(sender),
         ));
     }
     if let Some(engine) = search {

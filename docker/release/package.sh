@@ -53,7 +53,7 @@ files = {
     "penfii/LICENSE": (open(f"{src}/LICENSE", "rb").read(), 0o644),
     "penfii/scripts/restore-check.sh": (open(f"{src}/docker/scripts/restore-check.sh", "rb").read(), 0o755),
 }
-for script in ("backup.sh", "restore-rehearsal.sh"):
+for script in ("backup.sh", "restore-rehearsal.sh", "restore.sh", "backup-run.sh"):
     with open(f"{docker}/scripts/{script}", "rb") as f:
         files[f"penfii/scripts/{script}"] = (f.read(), 0o755)
 network_overlay = f"{src}/docker/compose.data-subnet.yaml"

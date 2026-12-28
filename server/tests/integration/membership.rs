@@ -167,7 +167,7 @@ async fn a_removed_member_comes_back_active_with_the_new_role(pool: PgPool) {
 async fn a_disabled_account_does_not_join_until_it_is_enabled(pool: PgPool) {
     let env = common::Env::new(pool.clone()).await;
     let (fresh, fresh_email) = account(&pool, "locked").await;
-    penfii_core::admin::operator_set_account_disabled(&pool, &fresh_email, true)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &fresh_email, true)
         .await
         .unwrap();
     let refused = join_workspace_as_operator(&pool, env.ws, fresh, "MEMBER")
@@ -185,7 +185,7 @@ async fn a_disabled_account_does_not_join_until_it_is_enabled(pool: PgPool) {
     penfii_core::admin::remove_member(&pool, env.owner.id, env.ws, gone)
         .await
         .unwrap();
-    penfii_core::admin::operator_set_account_disabled(&pool, &gone_email, true)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &gone_email, true)
         .await
         .unwrap();
     let refused = join_workspace_as_operator(&pool, env.ws, gone, "MEMBER")
@@ -199,7 +199,7 @@ async fn a_disabled_account_does_not_join_until_it_is_enabled(pool: PgPool) {
 
     // Enabled, both can join.
     for (user, email) in [(fresh, &fresh_email), (gone, &gone_email)] {
-        penfii_core::admin::operator_set_account_disabled(&pool, email, false)
+        penfii_core::accounts::operator_set_account_disabled(&pool, email, false)
             .await
             .unwrap();
         assert!(
@@ -324,7 +324,7 @@ async fn a_disabled_account_cannot_accept_an_invitation_either(pool: PgPool) {
     penfii_core::admin::remove_member(&pool, env.owner.id, env.ws, user)
         .await
         .unwrap();
-    penfii_core::admin::operator_set_account_disabled(&pool, &email, true)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &email, true)
         .await
         .unwrap();
     let invitation = env.invite(&env.owner, &email, "MEMBER").await;
@@ -599,7 +599,7 @@ async fn a_join_racing_the_account_being_disabled_is_either_refused_or_complete(
         let disabler = {
             let pool = pool.clone();
             tokio::spawn(async move {
-                penfii_core::admin::operator_set_account_disabled(&pool, &email, true).await
+                penfii_core::accounts::operator_set_account_disabled(&pool, &email, true).await
             })
         };
         let joined = joiner.await.unwrap();
@@ -845,7 +845,7 @@ async fn add_member_follows_the_join_rule_for_an_account_found_by_e_mail(pool: P
     penfii_core::admin::remove_member(&pool, env.owner.id, env.ws, user)
         .await
         .unwrap();
-    penfii_core::admin::operator_set_account_disabled(&pool, &email, true)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &email, true)
         .await
         .unwrap();
     let locked = operator_add_member(&pool, env.ws, &email, "MEMBER")
@@ -1084,7 +1084,7 @@ async fn workspace_list_marks_the_disabled_members_and_owners(pool: PgPool) {
         .await
         .unwrap();
     for email in [&second_email, &member_email] {
-        penfii_core::admin::operator_set_account_disabled(&pool, email, true)
+        penfii_core::accounts::operator_set_account_disabled(&pool, email, true)
             .await
             .unwrap();
     }
@@ -1267,14 +1267,14 @@ async fn a_rejoin_restores_no_team_or_project_access_and_a_removal_revokes_it(po
 async fn enabling_an_account_needs_no_rejoin_and_changes_no_membership(pool: PgPool) {
     let env = common::Env::new(pool.clone()).await;
     let person = env.person("paused", "ADMIN").await;
-    penfii_core::admin::operator_set_account_disabled(&pool, &person.email, true)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &person.email, true)
         .await
         .unwrap();
     assert_eq!(
         membership(&pool, env.ws, person.id).await,
         Some(("ADMIN".into(), "ACTIVE".into(), false))
     );
-    penfii_core::admin::operator_set_account_disabled(&pool, &person.email, false)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &person.email, false)
         .await
         .unwrap();
     assert_eq!(

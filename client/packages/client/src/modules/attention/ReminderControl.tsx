@@ -6,7 +6,7 @@ import { Button } from '../../design/ui'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { localTimeZone, reminderPresets, toLocalInput } from './reminderTimes'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { useNow } from '../../ui/useNow'
 
 /** A one-shot Reminder on a Later card. It stops by itself when the card is finished. */

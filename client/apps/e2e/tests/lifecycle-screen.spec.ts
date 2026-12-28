@@ -1,19 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext, Page } from '@playwright/test'
 import { accountA, passwordFor } from '../support/accounts'
-import { Api, apiAs, signedInContext } from '../support/api'
+import { Api, apiAs, signedInContext, callStatus } from '../support/api'
 import { expect, test as watchedTest } from '../support/test'
 
 // The archive and trash screen (PFI-194) and the irreversible flows behind it (PFI-170 Project purge, PFI-192 Ticket
 // purge hold, PFI-193 Doc restore) in the real app. Everything is made for the test (`e2e-screen-*`); what a test leaves
 // is moved to the trash at the end (nothing can be deleted through the API without a purge).
 const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<{ status: number; body: T }> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  return { status: response.status(), body: (text ? JSON.parse(text) : undefined) as T }
-}
 
 const test = watchedTest.extend<{
   kit: {
@@ -50,7 +44,7 @@ const test = watchedTest.extend<{
           const made = await api.createTicket(projectId, `${tag} ${title}`)
           return { id: made.id, key: made.key, title: `${tag} ${title}` }
         },
-        command: async (path, name) => (await call(request, 'POST', `${path}/commands/${name}`, {})).status,
+        command: async (path, name) => (await callStatus(request, 'POST', `${path}/commands/${name}`, {})).status,
         doc: async (title) => {
           const made = await api.createDoc(workspace, `${tag} ${title}`)
           docs.push(made.id)
@@ -60,10 +54,10 @@ const test = watchedTest.extend<{
     } finally {
       if (page.url() !== 'about:blank') await page.goto('about:blank')
       for (const id of docs) {
-        await call(request, 'DELETE', `/v1/docs/${id}`)
-        await call(request, 'POST', `/v1/docs/${id}/purge`)
+        await callStatus(request, 'DELETE', `/v1/docs/${id}`)
+        await callStatus(request, 'POST', `/v1/docs/${id}/purge`)
       }
-      for (const id of projects) await call(request, 'POST', `/v1/projects/${id}/commands/trash`, {})
+      for (const id of projects) await callStatus(request, 'POST', `/v1/projects/${id}/commands/trash`, {})
       await request.post('/v1/session/logout', { headers: HEADERS })
     }
   },
@@ -179,7 +173,7 @@ test.describe('the archive and trash screen', () => {
 
     await page.getByRole('button', { name: `Restore ${trashed.key} ${trashed.title}` }).click()
     await expect(row(page, trashed.title)).toHaveCount(0)
-    expect((await call<{ trashedAt?: string | null }>(kit.request, 'GET', `/v1/tickets/${trashed.id}`)).status).toBe(200)
+    expect((await callStatus<{ trashedAt?: string | null }>(kit.request, 'GET', `/v1/tickets/${trashed.id}`)).status).toBe(200)
 
     // Delete for good: one plain confirmation that names the Ticket, then it is gone (a 404).
     await page.getByRole('button', { name: `Actions for ${gone.key} ${gone.title}` }).click()
@@ -188,27 +182,27 @@ test.describe('the archive and trash screen', () => {
     await expect(ask).toContainText(`Erases the content and files of Ticket ${gone.key}`)
     await ask.getByRole('button', { name: 'Delete permanently' }).click()
     await expect(row(page, gone.title)).toHaveCount(0)
-    await expect.poll(async () => (await call(kit.request, 'GET', `/v1/tickets/${gone.id}`)).status).toBe(404)
+    await expect.poll(async () => (await callStatus(kit.request, 'GET', `/v1/tickets/${gone.id}`)).status).toBe(404)
 
     // The archive tab: unarchive puts it back on the boards.
     await page.getByRole('tab', { name: /^Archived/ }).click()
     await expect(row(page, archived.title)).toContainText('Hidden from boards and default search lists')
     await page.getByRole('button', { name: `Unarchive ${archived.key} ${archived.title}` }).click()
     await expect(row(page, archived.title)).toHaveCount(0)
-    const read = await call<{ archivedAt?: string | null }>(kit.request, 'GET', `/v1/tickets/${archived.id}`)
+    const read = await callStatus<{ archivedAt?: string | null }>(kit.request, 'GET', `/v1/tickets/${archived.id}`)
     expect(read.body.archivedAt ?? null).toBeNull()
   })
 
   test('restores a Doc through the Doc module', async ({ page, kit }) => {
     const doc = await kit.doc('restored page')
-    expect((await call(kit.request, 'DELETE', `/v1/docs/${doc.id}`)).status).toBe(204)
+    expect((await callStatus(kit.request, 'DELETE', `/v1/docs/${doc.id}`)).status).toBe(204)
     await page.goto(screen(kit.workspace))
     await findOnScreen(page, kit.tag)
     await expect(row(page, doc.title)).toContainText('No automatic deletion')
     await page.getByRole('button', { name: `Restore ${doc.title}` }).click()
     await expect(page.getByText('Document restored')).toBeVisible()
     await expect(row(page, doc.title)).toHaveCount(0)
-    const back = await call<{ trash?: unknown }>(kit.request, 'GET', `/v1/docs/${doc.id}`)
+    const back = await callStatus<{ trash?: unknown }>(kit.request, 'GET', `/v1/docs/${doc.id}`)
     expect(back.status).toBe(200)
     expect(back.body.trash ?? null).toBeNull()
   })
@@ -249,13 +243,17 @@ test.describe('permanent deletion of a Project', () => {
     await confirm.click()
     const again = page.getByRole('dialog', { name: 'Confirm it is you' })
     await again.getByLabel('Password').fill(passwordFor(accountA.email))
+    // The button does not stick to the password field.
+    const field = (await again.getByLabel('Password').boundingBox())!
+    const button = (await again.getByRole('button', { name: 'Confirm' }).boundingBox())!
+    expect(button.y - (field.y + field.height)).toBeGreaterThanOrEqual(6)
     await again.getByRole('button', { name: 'Confirm' }).click()
     await expect(again).toHaveCount(0)
     await expect(page.getByText(`Deleted '${project.name}' permanently.`)).toBeVisible()
     await expect(row(page, project.name)).toHaveCount(0)
 
     // Gone: not readable, not in the lists, not found by search.
-    await expect.poll(async () => JSON.stringify((await call(kit.request, 'GET', `/v1/workspaces/${kit.workspace}/space`)).body).includes(project.id)).toBe(false)
+    await expect.poll(async () => JSON.stringify((await callStatus(kit.request, 'GET', `/v1/workspaces/${kit.workspace}/space`)).body).includes(project.id)).toBe(false)
     await page.goto(`/w/${kit.workspace}/projects?browse=all&q=${encodeURIComponent(kit.tag)}`)
     await expect(page.getByRole('link', { name: new RegExp(project.name) })).toHaveCount(0)
     await page.goto(`/w/${kit.workspace}/search?q=${encodeURIComponent(ticket.title)}&archived=1`)
@@ -272,8 +270,9 @@ test.describe('permanent deletion of a Project', () => {
     const person = await kit.api.newPerson(kit.workspace, 'projadmin')
     const { context, page } = await signedInContext(browser, person.email, watchPage)
     try {
-      const me = await (await apiAs(context.request, person.email)).me()
-      const granted = await call(kit.request, 'PUT', `/v1/projects/${project.id}/grants/${me.id}`, { role: 'ADMIN' })
+      // Read with the page's own session: a second sign-in through its cookie jar would end that session under the page's own reads.
+      const me = await (await context.request.get('/v1/me')).json() as { id: string }
+      const granted = await callStatus(kit.request, 'PUT', `/v1/projects/${project.id}/grants/${me.id}`, { role: 'ADMIN' })
       expect(granted.status).toBeLessThan(300)
       expect(await kit.command(`/v1/projects/${project.id}`, 'trash')).toBeLessThan(300)
       await page.goto(screen(kit.workspace))

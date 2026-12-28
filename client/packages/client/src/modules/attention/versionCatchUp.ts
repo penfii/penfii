@@ -1,7 +1,7 @@
 import type { Query, QueryClient } from '@tanstack/react-query'
 import type { Space } from '@penfii/contracts'
-import { queryKeys } from '../../queryKeys'
-import { restartFirstReads } from '../../app/firstReads'
+import { queryKeys } from '../../data/queryKeys'
+import { restartFirstReads } from '../../data/firstReads'
 
 /** A catch-up starts somewhere in this long after the version moved, so a change does not have every screen read at once. */
 export const SPREAD_MS = 5000

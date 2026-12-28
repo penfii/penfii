@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 import { boardHeld, refreshTicketChanges } from './refresh'
-import { handleProjectFrame, newSyncState } from './projectSync'
+import { flushChanges, handleProjectFrame, newSyncState } from './projectSync'
 import { QueryObserver } from '@tanstack/react-query'
-import { createQueryClient } from '../../app/queryClient'
+import { createQueryClient } from '../../data/queryClient'
 import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
@@ -182,9 +182,14 @@ describe('a move still asking when the Board leaves the screen (PFI-241)', () =>
     const { client, view } = await asking()
     view.unmount()
     await waitFor(() => expect(boardHeld('p')).toBe(false))
-    api.getProjectBoard.mockClear()
     const stop = new QueryObserver(client, { queryKey: ['project-board', 'p'], queryFn: () => api.getProjectBoard('p'), staleTime: Infinity }).subscribe(() => undefined)
-    handleProjectFrame(client, 'p', newSyncState(), { type: 'project.ticket.change', projectId: 'p', seq: 1, ticketId: 'a' })
+    // Any read of the Board that leaving it or looking at it again started is over: the next one is the change's.
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    api.getProjectBoard.mockClear()
+    const state = newSyncState()
+    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', seq: 1, ticketId: 'a' })
+    // The batch is read now, not by its timer, which could outlive the test.
+    flushChanges(client, 'p', state)
     await waitFor(() => expect(api.getProjectBoard).toHaveBeenCalled())
     stop()
   })

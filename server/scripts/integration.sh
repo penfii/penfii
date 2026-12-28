@@ -62,9 +62,7 @@ export SQLX_OFFLINE=true
 unset PENFII_SKIP_SEARCH_TESTS
 
 if ((index == 1)); then
-  # SQLx compares its checked queries against a real, migrated schema once per suite.
   cargo run --locked -q -p admin-cli -- migrate
-  env -u SQLX_OFFLINE cargo sqlx prepare --check --workspace -- --locked
 fi
 if ((count == 1)); then
   ops="$(mktemp -d)"
@@ -73,4 +71,10 @@ if ((count == 1)); then
   rm -r "$ops"
 else
   scripts/integration-shard.sh "$index" "$count"
+fi
+
+# SQLx compares its checked queries against a real, migrated schema once per suite. After the tests on purpose:
+# `prepare --check` touches the crates that have checked queries, so a test build that follows compiles them again.
+if ((index == 1)); then
+  env -u SQLX_OFFLINE cargo sqlx prepare --check --workspace -- --locked
 fi

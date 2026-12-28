@@ -16,6 +16,7 @@ use super::definition::{self, Condition};
 use super::eval::{self, Env};
 use super::rules::{can_manage_project_rules, load_rule, require_manage, workspace_manager};
 use super::runner::select_branches;
+use super::texts;
 use super::views::{self, VariableInput};
 use crate::error::CoreError;
 
@@ -153,16 +154,18 @@ pub async fn list_runs(
     limit: i64,
 ) -> Result<AutomationRunList, CoreError> {
     let mut conn = pool.acquire().await?;
-    let rule = load_rule(&mut conn, rule_id, false).await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let rule = load_rule(&mut tx, rule_id, false).await?;
     require_manage(
-        &mut conn,
+        &mut tx,
         actor,
         rule.workspace_id,
         &rule.scope_kind,
         rule.project_id,
     )
     .await?;
-    runs_of(&mut conn, actor, &[rule_id], filter, limit).await
+    runs_of(&mut tx, actor, &[rule_id], filter, limit).await
 }
 
 /// The runs of every rule the actor manages in the workspace (all of them for an owner or admin, the rules of
@@ -175,7 +178,8 @@ pub async fn list_workspace_runs(
     filter: &RunFilter,
     limit: i64,
 ) -> Result<AutomationRunList, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let manager = workspace_manager(&mut conn, workspace_id, actor).await?;
     let rules = sqlx::query(
         "SELECT id, project_id FROM penfii.automation_rules WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id=$2)",
@@ -300,15 +304,17 @@ pub async fn get_run(
     run_id: Uuid,
 ) -> Result<AutomationRunDetail, CoreError> {
     let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let row = sqlx::query(&format!("{RUN_SELECT} WHERE r.id=$1"))
         .bind(run_id)
-        .fetch_optional(&mut *conn)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or(CoreError::NotFound)?;
     let run = summary(&row)?;
-    let rule = load_rule(&mut conn, run.rule_id, false).await?;
+    let rule = load_rule(&mut tx, run.rule_id, false).await?;
     require_manage(
-        &mut conn,
+        &mut tx,
         actor,
         rule.workspace_id,
         &rule.scope_kind,
@@ -319,7 +325,7 @@ pub async fn get_run(
         "SELECT step_no, action_kind, state, error_code, params_resolved, result_refs, target_ticket_id, source_ticket_ids FROM penfii.automation_run_steps WHERE run_id=$1 ORDER BY step_no",
     )
     .bind(run_id)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await?;
     let mut named = Vec::new();
     named.extend(run.target_ticket_id);
@@ -337,7 +343,7 @@ pub async fn get_run(
     named.dedup();
     // What the viewer may not read is left out of the detail: the steps that name it show their kind, state and
     // error code only.
-    let hidden = unreadable(&mut conn, actor, &named).await?;
+    let hidden = unreadable(&mut tx, actor, &named).await?;
     let mut run = run;
     hide_target(&mut run, &hidden);
     let steps = rows
@@ -369,7 +375,7 @@ pub async fn get_run(
         && rule.state == "ACTIVE"
         && sqlx::query_scalar::<_, bool>("SELECT r.version_id = ru.active_version_id FROM penfii.automation_runs r JOIN penfii.automation_rules ru ON ru.id=r.rule_id WHERE r.id=$1")
             .bind(run_id)
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut *tx)
             .await?;
     Ok(AutomationRunDetail {
         run,
@@ -420,7 +426,7 @@ pub async fn retry_run(
             .bind(rule)
             .fetch_one(&mut *tx)
             .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         ws,
         Some(actor),
@@ -471,16 +477,14 @@ pub async fn preview(
         outcome: outcome.into(),
         branches: Vec::new(),
         actions: Vec::new(),
-        note: Some(note.into()),
+        note: Some(texts::english(texts::NOTES, note, &[])),
+        note_code: Some(note.into()),
     };
     let Some(ticket_id) = ticket_id else {
-        return Ok(none("NO_TARGET", "choose a ticket to preview against"));
+        return Ok(none("NO_TARGET", "choose_ticket"));
     };
     let Some((ticket, view)) = views::load_ticket(pool, actor, &def.scope, ticket_id).await? else {
-        return Ok(none(
-            "NO_TARGET",
-            "the ticket is not readable by you or is outside the rule's scope",
-        ));
+        return Ok(none("NO_TARGET", "ticket_out_of_scope"));
     };
     // An example change: the field has the "before" value on one side and the "after" value on the other; the
     // ticket's current values stand for everything else. Without one both sides are the ticket as it is.
@@ -528,17 +532,15 @@ pub async fn preview(
         .filter_map(|b| b.when.as_ref())
         .collect();
     let used = views::contexts_used(&conditions);
+    let zone = def.settings.time_zone.as_deref().unwrap_or("UTC");
     let today: chrono::NaiveDate = sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date")
-        .bind(
-            def.settings
-                .time_zone
-                .clone()
-                .unwrap_or_else(|| "UTC".into()),
-        )
+        .bind(zone)
         .fetch_one(pool)
         .await?;
     let found = match &def.search {
-        Some(search) => Some(views::run_search(pool, actor, &def.scope, search, today).await?),
+        Some(search) => {
+            Some(views::run_search(pool, actor, &def.scope, search, zone, today).await?)
+        }
         None => None,
     };
     let sets = views::load_sets(
@@ -568,6 +570,27 @@ pub async fn preview(
         names: &names,
         search: found.as_ref().map(|(_, summary)| summary),
     });
+    let judged: Vec<&Condition> = match &def.trigger {
+        definition::Trigger::Event {
+            filter: Some(filter),
+            ..
+        } => conditions.iter().copied().chain([filter]).collect(),
+        definition::Trigger::Schedule {
+            target_filter: Some(filter),
+            ..
+        }
+        | definition::Trigger::DueDate {
+            target_filter: Some(filter),
+            ..
+        } => conditions.iter().copied().chain([filter]).collect(),
+        _ => conditions.clone(),
+    };
+    let compared: Vec<&eval::View> = sets
+        .values()
+        .flat_map(|set| &set.items)
+        .chain([&view, &before_view])
+        .collect();
+    let days = eval::days_of(pool, zone, &judged, &compared, &variables).await?;
     let env = Env {
         current: Some(&view),
         before: Some(&before_view),
@@ -575,6 +598,7 @@ pub async fn preview(
         sets: &sets,
         variables: &variables,
         today,
+        days: &days,
     };
     if let definition::Trigger::Event {
         filter: Some(filter),
@@ -582,17 +606,42 @@ pub async fn preview(
     } = &def.trigger
         && !eval::evaluate(filter, &env).unwrap_or(false)
     {
-        let mut out = none(
-            "NO_MATCH",
-            "the trigger's own filter does not hold for this change, so the rule would not start",
-        );
+        let mut out = none("NO_MATCH", "trigger_filter");
         out.ticket_key = Some(ticket.key);
         return Ok(out);
+    }
+    // The scan takes only the Tickets the target filter holds for, and judges it without event values.
+    if let definition::Trigger::Schedule {
+        target_filter: Some(filter),
+        ..
+    }
+    | definition::Trigger::DueDate {
+        target_filter: Some(filter),
+        ..
+    } = &def.trigger
+    {
+        let scanned = Env {
+            current: Some(&view),
+            before: None,
+            after: None,
+            sets: &Default::default(),
+            variables: &Default::default(),
+            today,
+            days: &days,
+        };
+        if !eval::evaluate(filter, &scanned).unwrap_or(false) {
+            let mut out = none("NO_MATCH", "not_a_target");
+            out.ticket_key = Some(ticket.key);
+            return Ok(out);
+        }
     }
     let (branches, chosen) = match select_branches(&def, &env) {
         Ok(done) => done,
         Err(error) => {
-            let mut out = none("NO_MATCH", &format!("{error:?}"));
+            // Not a sentence of the table: the engine's own word, shown as it is.
+            let mut out = none("NO_MATCH", "trigger_filter");
+            out.note = Some(format!("{error:?}"));
+            out.note_code = None;
             out.ticket_key = Some(ticket.key);
             return Ok(out);
         }
@@ -616,6 +665,7 @@ pub async fn preview(
             });
         }
     }
+    let current = matches!(def.trigger, definition::Trigger::Event { .. }) && example.is_none();
     Ok(AutomationPreview {
         ticket_key: Some(ticket.key),
         outcome: if chosen.is_empty() {
@@ -626,7 +676,7 @@ pub async fn preview(
         .into(),
         branches,
         actions,
-        note: (matches!(def.trigger, definition::Trigger::Event { .. }) && example.is_none())
-            .then(|| "before and after values are the ticket's current ones in a preview".into()),
+        note: current.then(|| texts::english(texts::NOTES, "current_values", &[])),
+        note_code: current.then(|| "current_values".into()),
     })
 }

@@ -2,22 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { request as newRequest, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
-import { Api, apiAs, logIn } from '../support/api'
+import { Api, apiAs, logIn, call, callStatus } from '../support/api'
 
 // FEA-199 to FEA-209 in the real app: every kind of Favorite is starred where it lives, found again in its own
 // navigation and in Saved, opened from there, and removed; the order and folders of Saved hold across kinds; and
 // nobody sees or saves what they cannot read.
 
-const HEADERS = { 'x-penfii-client': '1' }
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080'
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown, ok = true): Promise<T & { status?: number }> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  if (ok) expect(response.status(), `${method} ${path}: ${await response.text()}`).toBeLessThan(300)
-  const text = await response.text()
-  const body = (text ? JSON.parse(text) : {}) as T & { status?: number }
-  return ok ? body : { ...body, status: response.status() }
-}
 
 /** A request context signed in as `email`, for preparing data and reading back what the server keeps. */
 async function as(email: string): Promise<{ request: APIRequestContext; id: string; name: string; workspaceId: string; dispose: () => Promise<void> }> {
@@ -172,9 +163,9 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     await expect(shortcuts.getByRole('link')).toHaveCount(2)
 
     // B is not in the private Project channel: it cannot be saved, and A's shortcuts are A's.
-    const refused = await call(b.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'CHANNEL', targetId: inProject.id }, false)
+    const refused = await callStatus(b.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'CHANNEL', targetId: inProject.id })
     expect(refused.status).toBe(404)
-    const wrongKind = await call(a.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'CHANNEL', targetId: dm.id }, false)
+    const wrongKind = await callStatus(a.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'CHANNEL', targetId: dm.id })
     expect(wrongKind.status).toBe(404)
     expect((await favorites(b.request, ws)).some((item) => item.targetId === channel.id)).toBe(false)
     await clearFavorites(a.request, ws)
@@ -220,7 +211,7 @@ test.describe('Favorites of every kind (FEA-199)', () => {
 
     // B may star the page shared with B (read-only) but not the closed one; losing the share hides it.
     expect((await call<{ title: string }>(b.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'DOC', targetId: shared.id })).title).toBe(`Fav shared ${tag}`)
-    expect((await call(b.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'DOC', targetId: closed.id }, false)).status).toBe(404)
+    expect((await callStatus(b.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'DOC', targetId: closed.id })).status).toBe(404)
     await call(a.request, 'PUT', `/v1/docs/${shared.id}/participants`, { participants: [{ userId: a.id, role: 'MANAGER' }] })
     expect((await favorites(b.request, ws)).some((item) => item.targetId === shared.id)).toBe(false)
     // A deleted page goes from the list, with no title left behind. The browser leaves the page before it is deleted: an
@@ -247,8 +238,9 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     const ws = a.workspaceId
     await clearFavorites(a.request, ws)
     const tag = randomUUID().slice(0, 6)
-    const team = await call<{ id: string; status?: number }>(a.request, 'POST', `/v1/workspaces/${ws}/teams`, { name: `QA fav team ${tag}`, members: [{ userId: a.id, role: 'MANAGER' }] }, false)
-    test.skip(team.status !== undefined && team.status >= 300, 'account A may not create a Team here')
+    const made = await callStatus<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/teams`, { name: `QA fav team ${tag}`, members: [{ userId: a.id, role: 'MANAGER' }] })
+    test.skip(made.status >= 300, 'account A may not create a Team here')
+    const team = made.body
     const project = await new Api(a.request).createProject(ws, `QA fav search ${tag}`)
     const ticket = await call<{ id: string; key: string }>(a.request, 'POST', `/v1/projects/${project.id}/tickets`, { title: `Searchable fav ${tag}` })
     await logIn(page, accountA.email)
@@ -323,3 +315,21 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     await a.dispose()
   })
 })
+
+test('a row under Later sets its title, place and reminder on lines of their own', async ({ page }) => {
+  const owner = await as(accountA.email)
+  const api = await apiAs(owner.request, accountA.email)
+  const channel = await api.createChannel(owner.workspaceId, `e2e-later-${randomUUID().slice(0, 6)}`)
+  const text = `keep me ${randomUUID().slice(0, 6)}`
+  const sent = await call<{ id: string }>(owner.request, 'POST', `/v1/conversations/${channel.conversationId}/messages`, { bodyMd: text, threadRootId: null, replyToId: null })
+  await call(owner.request, 'POST', `/v1/workspaces/${owner.workspaceId}/later`, { kind: 'MESSAGE', targetId: sent.id, note: null })
+  await logIn(page, accountA.email)
+  await page.goto(`/w/${owner.workspaceId}/saved`)
+  await page.getByRole('tab', { name: 'Later' }).click()
+  const row = page.locator('.saved-row', { hasText: text })
+  const title = await row.getByRole('link').boundingBox()
+  const place = await row.locator('.saved-open > .hint').first().boundingBox()
+  expect(place!.y).toBeGreaterThanOrEqual(title!.y + title!.height - 1)
+  await owner.dispose()
+})
+

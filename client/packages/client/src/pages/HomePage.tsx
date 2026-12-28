@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
+import { useKeepRowFocus } from '../modules/work/useKeepRowFocus'
 import { Link, useParams } from 'react-router'
 import type { ScopedTicket } from '@penfii/contracts'
 import { formatMessageTime } from '../format'
 import { QueryError } from '../ui/QueryError'
+import { useIsMobile } from '../design/useIsMobile'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { recentChats, recentDocs, recentProjects, todayList, toDoList, localDay, type RecentItem } from './homeModel'
 import { readRecentProjects } from './projectsModel'
 
@@ -19,12 +21,14 @@ export function HomePage() {
   const { t, locale } = useI18n()
   const { workspaceId = '' } = useParams()
   const session = useSession()
+  const phone = useIsMobile()
   const workspaceName = useQuery(queries.workspaces()).data?.find((item) => item.id === workspaceId)?.name
   const enabled = workspaceId.length > 0
   const space = useQuery({ ...queries.space(workspaceId), enabled })
   const mine = useQuery({ ...queries.homeWork(workspaceId), enabled })
   const docs = useQuery({ ...queries.docTree(workspaceId), enabled })
   const tickets = mine.data?.tickets ?? []
+  useKeepRowFocus()
   const todo = toDoList(tickets)
   const today = todayList(tickets, localDay(new Date()))
   const recent = {
@@ -38,19 +42,22 @@ export function HomePage() {
       <header className="page-intro">
         <h1>{workspaceName ?? t('nav.home')}</h1>
         <p className="hint">{t('home.hello', { name: session.data?.displayName ?? '' })}</p>
-        {/* Saved (Favorites and Later) is also in the side list; here it is one step from the start. */}
-        <p>
-          <Link className="btn btn-secondary" to={`/w/${workspaceId}/saved`} title={t('saved.homeLead')}>{t('saved.openSaved')}</Link>
-          {' '}
-          <Link className="btn btn-secondary" to={`/w/${workspaceId}/recent`} title={t('recent.openHint')}>{t('recent.open')}</Link>
-        </p>
+        {/* Saved (Favorites and Later) is also in the side list; here it is one step from the start. A phone has
+            both among the shortcuts above the page. */}
+        {phone ? null : (
+          <p>
+            <Link className="btn btn-secondary" to={`/w/${workspaceId}/saved`} title={t('saved.homeLead')}>{t('saved.openSaved')}</Link>
+            {' '}
+            <Link className="btn btn-secondary" to={`/w/${workspaceId}/recent`} title={t('recent.openHint')}>{t('recent.open')}</Link>
+          </p>
+        )}
       </header>
       <div className="home-columns">
         <HomeSection title={t('home.todo')} count={todo.length} more={{ to: `/w/${workspaceId}/my-work`, label: t('home.todoAll') }}>
-          <TicketRows workspaceId={workspaceId} today={localDay(new Date())} tickets={todo.slice(0, SHOWN)} pending={mine.isPending} failed={mine.isError} empty={t('home.todoEmpty')} />
+          <TicketRows workspaceId={workspaceId} today={localDay(new Date())} tickets={todo.slice(0, SHOWN)} pending={mine.isPending} failed={mine.isError && !mine.data ? mine : null} empty={t('home.todoEmpty')} />
         </HomeSection>
         <HomeSection title={t('home.today')} count={today.length}>
-          <TicketRows workspaceId={workspaceId} today={localDay(new Date())} tickets={today.slice(0, SHOWN)} pending={mine.isPending} failed={mine.isError} empty={t('home.todayEmpty')} />
+          <TicketRows workspaceId={workspaceId} today={localDay(new Date())} tickets={today.slice(0, SHOWN)} pending={mine.isPending} failed={mine.isError && !mine.data ? mine : null} empty={t('home.todayEmpty')} />
         </HomeSection>
         <HomeSection title={t('home.recentDocs')}>
           <RecentColumn items={recent.docs} empty={t('home.recentEmpty')} pending={docs.isPending} failed={docs.isError && !docs.data ? docs : null} locale={locale} fallbackTitle={t('docs.untitled')} />
@@ -67,10 +74,11 @@ export function HomePage() {
 }
 
 function HomeSection({ title, count, more, children }: { title: string; count?: number; more?: { to: string; label: string }; children: React.ReactNode }) {
+  const { num } = useI18n()
   return (
     <section className="home-section" aria-label={title}>
       <div className="home-section-head">
-        <h2>{title}{count ? <span className="home-count">{count}</span> : null}</h2>
+        <h2>{title}{count ? <span className="home-count">{num(count)}</span> : null}</h2>
         {more ? <Link to={more.to}>{more.label}</Link> : null}
       </div>
       {children}
@@ -78,15 +86,15 @@ function HomeSection({ title, count, more, children }: { title: string; count?: 
   )
 }
 
-function TicketRows({ workspaceId, today, tickets, pending, failed, empty }: { workspaceId: string; today: string; tickets: ScopedTicket[]; pending: boolean; failed: boolean; empty: string }) {
+function TicketRows({ workspaceId, today, tickets, pending, failed, empty }: { workspaceId: string; today: string; tickets: ScopedTicket[]; pending: boolean; failed: { error: unknown; refetch: () => unknown } | null; empty: string }) {
   const { t } = useI18n()
   if (pending) return <p className="hint" role="status">{t('loading')}</p>
-  if (failed) return <p className="hint" role="alert">{t('error.generic')}</p>
+  if (failed) return <QueryError query={failed} compact />
   if (tickets.length === 0) return <p className="hint">{empty}</p>
   return (
     <ul className="home-list tickets">
       {tickets.map((ticket) => (
-        <li key={ticket.id}>
+        <li key={ticket.id} data-ticket-id={ticket.id}>
           <Link className={ticket.dueOn !== null && ticket.dueOn <= today ? 'is-due' : undefined} to={`/w/${workspaceId}/projects/${ticket.projectId}/work?panel=ticket:${ticket.id}`}>
             <span className="home-row-title"><b>{ticket.key}</b> {ticket.title}</span>
             <small className="hint">{ticket.projectName} · {ticket.stateName}</small>

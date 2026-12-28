@@ -40,6 +40,19 @@ pub fn integer(lookup: Lookup<'_>, name: &str, min: i64) -> Result<Option<i64>, 
     }
 }
 
+/// `PENFII_HTTP_USER_CONCURRENCY` (PFI-230): requests of one person served at once; 0 turns the limit off.
+pub fn user_concurrency(lookup: Lookup<'_>) -> Result<usize, String> {
+    use crate::fairness::{DEFAULT_USER_CONCURRENCY, MAX_USER_CONCURRENCY};
+    let set = integer(lookup, "PENFII_HTTP_USER_CONCURRENCY", 0)?;
+    match set.map(usize::try_from) {
+        None => Ok(DEFAULT_USER_CONCURRENCY),
+        Some(Ok(value)) if value <= MAX_USER_CONCURRENCY => Ok(value),
+        Some(_) => Err(format!(
+            "PENFII_HTTP_USER_CONCURRENCY must be at most {MAX_USER_CONCURRENCY}"
+        )),
+    }
+}
+
 /// A switch: `1`, `true`, `yes`, `on` or `0`, `false`, `no`, `off`, in any case.
 pub fn boolean(lookup: Lookup<'_>, name: &str) -> Result<Option<bool>, String> {
     let Some(raw) = get(lookup, name) else {
@@ -161,50 +174,60 @@ pub fn webhook_kek(lookup: Lookup<'_>) -> Result<Option<[u8; 32]>, String> {
     Ok(Some(bytes))
 }
 
-/// The settings that are read later, where they are used (a request, a sweep), checked once at the start so
-/// that a wrong value stops the start instead of being met by the first request. `0` where a setting says it
-/// means "the default" stays allowed.
-pub fn startup_checks(lookup: Lookup<'_>) -> Result<(), String> {
-    for name in [
-        "PENFII_TRASH_RETENTION_DAYS",
-        "PENFII_UNBOUND_UPLOAD_GRACE_SECONDS",
-        "PENFII_REAUTH_WINDOW_SECONDS",
-        "PENFII_MCP_ACCESS_TTL_SECONDS",
-        "PENFII_MCP_REFRESH_IDLE_SECONDS",
-        "PENFII_MCP_REFRESH_ABSOLUTE_SECONDS",
-        "PENFII_MCP_LOG_RETENTION_DAYS",
-        "PENFII_MCP_AUDIT_LOG_RETENTION_DAYS",
-        "PENFII_MCP_GRANT_RETENTION_DAYS",
-        "PENFII_AUTOMATION_RUN_RETENTION_DAYS",
-        crate::retention::EVENT_DAYS_SETTING,
-        crate::retention::IDEMPOTENCY_DAYS_SETTING,
-        crate::retention::SESSION_DAYS_SETTING,
-        crate::retention::BATCH_SETTING,
-    ] {
-        integer(lookup, name, 0)?;
+/// The settings that are not needed until later (a request, a sweep), read once at the start: a wrong value stops the
+/// start instead of being met by the first request, and each name is known to the reader that owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// Event, idempotency and session records.
+    pub records: crate::retention::Settings,
+    /// The MCP gateway's logs, grants and clients.
+    pub mcp_records: crate::oauth::retention::Retention,
+    pub automation_run_days: i64,
+    pub unbound_upload_grace_seconds: i64,
+}
+
+impl Settings {
+    /// With several wrong values the first one below is reported.
+    pub fn read(lookup: Lookup<'_>) -> Result<Self, String> {
+        // The trash retention and the re-authentication window are read again where they are used, through the same
+        // readers (access checks and purges); here only their refusals count.
+        crate::work::ticket_lifecycle::trash_retention(lookup)?;
+        let unbound_upload_grace_seconds = crate::files::unbound_grace(lookup)?;
+        crate::identity::reauth_window(lookup)?;
+        // Of use only to a gateway that is on, but refused when wrong either way.
+        crate::oauth::Lifetimes::from_lookup(lookup)?;
+        let settings = Self {
+            mcp_records: crate::oauth::retention::Retention::from_lookup(lookup)?,
+            automation_run_days: crate::automation::retention::days_from(lookup)?,
+            records: crate::retention::Settings::from_lookup(lookup)?,
+            unbound_upload_grace_seconds,
+        };
+        user_concurrency(lookup)?;
+        for name in [
+            "PENFII_MCP_ENABLED",
+            "PENFII_MCP_DCR_ENABLED",
+            "PENFII_DIAG_CLIENT_INFO",
+            "PENFII_COOKIE_SECURE",
+            "PENFII_WORKER",
+            "PENFII_DEV_SEED",
+            "PENFII_S3_ENSURE_BUCKET",
+        ] {
+            boolean(lookup, name)?;
+        }
+        crate::oauth::PolicyDefaults::from_lookup(lookup)?;
+        origins(lookup, "PENFII_ALLOWED_ORIGINS")?;
+        origins(lookup, "PENFII_MCP_ALLOWED_ORIGINS")?;
+        hosts(lookup, "PENFII_MCP_CIMD_PRIVATE_HOSTS")?;
+        webhook_kek(lookup)?;
+        crate::identity::mfa_env_key(lookup)?;
+        Ok(settings)
     }
-    for name in [
-        "PENFII_MCP_ENABLED",
-        "PENFII_MCP_DCR_ENABLED",
-        "PENFII_DIAG_CLIENT_INFO",
-        "PENFII_COOKIE_SECURE",
-        "PENFII_WORKER",
-        "PENFII_DEV_SEED",
-        "PENFII_S3_ENSURE_BUCKET",
-    ] {
-        boolean(lookup, name)?;
-    }
-    choice(
-        lookup,
-        "PENFII_MCP_DEFAULT_POLICY",
-        &["standard", "read_only", "closed"],
-    )?;
-    origins(lookup, "PENFII_ALLOWED_ORIGINS")?;
-    origins(lookup, "PENFII_MCP_ALLOWED_ORIGINS")?;
-    hosts(lookup, "PENFII_MCP_CIMD_PRIVATE_HOSTS")?;
-    webhook_kek(lookup)?;
-    crate::identity::mfa_env_key(lookup)?;
-    Ok(())
+}
+
+/// [`Settings::read`] for its refusals alone.
+#[cfg(test)]
+fn startup_checks(lookup: Lookup<'_>) -> Result<(), String> {
+    Settings::read(lookup).map(drop)
 }
 
 #[cfg(test)]
@@ -364,6 +387,106 @@ mod tests {
         ] {
             let error = startup_checks(&with(&[(name, value)])).unwrap_err();
             assert!(error.contains(name), "{name}: {error}");
+        }
+    }
+
+    /// Every setting the start checks, with what it takes and what stops the start.
+    #[test]
+    fn the_start_checks_each_name_as_its_kind() {
+        let check = |name: &str, value: &str| startup_checks(&with(&[(name, value)]));
+        for name in [
+            "PENFII_TRASH_RETENTION_DAYS",
+            "PENFII_UNBOUND_UPLOAD_GRACE_SECONDS",
+            "PENFII_REAUTH_WINDOW_SECONDS",
+            "PENFII_MCP_ACCESS_TTL_SECONDS",
+            "PENFII_MCP_REFRESH_IDLE_SECONDS",
+            "PENFII_MCP_REFRESH_ABSOLUTE_SECONDS",
+            "PENFII_MCP_LOG_RETENTION_DAYS",
+            "PENFII_MCP_AUDIT_LOG_RETENTION_DAYS",
+            "PENFII_MCP_GRANT_RETENTION_DAYS",
+            "PENFII_AUTOMATION_RUN_RETENTION_DAYS",
+            "PENFII_EVENT_RECORD_RETENTION_DAYS",
+            "PENFII_IDEMPOTENCY_RETENTION_DAYS",
+            "PENFII_SESSION_RETENTION_DAYS",
+            "PENFII_RETENTION_BATCH",
+            "PENFII_HTTP_USER_CONCURRENCY",
+        ] {
+            for good in ["", "  ", "0", " 90 "] {
+                assert_eq!(check(name, good), Ok(()), "{name}={good:?}");
+            }
+            for bad in ["-1", "1.5", "1h"] {
+                let error = check(name, bad).unwrap_err();
+                assert!(error.contains(name), "{name}={bad:?}: {error}");
+            }
+        }
+        for name in [
+            "PENFII_MCP_ENABLED",
+            "PENFII_MCP_DCR_ENABLED",
+            "PENFII_DIAG_CLIENT_INFO",
+            "PENFII_COOKIE_SECURE",
+            "PENFII_WORKER",
+            "PENFII_DEV_SEED",
+            "PENFII_S3_ENSURE_BUCKET",
+        ] {
+            for good in ["", "1", "TRUE", "yes", "On", "0", "false", "No", " off "] {
+                assert_eq!(check(name, good), Ok(()), "{name}={good:?}");
+            }
+            for bad in ["2", "enabled"] {
+                let error = check(name, bad).unwrap_err();
+                assert!(error.contains(name), "{name}={bad:?}: {error}");
+            }
+        }
+        for name in [
+            "PENFII_ALLOWED_ORIGINS",
+            "PENFII_MCP_ALLOWED_ORIGINS",
+            "PENFII_MCP_CIMD_PRIVATE_HOSTS",
+            "PENFII_MCP_DEFAULT_POLICY",
+            "PENFII_WEBHOOK_KEK",
+            "PENFII_MFA_ENCRYPTION_KEY",
+        ] {
+            let error = check(name, "not one!").unwrap_err();
+            assert!(error.contains(name), "{name}: {error}");
+        }
+    }
+
+    /// With several wrong values the start names the first in this order, with that value's own message.
+    #[test]
+    fn the_start_checks_report_the_first_wrong_value_in_a_fixed_order() {
+        let order = [
+            "PENFII_TRASH_RETENTION_DAYS",
+            "PENFII_UNBOUND_UPLOAD_GRACE_SECONDS",
+            "PENFII_REAUTH_WINDOW_SECONDS",
+            "PENFII_MCP_ACCESS_TTL_SECONDS",
+            "PENFII_MCP_REFRESH_IDLE_SECONDS",
+            "PENFII_MCP_REFRESH_ABSOLUTE_SECONDS",
+            "PENFII_MCP_LOG_RETENTION_DAYS",
+            "PENFII_MCP_AUDIT_LOG_RETENTION_DAYS",
+            "PENFII_MCP_GRANT_RETENTION_DAYS",
+            "PENFII_AUTOMATION_RUN_RETENTION_DAYS",
+            "PENFII_EVENT_RECORD_RETENTION_DAYS",
+            "PENFII_IDEMPOTENCY_RETENTION_DAYS",
+            "PENFII_SESSION_RETENTION_DAYS",
+            "PENFII_RETENTION_BATCH",
+            "PENFII_HTTP_USER_CONCURRENCY",
+            "PENFII_MCP_ENABLED",
+            "PENFII_MCP_DCR_ENABLED",
+            "PENFII_DIAG_CLIENT_INFO",
+            "PENFII_COOKIE_SECURE",
+            "PENFII_WORKER",
+            "PENFII_DEV_SEED",
+            "PENFII_S3_ENSURE_BUCKET",
+            "PENFII_MCP_DEFAULT_POLICY",
+            "PENFII_ALLOWED_ORIGINS",
+            "PENFII_MCP_ALLOWED_ORIGINS",
+            "PENFII_MCP_CIMD_PRIVATE_HOSTS",
+            "PENFII_WEBHOOK_KEK",
+            "PENFII_MFA_ENCRYPTION_KEY",
+        ];
+        for pair in order.windows(2) {
+            let alone = startup_checks(&with(&[(pair[0], "not one!")])).unwrap_err();
+            let both = [(pair[1], "not one!"), (pair[0], "not one!")];
+            assert!(alone.contains(pair[0]), "{alone}");
+            assert_eq!(startup_checks(&with(&both)), Err(alone));
         }
     }
 

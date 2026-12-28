@@ -9,10 +9,11 @@ import { peekReturn, takeReturn } from '../../app/returnTo'
 import { clearSessionExpired, sessionExpired, signedOutNotice } from '../../app/sessionExpiry'
 import { ConnectSteps } from './ConnectSteps'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { ProviderButtons, useAuthRedirectError } from './ProviderButtons'
 import { forgetEmail, keepSignedInChoice, lastMethod, rememberEmail, rememberedEmail, setKeepSignedInChoice, setLastMethod } from './loginMemory'
+import { clearPendingLogout, finishPendingLogout, pendingLogout } from '../../data/pendingLogout'
 
 const DAY = 86_400
 
@@ -103,12 +104,15 @@ export function LoginForm({
     setError(null)
     let signedIn = false
     try {
+      // A sign-out still on its way goes first: its late answer must not take the new cookie.
+      if (pendingLogout()) await finishPendingLogout()
       await api.login({
         email: typedEmail,
         password: typedPassword,
         ...(needsCode ? { code: typedCode } : {}),
         ...(wantsLongSession ? { keepSignedIn: true } : {}),
       })
+      clearPendingLogout()
       // Only a sign-in that worked changes what is remembered: this e-mail if the box is ticked, and the method.
       if (rememberId) rememberEmail(typedEmail)
       setLastMethod('password')

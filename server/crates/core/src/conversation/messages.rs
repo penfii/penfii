@@ -101,7 +101,10 @@ pub async fn list_messages(
 ) -> Result<Vec<Message>, CoreError> {
     let limit = crate::paging::require_limit(limit, 50, 100, "limit must be between 1 and 100")?;
     check_cursors(before_seq, after_seq)?;
-    let mut tx = pool.begin().await?;
+    // One state for the access and the page: what is written after the person's access ended is not in it.
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     access::require_read(&mut tx, user_id, conversation_id).await?;
     let mut rows = if after_seq.is_some() {
         sqlx::query_as::<_, MessageRow>(&format!(
@@ -159,7 +162,10 @@ pub async fn list_thread(
 ) -> Result<Vec<Message>, CoreError> {
     let limit = crate::paging::require_limit(limit, 50, 100, "limit must be between 1 and 100")?;
     check_cursors(before_seq, after_seq)?;
-    let mut tx = pool.begin().await?;
+    // One state for the access and the page: what is written after the person's access ended is not in it.
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     super::require_thread_root(&mut tx, user_id, root_id).await?;
     let mut rows = if before_seq.is_some() {
         sqlx::query_as::<_, MessageRow>(&format!(
@@ -577,6 +583,7 @@ pub async fn delete_message(
     .bind(cmd.message_id)
     .execute(&mut *tx)
     .await?;
+    files::release_message_files(&mut tx, cmd.message_id).await?;
     let change_seq = bump_change(&mut tx, current.conversation_id).await?;
     let new_version = current.version + 1;
     insert_change(
@@ -635,7 +642,9 @@ pub async fn message_history(
     user_id: Uuid,
     message_id: Uuid,
 ) -> Result<MessageHistory, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let Some(row) = load_row(&mut tx, message_id).await? else {
         return Err(CoreError::NotFound);
     };

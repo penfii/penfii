@@ -5,6 +5,7 @@ import { accountA, accountB, passwordFor } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 import { projectSocketReady, userSocketReady } from '../support/multiUser'
 import { passTime, trackLiveSockets } from '../support/heartbeats'
+import { heldSockets } from '../support/sockets'
 
 // PFI-201: the app read the same data again on every screen, section and focus. Answers now stay current for a while.
 // The requests are counted, and the cases that longer freshness could break are driven: a change made by the same person
@@ -186,20 +187,14 @@ test('a socket that went deaf without closing is made good when the person comes
   const workspaceId = await owner.workspaceId()
   const project = await owner.createProject(workspaceId, `QA deaf ${tag()}`)
   const ticket = await owner.createTicket(project.id, 'Before the machine slept')
-  let deaf = false
-  await page.routeWebSocket(/\/v1\/ws\//, (socket) => {
-    const server = socket.connectToServer()
-    server.onMessage((message) => {
-      if (!deaf) socket.send(message)
-    })
-  })
+  const socket = await heldSockets(page, /\/v1\/ws\//)
   await page.clock.install()
   await logIn(page, accountA.email)
   await page.goto(`/w/${workspaceId}/projects/${project.id}/work`)
   await expect(page.getByRole('article').filter({ hasText: 'Before the machine slept' }).first()).toBeVisible()
   await page.waitForLoadState('networkidle')
 
-  deaf = true
+  socket.hold()
   const changed = await request.patch(`/v1/tickets/${ticket.id}`, {
     headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
     data: { expectedRevision: ticket.revisionNo, title: 'After the machine woke' },

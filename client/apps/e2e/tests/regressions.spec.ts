@@ -185,9 +185,11 @@ test.describe('FEA-093: a move the server refuses', () => {
     const project = await api.createProject(workspaceId, `E2E rollback ${Date.now()}`)
     const ticket = await api.createTicket(project.id, 'Refused move')
     await logIn(page, accountA.email)
-    // The server fails the move after a moment, so the card is seen in the new column first (the optimistic update).
+    // The server's refusal is held until the card has been seen in the new column (the optimistic update).
+    let refuse = () => {}
+    const refusal = new Promise<void>((resolve) => { refuse = resolve })
     await page.route(/\/v1\/tickets\/[^/]+\/commands\/move/, async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 600))
+      await refusal
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'internal', message: 'boom' }) })
     })
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work`)
@@ -195,6 +197,7 @@ test.describe('FEA-093: a move the server refuses', () => {
     await card.focus()
     await page.keyboard.press('Alt+ArrowRight')
     await expect(column(page, 'In Progress').getByText('Refused move')).toBeVisible()
+    refuse()
     await expect(column(page, 'Todo').getByText('Refused move')).toBeVisible({ timeout: 15_000 })
     await expect(column(page, 'In Progress').getByText('Refused move')).toHaveCount(0)
     await expect(page.getByRole('alert').first()).toBeVisible()

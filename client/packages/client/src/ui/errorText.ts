@@ -54,6 +54,42 @@ export function lifecycleMessage(error: unknown): string | null {
   return key ? textNow(key) : null
 }
 
+/** A sign-in lock lasts minutes: then the person is told how many, not "a moment". */
+function rateLimitedText(error: ApiError): string | null {
+  const seconds = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds
+  if (typeof seconds !== 'number' || seconds <= 60) return textNow('common.error.rateLimited')
+  return textNow('common.error.rateLimitedMinutes')?.replace('{minutes}', String(Math.ceil(seconds / 60))) ?? null
+}
+
+/**
+ * No answer from Penfii itself: the request got none (fetch fails with a TypeError), or what stands before the server
+ * failed for it (a 5xx with no code, or a 502/503/504 with no sentence). An upgrade looks like this.
+ */
+function isNoAnswer(error: unknown): boolean {
+  if (error instanceof TypeError) return true
+  if (!isApiError(error) || error.status < 500) return false
+  return error.code === 'error' || ([502, 503, 504].includes(error.status) && isStatusOnly(error))
+}
+
+/** The api client's stand-in for an answer that brought no sentence ("HTTP 502"): never shown to a person. */
+function isStatusOnly(error: ApiError): boolean {
+  return error.message === `HTTP ${String(error.status)}`
+}
+
+/**
+ * The catalog key for a refused command of a dialog whose texts are `<prefix>.<code>`, `<prefix>.notAllowed` and
+ * `<prefix>.generic`: a code the dialog words, else "not allowed" for 403 and 404 (what the person may not see looks
+ * like what is not there), else the general sentence. A key that no catalog has does not type-check where it is used.
+ */
+export function refusalKey<Prefix extends string, Code extends string>(error: unknown, prefix: Prefix, codes: readonly Code[]): `${Prefix}.${Code | 'notAllowed' | 'generic'}` {
+  if (isApiError(error)) {
+    const known = codes.find((code) => code === error.code)
+    if (known !== undefined) return `${prefix}.${known}`
+    if (error.status === 403 || error.status === 404) return `${prefix}.notAllowed`
+  }
+  return `${prefix}.generic`
+}
+
 export function errorText(error: unknown, fallback: string, unavailable = fallback): string {
   const lifecycle = lifecycleMessage(error)
   if (lifecycle) {
@@ -62,6 +98,11 @@ export function errorText(error: unknown, fallback: string, unavailable = fallba
   }
   if (isNotFound(error)) return fallback
   if (isDbUnavailable(error)) return unavailable
-  if (isApiError(error) && error.message.trim().length > 0) return error.message
+  if (isApiError(error) && error.status === 507) return textNow('error.storageFull') ?? error.message
+  if (isApiError(error) && error.code === 'storage_unavailable') return textNow('error.storageNotAnswering') ?? error.message
+  // The server's own sentence is English and about sign-in attempts.
+  if (isApiError(error) && error.code === 'rate_limited') return rateLimitedText(error) ?? error.message
+  if (isNoAnswer(error)) return textNow('error.serverNotAnswering') ?? fallback
+  if (isApiError(error) && !isStatusOnly(error) && error.message.trim().length > 0) return error.message
   return fallback
 }

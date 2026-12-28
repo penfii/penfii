@@ -8,7 +8,7 @@ Please read the [Code of Conduct](CODE_OF_CONDUCT.md). **Security problems are r
 
 - For a bug, search the [existing issues](https://github.com/penfii/penfii/issues) first and use the bug report form; include the steps to reproduce it. For the web app, include the browser and the signed-in role.
 - For a new feature or a larger change, open an issue and describe the problem first. Penfii is small and opinionated; a discussion saves you from writing code that cannot be merged.
-- The project is at **v0.7.2**, an early release. Behavior, the HTTP API and the database schema can change; say so in your pull request if you change one of them.
+- The project is at **v0.8.0**, an early release. Behavior, the HTTP API and the database schema can change; say so in your pull request if you change one of them.
 
 ## Set up
 
@@ -39,6 +39,7 @@ Never point the server tests at a database you care about: every integration tes
 
 ## Conventions
 
+- **Where code belongs**, and what a new route, tool, setting or query needs: [Where things are](docs/development.md#where-things-are).
 - **Tests.** Add or update tests with the change. For anything that touches permissions, also test the refusal: another workspace, a plain member, a person who was removed, and a signed-out caller. Client tests run under jsdom and must not open real sockets or networks.
 - **Permissions are decided in the server**, from PostgreSQL, on every request. Do not add a cache or a client-side check that replaces one. Hidden things are "not found", not "forbidden". The UI may hide controls a role cannot use, but must show the server's refusals in a way a person can act on.
 - **Migrations.** Add the next numbered file under `database/migrations/`; never edit one that is already part of a release. See [Changing the schema](docs/development.md#changing-the-schema).

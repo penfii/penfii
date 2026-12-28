@@ -1,20 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, signedInContext } from '../support/api'
+import { apiAs, signedInContext, call } from '../support/api'
 import { expect, test } from '../support/test'
 
 // PFI-058: a Ticket shown on another Project's Board (a Mirror). The Ticket stays single: its status, title and counts are the
 // source's, and a Mirror card is only a placement in the other Project's own workflow.
-
-const headers = { 'x-penfii-client': '1' }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...headers, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 type Workflow = { version: number; states: Array<{ id: string; name: string; isInitial: boolean }> }
 type Board = { columns: Array<{ name: string; stateId: string; ticketCount: number; mirrorCount: number; tickets: unknown[]; mirrors: Array<{ ticket: { id: string }; canPlace: boolean; canRemove: boolean }> }> }

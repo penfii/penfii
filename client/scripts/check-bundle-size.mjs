@@ -14,17 +14,23 @@ import { gzipSync } from 'node:zlib'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'web', 'dist')
-const BUDGET = { initialRaw: 800_000, initialGzip: 235_000, withCatalogGzip: 276_000 }
-// Code that must not be in the first load. Each pattern is a string that library carries in its own source.
-const KEEP_OUT = {
-  'tiptap / ProseMirror (message and ticket editor)': /prosemirror/i,
-  'shiki (code highlighter)': /createHighlighterCore/,
-  'BlockNote (doc editor)': /blocknote/i,
-  'Markdown renderer and Mermaid (load with the first Markdown body)': /md-body|mermaid/i,
-  'Docs tree and its dialogs (load where a side list shows Docs)': /doc-tree-wrap/,
-  'PDF.js (loads when a PDF preview is opened)': /GlobalWorkerOptions|pdfjs-dist|getDocument\(/,
-}
+// The argument is for the check's own test.
+const dist = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'web', 'dist')
+// 2026-12-24 (PFI-277): the texts only later screens draw moved out of the first load into the "pages" catalog part, which took
+// the first load with a catalog from 275,546 B to 230.2 kB. The last limit came down to 262,000 B: the room is for the screens of
+// v0.8.0. A new text goes into the part of the screen that draws it, a new screen or dialog loads lazily.
+const BUDGET = { initialRaw: 800_000, initialGzip: 235_000, withCatalogGzip: 262_000 }
+// Code that must not be in the first load. `sign` is a text that code carries in the built file, and `chunk` the built file
+// that must carry it: a sign that is not found there any more (a minified name, a library that was replaced) could never
+// fail again, so it fails the check too.
+const KEEP_OUT = [
+  { name: 'shiki (code highlighter)', sign: /you may need to load it first/, chunk: /^MarkdownView-/ },
+  // The renderer's own error text: its class names also stand in the small view that shows the text while it loads.
+  { name: 'Markdown renderer (loads with the first Markdown body)', sign: /Markdown renderer used outside MarkdownView/, chunk: /^MarkdownView-/ },
+  { name: 'Mermaid (loads with the first diagram)', sign: /No diagram type detected/, chunk: /^mermaid\.core-/ },
+  { name: 'Docs tree and its dialogs (load where a side list shows Docs)', sign: /doc-tree-wrap/, chunk: /^DocTree-/ },
+  { name: 'PDF.js (loads when a PDF preview is opened)', sign: /GlobalWorkerOptions/, chunk: /^pdf-/ },
+]
 
 const html = readFileSync(join(dist, 'index.html'), 'utf8')
 const initial = [...new Set([...html.matchAll(/(?:src|href)="\/(assets\/[^"]+\.js)"/g)].map((match) => match[1]))]
@@ -45,11 +51,17 @@ for (const file of initial) {
   raw += own.raw
   gzip += own.gzip
   const text = readFileSync(join(dist, file), 'utf8')
-  for (const [name, pattern] of Object.entries(KEEP_OUT)) {
-    if (pattern.test(text)) problems.push(`${name} is in the first load (${file})`)
+  for (const { name, sign } of KEEP_OUT) {
+    if (sign.test(text)) problems.push(`${name} is in the first load (${file})`)
   }
 }
-const catalogs = readdirSync(join(dist, 'assets')).filter((file) => /^messages\.(ko|en)-.*\.js$/.test(file)).map((file) => size(`assets/${file}`).gzip)
+const built = readdirSync(join(dist, 'assets')).filter((file) => file.endsWith('.js'))
+for (const { name, sign, chunk } of KEEP_OUT) {
+  if (!built.some((file) => chunk.test(file) && sign.test(readFileSync(join(dist, 'assets', file), 'utf8')))) {
+    problems.push(`${name}: ${sign} is in no chunk named ${chunk}, so this check cannot fail; give it a text the built code carries`)
+  }
+}
+const catalogs = built.filter((file) => /^messages\.(ko|en)-.*\.js$/.test(file)).map((file) => size(`assets/${file}`).gzip)
 if (catalogs.length !== 2) problems.push(`expected two language catalogs as their own chunks, found ${catalogs.length}`)
 const catalog = Math.max(0, ...catalogs)
 

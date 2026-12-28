@@ -139,7 +139,7 @@ impl OsClient {
                 config.prefix
             ));
         }
-        let http = reqwest::Client::builder()
+        let http = crate::net::http_client()
             .connect_timeout(Duration::from_secs(2))
             .build()
             .map_err(|e| e.to_string())?;

@@ -408,3 +408,13 @@ async fn a_connection_that_comes_back_inside_a_transaction_is_closed_not_lent_ag
     drop(next);
     app.close().await;
 }
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_full_disk_is_told_apart_from_an_internal_error(pool: PgPool) {
+    let error = sqlx::query("DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '53100'; END $$")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    let error = classified(error);
+    assert!(matches!(&error, CoreError::DatabaseFull(_)), "{error:?}");
+}

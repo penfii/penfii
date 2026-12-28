@@ -13,7 +13,10 @@ export function useServerDraft(
   setText: (update: (current: string) => string) => void,
   onNotice?: (notice: DraftNotice | null) => void,
   owner?: string | null,
+  sends?: { opened: () => void; arrived: (body: string) => boolean; read: () => void; unread: () => void },
 ): () => string | null {
+  const sendsRef = useRef(sends)
+  sendsRef.current = sends
   const onNoticeRef = useRef(onNotice)
   onNoticeRef.current = onNotice
   const controller = useRef<DraftController | null>(null)
@@ -28,12 +31,25 @@ export function useServerDraft(
     const openedLate = lastContext.current === null
     lastContext.current = contextId
     if (!contextId) return
+    // Of this box, as it is set up: a later render's are another box's.
+    const own = sendsRef.current
+    own?.opened()
+    /** A stored text that has arrived in the conversation is not shown, and its Draft ends. */
+    const withheld = (body: string) => {
+      const arrived = own?.arrived(body) ?? false
+      if (arrived) queueMicrotask(() => controller.current?.update(''))
+      return arrived
+    }
     const created = createDraftController({
       kind,
       contextId,
       owner,
-      fill: (body) => setTextRef.current((existing) => (existing.trim() === '' ? body : existing)),
-      replace: (body) => setTextRef.current(() => body),
+      fill: (body) => {
+        if (!withheld(body)) setTextRef.current((existing) => (existing.trim() === '' ? body : existing))
+      },
+      replace: (body) => setTextRef.current(() => (withheld(body) ? '' : body)),
+      read: own?.read,
+      unread: own?.unread,
       notice: (notice) => onNoticeRef.current?.(notice),
     })
     controller.current = created

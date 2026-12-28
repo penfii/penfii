@@ -8,7 +8,7 @@ vi.mock('../../api', () => ({ api }))
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { I18nProvider } from '../../i18n/I18nProvider'
 import { LOCALE_STORAGE_KEY } from '../../i18n/messages'
 import { QueryWrapper } from '../../test/queryWrapper'

@@ -14,6 +14,8 @@
 
 /* A conversation or thread that cannot be opened: the message is centred in the space the conversation would have had. */
 .page-scroll[data-state='conversation-unavailable'] { display: flex; }
+/* The card keeps its own height: stretched to the window its rows and buttons grow with it. */
+.page-scroll[data-state='conversation-unavailable'] > .access-ended { align-self: flex-start; width: 100%; margin-inline: auto; }
 .thread-unavailable { flex: 1; min-height: 0; display: flex; overflow: auto; }
 
 .channel-settings-layer { position: fixed; inset: 0; z-index: 100; }
@@ -251,6 +253,8 @@ button.reply-count { border: 0; background: transparent; padding: 0; font: inher
 
 .outgoing-sending { background: var(--warning-soft); border-radius: var(--radius-md); padding: var(--space-3); }
 .outgoing-failed { background: var(--danger-soft); border-radius: var(--radius-md); padding: var(--space-3); }
+/* The name, the text, the reason and the button stand under each other: side by side they squeeze the text on a phone. */
+.message.outgoing-sending, .message.outgoing-failed { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 
 .deleted { color: var(--text-muted); font-style: italic; }
 .code-block {
@@ -387,21 +391,21 @@ button.reply-count { border: 0; background: transparent; padding: 0; font: inher
 }
 .image-viewer img { display: block; width: auto; height: auto; max-width: min(92vw, 1100px); max-height: 84vh; object-fit: contain; background: var(--bg); }
 .image-viewer-close { position: fixed; top: 0.8rem; right: 0.8rem; }
-.media-viewer { grid-template-rows: auto minmax(0, 1fr); padding: 0; place-items: stretch; }
+.media-viewer { grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); padding: 0; place-items: stretch; }
 .media-viewer-bar { display: flex; align-items: center; gap: 0.6rem; padding: 0.7rem 1rem; color: var(--on-media); background: var(--media-bar); }
 .media-viewer-bar strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .media-viewer-bar .attachment-action, .media-viewer-bar .icon-button { color: var(--on-media); margin-left: 0; }
 .media-viewer-count { font-size: 0.85rem; opacity: 0.8; }
-.media-viewer-stage { display: grid; place-items: center; min-height: 0; padding: 1rem 4rem; }
+.media-viewer-stage { display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; min-width: 0; min-height: 0; padding: 1rem 4rem; }
 .media-viewer-stage video { display: block; max-width: min(92vw, 1200px); max-height: 80vh; background: var(--media-bg); border-radius: var(--radius-sm); }
-.media-viewer .image-viewer img, .media-viewer-stage img { max-width: min(92vw, 1200px); max-height: 80vh; }
+.media-viewer .image-viewer img, .media-viewer-stage img { max-width: min(100%, 1200px); max-height: 80vh; }
+@media (max-width: 767px) { .media-viewer-stage { padding-inline: 0.5rem; } }
 .media-viewer-note { margin: 0; padding: 0.8rem 1rem; border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text); }
 .media-viewer-step { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; border-radius: 50%; background: var(--media-bar); color: var(--on-media); font-size: 1.6rem; line-height: 1; cursor: pointer; }
 .media-viewer-step.prev { left: 0.8rem; }
 .media-viewer-step.next { right: 0.8rem; }
 .media-viewer.kind-csv .media-viewer-stage { align-items: start; justify-items: center; padding-top: 1rem; }
 /* PDF (PFI-175): the toolbar stays; only the column of pages scrolls, and it scrolls sideways only when a page is wider than it. */
-.media-viewer.kind-pdf { grid-template-columns: minmax(0, 1fr); }
 .media-viewer.kind-pdf .media-viewer-stage { display: block; width: 100%; min-width: 0; padding: 0; overflow: hidden; }
 .pdf-viewer { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .pdf-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; padding: 0.4rem 0.8rem; color: var(--on-media); background: var(--media-bar); }
@@ -662,6 +666,10 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
 .upload-tray .attachment-card.image { width: 240px; max-width: 100%; align-items: center; }
 .upload-tray .attachment-card div { gap: 0.05rem; }
 .upload-tray .attachment-card.available { background: var(--bg-muted); }
+/* A failed upload says why under its name, inside the card, with Retry and remove beside each other. */
+.upload-tray .attachment-card.failed { flex-wrap: wrap; }
+.attachment-card .upload-failure { flex: 1 0 100%; flex-direction: row; }
+.attachment-card .upload-failure .attachment-fallback { flex: 1 0 100%; white-space: normal; overflow: visible; }
 .attachment-card .attachment-media-foot { flex-direction: row; align-items: center; flex: none; text-align: left; }
 .attachment-card .video-frame, .attachment-card .csv-preview { display: block; flex: none; }
 .attachment-card .attachment-tools { flex-direction: row; flex: none; }
@@ -680,9 +688,14 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
   gap: 0.75rem;
   padding: 0.25rem 0;
 }
+.channel-member-name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 
-.query-error { margin: var(--space-4); color: var(--danger); }
+/* The button stands beside the sentence, or under it: in the line it pushed the sentence's last line apart. */
+.query-error { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); margin: var(--space-4); color: var(--danger); }
 .query-error.compact { margin: var(--space-2) 0; font-size: .875rem; }
+/* A compact line standing on the page itself, not inside a card, keeps off the page's edge (UI-2 R-6). */
+.page-scroll > .query-error.compact { margin-inline: var(--space-4); }
+.teams-page.page-scroll > .query-error.compact { margin-inline: var(--space-6); }
 
 /* The main chat column reads in one block that keeps 32px clear on each side and has no fixed cap, whether a
    thread is open or not (messages, day lines, composer and the join / read-only bars). The channel head, the scrollbar and the
@@ -698,25 +711,28 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
   --composer-text-pad: 1.25rem;
   /* Space left and right of the block. */
   --chat-side: 0px;
-  --chat-side-end: 0px;
 }
 /* A phone gives the words the room: a smaller avatar and tighter row spacing (the text starts about 100px from the edge otherwise, a third of a 320px screen). */
 @media (max-width: 640px) {
   :root { --message-margin: 0px; --message-pad: var(--space-3); --message-avatar: 32px; --message-gap: 0.625rem; }
 }
-.conversation > .column:not(.thread-column) .scroller > * { margin-inline: var(--chat-side) var(--chat-side-end); }
+.conversation > .column:not(.thread-column) .scroller > * { margin-inline: var(--chat-side); }
 /* "No messages" and "Loading" start where a message row does; on a phone there is no side margin to keep them off the edge. */
 .conversation > .column:not(.thread-column) .scroller > p { padding-inline: calc(var(--message-margin) + var(--message-pad)); }
-.conversation > .column:not(.thread-column) > :is(.join-bar, .read-only-note, .form-error) { margin-inline: var(--chat-side) var(--chat-side-end); }
+.conversation > .column:not(.thread-column) > :is(.join-bar, .read-only-note, .form-error) { margin-inline: var(--chat-side); }
 @media (min-width: 641px) {
-  /* On a wide screen the block stops at --measure-chat (about 85 characters of text) instead of running the whole width; the thread and the empty space are beside it. */
-  .conversation { --chat-side: var(--space-6); --chat-side-end: max(var(--space-6), calc(100% - var(--chat-side) - var(--measure-chat))); }
+  .conversation { --chat-side: var(--space-6); }
+}
+/* The block uses the whole column (PFI-280); only running text keeps a line length that reads well: --measure-chat less the
+   row's margins, padding and avatar. Code, tables, attachments and the edit boxes take the row. */
+.conversation .message-text :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
+  max-width: calc(var(--measure-chat) - 2 * var(--message-margin) - 2 * var(--message-pad) - var(--message-avatar) - var(--message-gap));
 }
 /* At every width (a phone too): where a message's text starts (row margin + padding + avatar + gap), less the composer's
    own border and text padding; it runs to where a message's text can run. */
 .conversation > .column:not(.thread-column) > .composer {
   margin-inline-start: calc(var(--chat-side) + var(--message-margin) + var(--message-pad) + var(--message-avatar) + var(--message-gap) - var(--composer-border) - var(--composer-text-pad));
-  margin-inline-end: calc(var(--chat-side-end) + var(--message-margin) + var(--message-pad));
+  margin-inline-end: calc(var(--chat-side) + var(--message-margin) + var(--message-pad));
 }
 /* The composer's text padding, made of the box's padding and the text area's own 4px (the short box sets both; this wins
    over its padding so the letters line up with a message's). */
@@ -732,6 +748,36 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
 @media (max-height: 480px) {
   .composer { margin: 0 var(--space-3) var(--space-2); }
   .thread-panel .transcript-head { padding-block: var(--space-1); }
+}
+/* A very low window (a phone layout zoomed to 400%), lower than a phone leaves with its keyboard open: the two bars
+   scroll away above the conversation, which takes the whole window. Turned upside down, the shell starts at its end. */
+@media (max-height: 300px) {
+  .mobile-shell:has(.conversation) { flex-direction: column-reverse; overflow: hidden auto; }
+  .mobile-shell:has(.conversation) > * { order: 1; }
+  .mobile-shell:has(.conversation) > .mobile-main { order: 0; }
+  .mobile-shell .mobile-main:has(.conversation), .mobile-shell .product-main:has(.conversation), .mobile-shell .conversation-frame:has(.conversation) { flex: none; min-height: 0; height: auto; overflow: visible; }
+  .mobile-shell .conversation-frame > .conversation { flex: none; height: 100dvh; }
+  /* At the first message a further swipe goes on to the bars. */
+  .mobile-shell .conversation .scroller { overscroll-behavior-y: auto; }
+  /* An empty message box nobody is in is one row: the box and Send; the other tools come back with the focus. */
+  .composer:not(:focus-within) .md-editor[data-stacked]:has(.md-textarea:placeholder-shown) .md-row { flex-direction: row; align-items: center; }
+  .composer:not(:focus-within) .md-editor[data-stacked]:has(.md-textarea:placeholder-shown) .md-editor-body { flex: 1; min-width: 0; }
+  .composer:not(:focus-within) .md-editor[data-stacked]:has(.md-textarea:placeholder-shown) .md-top { display: none; }
+  .composer:not(:focus-within) .md-editor[data-stacked]:has(.md-textarea:placeholder-shown) .md-row-tools { flex: none; width: auto; }
+  .composer:not(:focus-within) .md-textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .composer:not(:focus-within) .md-editor[data-stacked]:has(.md-textarea:placeholder-shown) .md-row-tools > :not(.composer-send) { display: none; }
+}
+/* The same for a wider window that low (a phone held sideways with its keyboard), where the bars are the stacked nav,
+   the sidebar's bar and the conversation's head. */
+@media (max-width: 960px) and (max-height: 300px) {
+  .product-shell:has(.conversation) { display: flex; flex-direction: column-reverse; overflow: hidden auto; }
+  .product-shell:has(.conversation) > * { flex: none; order: 1; }
+  .product-shell:has(.conversation) > .workspace-nav { order: 2; }
+  .product-shell:has(.conversation) > .rail { order: 3; }
+  .product-shell:has(.conversation) > .product-main { order: 0; }
+  .product-shell .product-main:has(.conversation), .product-shell .conversation-frame:has(.conversation) { flex: none; min-height: 0; height: auto; overflow: visible; }
+  .product-shell .conversation-frame > .conversation { flex: none; height: 100dvh; }
+  .product-shell .conversation .scroller { overscroll-behavior-y: auto; }
 }
 
 /* PFI-162: the message list. A date line with its rule, a time at the left of a row that has no header, the reply count as a
@@ -765,8 +811,8 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
 .hover-actions .bar-button.bar-reply { width: auto; padding: 0 0.5rem; display: inline-flex; align-items: center; gap: 0.3rem; color: var(--text); font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
 .hover-actions .bar-button.bar-reply[aria-current='page'] { background: var(--accent-soft); }
 .bar-divider { align-self: stretch; width: 1px; margin: 4px 2px; background: var(--border); }
-.bar-react { position: relative; display: inline-flex; }
-.reaction-popover { position: absolute; top: calc(100% + 4px); left: 0; z-index: 4; padding: 2px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-sm); }
+.bar-react { display: inline-flex; }
+.reaction-popover { position: absolute; top: calc(100% + 4px); right: 0; z-index: 4; padding: 2px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-sm); }
 .reaction-popover .reaction-bar button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; font-size: 0.95rem; cursor: pointer; }
 .reaction-popover .reaction-bar button:hover { background: var(--bg-muted); }
 .reaction-popover .reaction-bar button[aria-pressed='true'] { background: var(--accent-soft); }
@@ -812,8 +858,14 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
 .thread-empty { display: grid; justify-items: center; gap: 0.25rem; padding: var(--space-6) var(--space-4); color: var(--text-muted); text-align: center; }
 .thread-empty .icon { width: 32px; height: 32px; margin-bottom: var(--space-2); }
 .thread-empty p { margin: 0; }
+.load-failed { display: grid; justify-items: center; gap: var(--space-2); margin-block: auto; padding: var(--space-6) var(--space-4); text-align: center; }
+.load-failed p { margin: 0; }
 .thread-empty .thread-empty-title { color: var(--text); font-weight: 600; }
 /* A phone, or a short window at tablet width: the thread takes the whole window (the overlay is the whole of it). */
 @media (max-width: 640px), (max-width: 960px) and (max-height: 480px) {
   .conversation > .column.thread-column { width: 100%; box-shadow: none; }
 }
+/* An invitation mail that is still being sent (the text stays as it is; the result shows in the invitation list). */
+.mail-pending::before { content: ''; display: inline-block; width: 0.75em; height: 0.75em; margin-right: 6px; vertical-align: -0.05em; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: mail-pending 0.9s linear infinite; }
+@keyframes mail-pending { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .mail-pending::before { animation: none; } }

@@ -405,3 +405,11 @@ describe('Doc feeds that answer an empty page with a cursor (PFI-080)', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
   })
 })
+
+describe('the activity card of a Project’s Docs (UI-2-A-7)', () => {
+  it('is named for the Project it lists, not for the organization', async () => {
+    renderWithProviders(<DocsScreen withTree projectId="p" />, { route: '/w/w/projects/p/docs', path: '/w/:workspaceId/projects/:projectId/docs' })
+    expect(await screen.findByRole('heading', { name: 'Doc activity in this project' })).toBeTruthy()
+    expect(screen.queryByText('Doc activity in your organization')).toBeNull()
+  })
+})

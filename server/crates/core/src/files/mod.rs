@@ -1,9 +1,12 @@
 //! File metadata in PostgreSQL and bytes in object storage.
 //! A late intake result cannot revive a deleted or superseded generation.
 
+mod usage;
+pub use usage::{WorkspaceStorage, server_storage, workspace_storage};
 mod binding;
 mod cleanup;
 mod store;
+pub mod verify;
 
 use penfii_contracts::MessageAttachment;
 use serde_json::json;
@@ -15,10 +18,11 @@ use crate::error::CoreError;
 use crate::limits::Limits;
 
 pub(crate) use binding::{
-    bound_anywhere, bound_outside_docs, claim_unbound, retire, validate_markdown_uploads,
+    bound_anywhere, bound_outside_docs, claim_unbound, release_message_files, retire,
+    retire_unreferenced, validate_markdown_uploads,
 };
 pub use cleanup::consumer as storage_consumer;
-pub use store::{ObjectStore, StoreError, WriteGate};
+pub use store::{Listed, ObjectStore, StoreError, WriteGate};
 
 /// The content of an upload, as the chunks it arrived in. It is kept as they are (no one contiguous copy of a
 /// file that may be 100 MB): the store writes the chunks, and the type of the file is read from its first
@@ -139,7 +143,8 @@ pub async fn status_for(
     actor_id: Uuid,
     file_id: Uuid,
 ) -> Result<StoredFile, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let file = load_file(&mut conn, file_id)
         .await?
         .ok_or(CoreError::NotFound)?;
@@ -167,7 +172,8 @@ pub async fn check_upload_ready(
     file_id: Uuid,
     byte_size: i64,
 ) -> Result<(), CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let file = load_file(&mut conn, file_id)
         .await?
         .ok_or(CoreError::NotFound)?;
@@ -216,10 +222,7 @@ pub async fn finish_upload(
     let key = cleanup::upload_key(file.workspace_id, file_id, attempt);
     tx.commit().await?;
 
-    store
-        .put_upload(&key, body.payload(), deadline)
-        .await
-        .map_err(CoreError::Internal)?;
+    store.put_upload(&key, body.payload(), deadline).await?;
 
     let mime = accept_body(&file.filename, body);
     let mut tx = pool.begin().await?;
@@ -269,12 +272,7 @@ pub async fn finish_upload(
     Ok(stored)
 }
 
-pub async fn delete_upload(
-    pool: &PgPool,
-    store: Option<&ObjectStore>,
-    actor_id: Uuid,
-    file_id: Uuid,
-) -> Result<(), CoreError> {
+pub async fn delete_upload(pool: &PgPool, actor_id: Uuid, file_id: Uuid) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
     let Some(file) = load_file_for_update(&mut tx, file_id).await? else {
         return Err(CoreError::NotFound);
@@ -288,22 +286,17 @@ pub async fn delete_upload(
             "attached files stay with their message, page or ticket",
         ));
     }
-    let _keys = retire(&mut tx, &[file_id]).await?;
-    tx.commit().await?;
+    retire(&mut tx, &[file_id]).await?;
     // The object goes when the storage consumer handles `storage.file_delete`. A failure there
     // retries; it is not this request's error.
-    let _ = store;
+    tx.commit().await?;
     Ok(())
 }
 
 /// Removes uploads nobody ever attached: a form closed before sending, a tab that died mid-upload.
 /// A client deletes its own leftovers when it can; this catches the ones it could not. Returns how
 /// many files were retired.
-pub async fn sweep_unbound(
-    pool: &PgPool,
-    store: Option<&ObjectStore>,
-    older_than_seconds: i64,
-) -> Result<usize, CoreError> {
+pub async fn sweep_unbound(pool: &PgPool, older_than_seconds: i64) -> Result<usize, CoreError> {
     let mut tx = pool.begin().await?;
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT f.id FROM penfii.files f
@@ -325,25 +318,33 @@ pub async fn sweep_unbound(
     if ids.is_empty() {
         return Ok(0);
     }
-    let _keys = retire(&mut tx, &ids).await?;
+    retire(&mut tx, &ids).await?;
     tx.commit().await?;
-    let _ = store;
     Ok(ids.len())
 }
 
-/// Runs [`sweep_unbound`] every ten minutes. `PENFII_UNBOUND_UPLOAD_GRACE_SECONDS` (default one
-/// day) is how long an unattached upload may wait for its form to be sent.
-pub fn spawn_sweeper(pool: PgPool, store: Option<ObjectStore>) -> tokio::task::JoinHandle<()> {
+const UNBOUND_GRACE_SETTING: &str = "PENFII_UNBOUND_UPLOAD_GRACE_SECONDS";
+
+/// How long an unattached upload may wait, refused when it is set and cannot be read.
+pub(crate) fn unbound_grace(lookup: crate::config::Lookup<'_>) -> Result<i64, String> {
+    crate::config::integer(lookup, UNBOUND_GRACE_SETTING, 0)?;
+    Ok(unbound_grace_from(lookup(UNBOUND_GRACE_SETTING).as_deref()))
+}
+
+fn unbound_grace_from(raw: Option<&str>) -> i64 {
+    raw.and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(24 * 3600)
+}
+
+/// Runs [`sweep_unbound`] every ten minutes. An unattached upload may wait `grace` seconds
+/// (`PENFII_UNBOUND_UPLOAD_GRACE_SECONDS`, default one day) for its form to be sent.
+pub fn spawn_sweeper(pool: PgPool, grace: i64) -> tokio::task::JoinHandle<()> {
     crate::lifecycle::spawn_worker("unattached upload sweeper", async move {
-        let grace = std::env::var("PENFII_UNBOUND_UPLOAD_GRACE_SECONDS")
-            .ok()
-            .and_then(|raw| raw.trim().parse::<i64>().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(24 * 3600);
         while !crate::lifecycle::stopping() {
             match crate::lifecycle::guarded(
                 "unattached upload sweeper",
-                sweep_unbound(&pool, store.as_ref(), grace),
+                sweep_unbound(&pool, grace),
             )
             .await
             {
@@ -364,7 +365,8 @@ pub async fn locate_owned(
     actor_id: Uuid,
     file_id: Uuid,
 ) -> Result<FileSource, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let in_knowledge = crate::visibility::attached_to_knowledge(&mut conn, &[file_id]).await?;
     let file = if in_knowledge.contains(&file_id) {
         let readable = crate::visibility::knowledge_files(&mut conn, actor_id, &[file_id]).await?;
@@ -376,8 +378,7 @@ pub async fn locate_owned(
         }
         file
     } else {
-        drop(conn);
-        load_available_owned(pool, actor_id, file_id).await?
+        load_available_owned(&mut conn, actor_id, file_id).await?
     };
     Ok(FileSource {
         filename: file.filename,
@@ -444,7 +445,8 @@ pub async fn locate_attachment(
     .await?
     else {
         // Not a message attachment: it may belong to a Ticket the person can open.
-        let Some(located) = crate::ticket_files::locate(&mut tx, actor_id, attachment_id).await?
+        let Some(located) =
+            crate::work::ticket_files::locate(&mut tx, actor_id, attachment_id).await?
         else {
             // Or a file on a Doc comment, which anyone who can read the page can open.
             let source = crate::docs::locate_comment_file(&mut tx, actor_id, attachment_id)
@@ -608,10 +610,7 @@ pub(crate) async fn copy_available(
         .map_err(|error| CoreError::Internal(format!("file copy failed: {error:?}")))?;
     let id = Uuid::new_v4();
     let key = cleanup::legacy_key(workspace_id, id, 1);
-    store
-        .put(&key, bytes::Bytes::from(bytes))
-        .await
-        .map_err(CoreError::Internal)?;
+    store.put(&key, bytes::Bytes::from(bytes)).await?;
     sqlx::query(
         "INSERT INTO penfii.files
             (id, workspace_id, storage_key, filename, byte_size, detected_mime, state, generation, created_by)
@@ -896,25 +895,23 @@ async fn load_file_for_update(
 }
 
 async fn load_available_owned(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     actor_id: Uuid,
     file_id: Uuid,
 ) -> Result<StoredFile, CoreError> {
-    let mut tx = pool.begin().await?;
-    let Some(file) = load_file(&mut tx, file_id).await? else {
+    let Some(file) = load_file(conn, file_id).await? else {
         return Err(CoreError::NotFound);
     };
     if file.created_by != actor_id || file.state != "AVAILABLE" {
         return Err(CoreError::NotFound);
     }
-    let attached = !bound_anywhere(&mut tx, &[file_id]).await?.is_empty();
+    let attached = !bound_anywhere(conn, &[file_id]).await?.is_empty();
     let deleted = sqlx::query_scalar::<_, bool>(
         "SELECT deleted_at IS NOT NULL FROM penfii.files WHERE id = $1",
     )
     .bind(file_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
-    tx.commit().await?;
     if attached || deleted {
         return Err(CoreError::NotFound);
     }
@@ -934,6 +931,23 @@ struct AttachmentRow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unbound_grace_from_takes_a_positive_number_of_seconds_and_else_the_default() {
+        for unset in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("0"),
+            Some("-5"),
+            Some("1h"),
+            Some("1.5"),
+        ] {
+            assert_eq!(super::unbound_grace_from(unset), 24 * 3600, "{unset:?}");
+        }
+        assert_eq!(super::unbound_grace_from(Some("90")), 90);
+        assert_eq!(super::unbound_grace_from(Some(" 90 ")), 90);
+    }
+
     use super::{UploadBody, accept_body, accept_bytes, clean_filename, detect_mime};
     use bytes::Bytes;
 

@@ -12,7 +12,6 @@ use penfii_core::oauth::{Principal, RiskClass};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, object_schema,
@@ -463,13 +462,10 @@ pub(super) async fn run(
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
-    if !OPS.iter().any(|own| own.id == op.id) {
-        return None;
-    }
+) -> Result<Done, Failure> {
     let user = principal.user_id;
     let pool = &ctx.pool;
-    let result: Result<Done, Failure> = async {
+    async {
         match op.id {
             "automation.rule_list" => {
                 let workspace = uuid_arg(args, "workspaceId")?;
@@ -638,9 +634,8 @@ pub(super) async fn run(
                 let id = uuid_arg(args, "runId")?;
                 Ok(Done::about(to_value(&history::retry_run(pool, user, id).await?)?, "automation_run", id))
             }
-            _ => Err(Failure::new("not_found", "not found")),
+            other => Err(super::no_handler(other)),
         }
     }
-    .await;
-    Some(result)
+    .await
 }

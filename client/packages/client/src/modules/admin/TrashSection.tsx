@@ -5,11 +5,11 @@ import { api } from '../../api'
 import { Button, useConfirm } from '../../design/ui'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { LoadMore, useSettledText } from '../work/LoadMore'
 import { useAdminAction } from './useAdminAction'
-import { refreshOwn } from '../work/ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 
 /**
  * A Project's trash, for the Project admin: when each Ticket is purged automatically (or why that is on
@@ -72,7 +72,7 @@ export function TrashSection({ projectId, canPurge }: { projectId: string; canPu
               <input type="checkbox" checked={archivedOnly} onChange={(event) => setArchivedOnly(event.target.checked)} />
               <span>{t('admin.trash.filter.archived')}</span>
             </label>
-            <small className="field-hint" role="status">{t('admin.trash.count', { shown: String(first.matched), total: String(first.total) })}</small>
+            <small className="field-hint" role="status">{t('admin.trash.count', { shown: first.matched, total: first.total })}</small>
           </div>
           {first.matched === 0 ? <p className="hint">{t('admin.trash.noMatch')}</p> : null}
           <ul className="plain-list">
@@ -116,7 +116,7 @@ export function TrashSection({ projectId, canPurge }: { projectId: string; canPu
           </ul>
           <LoadMore
             list={trash}
-            labels={{ more: t('admin.trash.more', { loaded: String(shown.length), matched: String(first.matched) }), loading: t('admin.trash.loadingMore'), error: t('admin.trash.moreError'), retry: t('admin.trash.retry') }}
+            labels={{ more: t('admin.trash.more', { loaded: shown.length, matched: first.matched }), loading: t('admin.trash.loadingMore'), error: t('admin.trash.moreError'), retry: t('admin.trash.retry') }}
           />
         </>
       ) : null}

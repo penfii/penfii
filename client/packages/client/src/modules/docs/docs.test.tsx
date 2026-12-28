@@ -1,4 +1,4 @@
-import { createQueryClient } from '../../app/queryClient'
+import { createQueryClient } from '../../data/queryClient'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { RouterProvider, createMemoryRouter } from 'react-router'
@@ -25,6 +25,11 @@ import { renderWithProviders } from '../../test/renderWithProviders'
 import { claimTab } from '../../app/tabDrafts'
 import { holdAdoption } from '../../test/holdAdoption'
 
+/** A tree row's actions are in its "더보기" menu. */
+async function rowAction(title: string | RegExp, action: string) {
+  fireEvent.click(await screen.findByRole('button', { name: typeof title === 'string' ? `더보기: ${title}` : new RegExp(`^더보기: .*${title.source}`) }))
+  fireEvent.click(screen.getByRole('menuitem', { name: action }))
+}
 const node = (id: string, parentId: string | null, title = id): DocNode => ({
   id, parentId, title, position: 1, visibility: 'WORKSPACE', projectId: null, updatedAt: '2026-10-23T00:00:00Z',
   rights: { edit: true, manage: true },
@@ -36,7 +41,7 @@ const page = (over: Partial<DocPage> = {}): DocPage => ({
 })
 const version = (over: Partial<DocVersion> = {}): DocVersion => ({
   versionNo: 1, title: '첫 제목', sourceRevisionNo: 1, createdBy: 'u1', createdByName: 'Alice', createdAt: '2026-10-20T00:00:00Z', isCurrent: false,
-  contentMd: 'old', ...over,
+  via: null, contentMd: 'old', ...over,
 })
 
 function mount(ui: ReactElement, path = '/w/w/docs') {
@@ -85,11 +90,11 @@ describe('A page made inside a Project starts shared with that Project (M42)', (
     api.getDocTree.mockResolvedValue([{ ...node('a', null, '프로젝트 문서'), visibility: 'PROJECT', projectId: 'p' }, node('c', null, '전체 문서')])
     api.createDoc.mockResolvedValue(page({ id: 'new' }))
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
-    fireEvent.click(await screen.findByRole('button', { name: '하위 페이지 추가: 프로젝트 문서' }))
+    await rowAction('프로젝트 문서', '하위 페이지 추가')
     let dialog = await screen.findByRole('dialog')
     expect((within(dialog).getByRole('radio', { name: '프로젝트' }) as HTMLInputElement).checked).toBe(true)
     fireEvent.click(within(dialog).getByRole('button', { name: '돌아가기' }))
-    fireEvent.click(await screen.findByRole('button', { name: '하위 페이지 추가: 전체 문서' }))
+    await rowAction('전체 문서', '하위 페이지 추가')
     dialog = await screen.findByRole('dialog')
     expect((within(dialog).getByRole('radio', { name: '작업공간 전체' }) as HTMLInputElement).checked).toBe(true)
   })
@@ -115,7 +120,7 @@ describe('Doc tree', () => {
     api.getDoc.mockResolvedValue(page({ id: 'a', projectId: 'p', visibility: 'PROJECT', scopeProjectId: 'q' }))
     api.setDocVisibility.mockResolvedValue(page({ id: 'a' }))
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
-    fireEvent.click(await screen.findByRole('button', { name: /이동: 설계/ }))
+    await rowAction(/설계/, '이동')
     const dialog = screen.getByRole('dialog')
     fireEvent.change(within(dialog).getByLabelText('프로젝트'), { target: { value: 'p' } })
     const rescope = (await within(dialog).findByRole('checkbox', { name: '공개 범위를 “운영 도구”(으)로 바꾸기' })) as HTMLInputElement
@@ -147,7 +152,7 @@ describe('Doc tree', () => {
     api.getDoc.mockImplementation((id: string) => Promise.resolve(page({ id, ...sharing[id] })))
     api.setDocVisibility.mockImplementation((id: string) => (id === 'refused' ? Promise.reject(new ApiError(409, 'version_conflict', 'changed')) : Promise.resolve(page({ id }))))
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
-    fireEvent.click(await screen.findByRole('button', { name: /이동: 설계/ }))
+    await rowAction(/설계/, '이동')
     const dialog = screen.getByRole('dialog')
     fireEvent.change(within(dialog).getByLabelText('프로젝트'), { target: { value: 'p' } })
     await within(dialog).findByRole('checkbox', { name: '공개 범위를 “운영 도구”(으)로 바꾸기' })
@@ -171,7 +176,7 @@ describe('Doc tree', () => {
     api.moveDoc.mockResolvedValue(null)
     api.getDoc.mockImplementation((id: string) => (id === 'a' ? moved() : Promise.resolve(page({ id, visibility: 'PROJECT', scopeProjectId: 'r' }))))
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
-    fireEvent.click(await screen.findByRole('button', { name: /이동: 설계/ }))
+    await rowAction(/설계/, '이동')
     const dialog = screen.getByRole('dialog')
     fireEvent.change(within(dialog).getByLabelText('프로젝트'), { target: { value: 'p' } })
     await within(dialog).findByRole('checkbox', { name: '공개 범위를 “운영 도구”(으)로 바꾸기' })
@@ -270,7 +275,7 @@ describe('Doc tree', () => {
 
     api.moveDoc.mockRejectedValue(new ApiError(422, 'doc_cycle', 'cycle'))
     api.previewMoveDoc.mockResolvedValue({ ok: true, plan: { pages: 1, fromProjectId: null, toProjectId: null, changesProject: false, newParentId: null } })
-    fireEvent.click(screen.getByRole('button', { name: /이동: 루트/ }))
+    await rowAction('루트', '이동')
     // The dialog shows the server's preview; the server's refusal of the move itself is still shown.
     fireEvent.change(within(screen.getByRole('dialog')).getByLabelText('위치'), { target: { value: 'c' } })
     await waitFor(() => expect(api.previewMoveDoc).toHaveBeenLastCalledWith('a', { parentId: 'c', projectId: null }))
@@ -283,7 +288,7 @@ describe('Doc tree', () => {
   it('asks before deleting, says what goes with the page, and deletes only after checking', async () => {
     api.deleteDoc.mockResolvedValue(undefined)
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
-    fireEvent.click(await screen.findByRole('button', { name: /휴지통으로 보내기: 루트/ }))
+    await rowAction('루트', '휴지통으로 보내기')
     expect(await screen.findByText('“루트”와(과) 하위 문서 1개를 휴지통으로 옮깁니다.')).toBeTruthy()
     expect(screen.getByText('휴지통에서 복원하거나 영구 삭제할 수 있습니다. 자동으로 지워지지 않습니다.')).toBeTruthy()
     expect(api.deleteDoc).not.toHaveBeenCalled()
@@ -301,13 +306,17 @@ describe('Doc tree actions follow the rights of each page', () => {
     ])
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
     await screen.findByRole('link', { name: /관리/ })
-    const actions = (title: string) => ({
-      move: screen.queryByRole('button', { name: `이동: ${title}` }) !== null,
-      remove: screen.queryByRole('button', { name: `휴지통으로 보내기: ${title}` }) !== null,
-    })
-    expect([actions('관리').move, actions('관리').remove]).toEqual([true, true])
-    expect([actions('편집').move, actions('편집').remove]).toEqual([true, false])
-    expect([actions('읽기').move, actions('읽기').remove]).toEqual([false, false])
+    const actions = (title: string) => {
+      const more = screen.queryByRole('button', { name: `더보기: ${title}` })
+      if (!more) return []
+      fireEvent.click(more)
+      const names = screen.getAllByRole('menuitem').map((item) => item.textContent)
+      fireEvent.click(more)
+      return names
+    }
+    expect(actions('관리')).toEqual(['하위 페이지 추가', '이동', '휴지통으로 보내기'])
+    expect(actions('편집')).toEqual(['하위 페이지 추가', '이동'])
+    expect(actions('읽기'), 'a reader has no button at all').toEqual([])
     // A reader cannot start a rename or a delete from the keyboard either.
     const reader = screen.getByRole('link', { name: /읽기/ })
     fireEvent.focus(reader)
@@ -1241,12 +1250,14 @@ describe('Doc page', () => {
 
   it('History lists only created Versions; Restore asks, then the server puts the Version back as a new revision', async () => {
     api.getDoc.mockResolvedValue(page())
-    api.getDocVersions.mockResolvedValue({ items: [{ ...version({ versionNo: 2, title: '둘째' }), isCurrent: false }, version()], nextBefore: null })
+    api.getDocVersions.mockResolvedValue({ items: [{ ...version({ versionNo: 2, title: '둘째', via: 'Codex' }), isCurrent: false }, version()], nextBefore: null })
     api.restoreDocVersion.mockResolvedValue({ ...page({ title: '첫 제목', contentMd: 'old', revisionNo: 4 }), restoredVersionNo: 1, keptVersionNo: 3 })
     mount(<DocPageView workspaceId="w" docId="p1" />)
     fireEvent.click(await screen.findByRole('button', { name: '기록' }))
     expect(await screen.findByText('버전 2')).toBeTruthy()
     expect(screen.getByText('버전 1')).toBeTruthy()
+    // The app that made a Version follows the person's name; a Version made without one says nothing.
+    expect(screen.getAllByText(/앱을 통해/).map((chip) => chip.textContent)).toEqual(['Codex 앱을 통해'])
     fireEvent.click(screen.getAllByRole('button', { name: '복원' }).at(-1)!)
     // Nothing is sent before the person confirms, and no draft is opened: the server does the restore.
     expect(await screen.findByText(/버전 1을\(를\) 지금 복원할까요/)).toBeTruthy()
@@ -1557,7 +1568,7 @@ describe('Small things of the last look (PFI-258)', () => {
   it('gives focus back to the row when the Move question is closed', async () => {
     api.previewMoveDoc.mockReturnValue(new Promise(() => undefined))
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
-    fireEvent.click(await screen.findByRole('button', { name: /이동: 루트/ }))
+    await rowAction('루트', '이동')
     fireEvent(await screen.findByRole('dialog'), new Event('cancel', { cancelable: true }))
     await waitFor(() => expect(document.activeElement?.id).toBe('doc-row-a'))
   })

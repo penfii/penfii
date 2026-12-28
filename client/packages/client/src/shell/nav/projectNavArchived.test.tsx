@@ -56,3 +56,20 @@ describe('The channels of a Project in the sidebar (PFI-178)', () => {
     expect(screen.getByText(/볼 수 있는 채널이 없습니다/)).toBeTruthy()
   })
 })
+
+// ops 3-O-2: before the space is read there is no list to call empty.
+describe('The channels of a Project whose list is not read yet', () => {
+  const unread = (channelsUnread: 'loading' | 'failed') => renderWithProviders(
+    <ProjectNav workspaceId="w" projectId="p" channels={[]} channelsUnread={channelsUnread} canCreate={false} projectCanManage={false} participating />,
+    { route: '/w/w/projects/p' },
+  )
+
+  it('says loading, or nothing after a failure, never "no channels"', () => {
+    unread('loading')
+    expect(screen.queryByText(/볼 수 있는 채널이 없습니다/)).toBeNull()
+    expect(screen.getByText('불러오는 중')).toBeTruthy()
+    cleanup()
+    unread('failed')
+    expect(screen.queryByText(/볼 수 있는 채널이 없습니다/)).toBeNull()
+  })
+})

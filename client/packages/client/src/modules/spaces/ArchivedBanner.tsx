@@ -4,7 +4,7 @@ import { Button } from '../../design/ui'
 import { notify } from '../../design/notices'
 import { formatDate } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { stateOf, type ReadOnlyBy } from './lifecycle'
 import { useSpaceCommand } from './useSpaceCommand'
 

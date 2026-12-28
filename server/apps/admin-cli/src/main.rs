@@ -1,10 +1,19 @@
 use clap::{Parser, Subcommand};
+mod accounts;
+mod database;
+mod doctor;
+mod erasure;
+mod events;
+mod files_verify;
 mod password;
+mod search;
+mod storage_report;
+use database::{print_markdown_report, run_db_provision, run_migrate};
+use erasure::{DRY_RUN_NOTE, run_erasures_apply, run_scrub_erased};
+use events::{events_dead, events_retry};
 use password::PasswordArgs;
-use penfii_core::identity::{self, BootstrapInput};
-use penfii_core::membership::{self, JoinOutcome, OperatorJoin};
-use penfii_core::{apply_migrations, connect, require_current_schema};
-use sqlx::Connection;
+use penfii_core::{connect, require_current_schema};
+use search::{search_reindex, search_status};
 use sqlx::PgPool;
 
 #[derive(Parser)]
@@ -143,8 +152,62 @@ enum Command {
         #[arg(long)]
         email: String,
     },
+    /// The list of what has been erased for good, to keep apart from the backups and to apply again after
+    /// restoring one.
+    #[command(subcommand)]
+    Erasures(Erasures),
+    /// Find the copies of erased content that earlier releases left behind, and remove them with --apply.
+    /// Without it nothing is changed and only counts are shown. Uses PENFII_MIGRATION_DATABASE_URL.
+    ScrubErased {
+        /// Make the changes. Back up first, and look at the counts of a run without it.
+        #[arg(long)]
+        apply: bool,
+        /// Print the counts as one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// End the web sessions of every account, and with them their Web Push subscriptions: everybody signs in
+    /// again. For after a restore. Connected apps, passwords and members are not touched. Without --apply
+    /// nothing is changed.
+    EndSessions {
+        /// Make the changes.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Show the search index state per kind and any failed event deliveries.
     SearchStatus,
+    /// Check the database, schema, services, disk, mail, scheduled work and settings, and say what to do
+    /// about what is wrong. Reads only; works while PostgreSQL or core-api is down. Exit status: 0 nothing to
+    /// do, 3 warnings, 4 failures, 1 the command could not run.
+    Doctor {
+        /// Print one JSON object with every value.
+        #[arg(long)]
+        json: bool,
+        /// How long each check may take.
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=600))]
+        timeout_seconds: u64,
+    },
+    /// Show how much the database (with its largest tables) and the files of each Workspace take. Reads only.
+    StorageReport {
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare the object store with PostgreSQL: missing or wrong-sized files and profile photos, and objects
+    /// that nothing needs. Reports only; nothing is deleted. Exit status: 0 they agree, 3 only objects that
+    /// nothing needs, 4 missing or wrong-sized, 1 the comparison did not finish.
+    FilesVerify {
+        /// An object without a row is judged only when it is older than this; an upload in progress has none yet.
+        #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u64).range(1..=87600))]
+        grace_hours: u64,
+        /// Print the counts as one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Write one line per finding (class, key, bytes, last change; tab separated) to this file, readable by its
+        /// owner only, or to standard output with `-`. Keys hold ids, never file names.
+        #[arg(long, value_name = "FILE")]
+        list: Option<String>,
+    },
     /// List deliveries that failed too often and were given up on (Inbox, Watch, search).
     EventsDead,
     /// Give dead deliveries new attempts. Name a consumer, an event, or pass --all.
@@ -160,6 +223,25 @@ enum Command {
     SearchReindex {
         #[arg(long)]
         kind: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Erasures {
+    /// Print what has been erased for good as JSON Lines: kind, id, Workspace id and time, nothing else.
+    Export,
+    /// Erase again, in a database restored from a backup, what a list from `export` names and the database
+    /// still has. Without --apply nothing is changed. Run it before the service is opened. Uses
+    /// PENFII_MIGRATION_DATABASE_URL.
+    Apply {
+        /// The list; several lists may be put into one file.
+        file: std::path::PathBuf,
+        /// Make the changes.
+        #[arg(long)]
+        apply: bool,
+        /// Print the counts as one JSON object.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -183,173 +265,6 @@ async fn open_database() -> PgPool {
     pool
 }
 
-fn print_markdown_report(report: &penfii_core::markdown_migration::Report) {
-    for (table, count) in &report.converted {
-        println!("markdown: {table}: {count} converted");
-    }
-    for (kind, count) in &report.losses {
-        println!("markdown: expression not kept: {kind} x{count}");
-    }
-    if !report.unmaterialised_pages.is_empty() {
-        eprintln!(
-            "markdown: {} pages have co-editing changes that were never saved to the page; nothing was converted. Open each once in v0.5.4 so it saves, or inspect with v0.5.4's `docs-collab-status`: {}",
-            report.unmaterialised_pages.len(),
-            report.unmaterialised_pages.join(", ")
-        );
-    }
-    if !report.failures.is_empty() {
-        eprintln!(
-            "markdown: {} rows could not be converted (first 200):",
-            report.failures.len()
-        );
-        for failure in report.failures.iter().take(200) {
-            eprintln!("  {} {}: {}", failure.table, failure.key, failure.reason);
-        }
-    }
-}
-
-/// The last step of the Markdown release, after a complete conversion: the Doc and Ticket back-references are rebuilt from
-/// the Markdown, then the old JSON columns are dropped (nothing is dropped while any row still lacks its Markdown). A
-/// repeated run finds nothing to do.
-async fn finish_markdown_release(pool: &sqlx::PgPool) {
-    use penfii_core::markdown_migration::{Dropped, drop_legacy_columns, legacy_columns_present};
-    let present = legacy_columns_present(pool)
-        .await
-        .unwrap_or_else(|error| fail(format!("migrate: {error}")));
-    if present {
-        let sources = penfii_core::docs::backrefs::rebuild_all(pool)
-            .await
-            .unwrap_or_else(|error| fail(format!("migrate: back-references: {error:?}")));
-        println!("markdown: back-references rebuilt from {sources} Docs and Tickets");
-    }
-    match drop_legacy_columns(pool)
-        .await
-        .unwrap_or_else(|error| fail(format!("migrate: dropping the old columns: {error}")))
-    {
-        Dropped::Done => println!("markdown: the old JSON body columns are dropped"),
-        Dropped::AlreadyDone => {}
-        Dropped::Refused(missing) => {
-            for (table, rows) in missing {
-                eprintln!("markdown: {table}: {rows} rows still have no Markdown");
-            }
-            fail("migrate: the old columns were not dropped; run `admin-cli migrate` again");
-        }
-    }
-}
-
-/// `admin-cli migrate`: the migration credential applies the pending migrations.
-async fn run_migrate() {
-    let Some(url) = penfii_core::migration_url_from_env() else {
-        fail("PENFII_MIGRATION_DATABASE_URL is required (the owner role's connection string)");
-    };
-    let pool = connect(&url)
-        .await
-        .unwrap_or_else(|error| fail(format!("database: {error}")));
-    let run = apply_migrations(&pool)
-        .await
-        .unwrap_or_else(|error| fail(format!("migrate: {error}")));
-    if run.consolidated_split_0003 {
-        println!(
-            "migration history: the pre-release split migrations 0003-0007 are now recorded as the \
-             consolidated 0003 (nothing was applied again)"
-        );
-    }
-    if run.consolidated_split_0004 {
-        println!(
-            "migration history: the pre-release split migrations 0004-0005 are now recorded as the \
-             consolidated 0004 (nothing was applied again)"
-        );
-    }
-    if run.consolidated_split_0009 {
-        println!(
-            "migration history: the pre-release split migrations 0009-0010 are now recorded as the \
-             consolidated 0009 (nothing was applied again)"
-        );
-    }
-    penfii_core::protect_history(&pool)
-        .await
-        .unwrap_or_else(|error| fail(format!("migrate: {error}")));
-    // The data step of the Markdown release: bodies stored as JSON get their Markdown (batched, repeatable). A body
-    // that cannot be converted stops the release here, and the service refuses to start on it.
-    let report =
-        penfii_core::markdown_migration::run(&pool, &penfii_core::markdown_migration::Legacy, 500)
-            .await
-            .unwrap_or_else(|error| fail(format!("migrate: markdown conversion: {error}")));
-    print_markdown_report(&report);
-    if !report.is_clean() {
-        fail(
-            "migrate: the Markdown conversion is incomplete; fix the rows above and run `admin-cli migrate` again",
-        );
-    }
-    finish_markdown_release(&pool).await;
-    // The short text fields that were plain text become Markdown without changing what they show (one time, resumable).
-    let short =
-        penfii_core::short_text_migration::run(&pool, penfii_core::short_text_migration::BATCH)
-            .await
-            .unwrap_or_else(|error| fail(format!("migrate: short text fields: {error}")));
-    for (step, rows) in short.rewritten {
-        println!("markdown: {step}: {rows} rows written as literal Markdown");
-    }
-    let (count, latest): (i64, Option<i64>) =
-        sqlx::query_as("SELECT count(*), max(version) FROM penfii._sqlx_migrations WHERE success")
-            .fetch_one(&pool)
-            .await
-            .unwrap_or_else(|error| fail(format!("migrate: {error}")));
-    println!(
-        "schema is current: {count} migrations applied, the latest is {}",
-        latest.unwrap_or(0)
-    );
-}
-
-/// `admin-cli db-provision`.
-async fn run_db_provision(owner_role: String, runtime_role: String) {
-    let url = std::env::var("PENFII_PROVISION_DATABASE_URL").unwrap_or_else(|_| {
-        fail("PENFII_PROVISION_DATABASE_URL is required (a privileged connection string)")
-    });
-    let password = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let plan = penfii_core::provision::Provision {
-        owner_role,
-        owner_password: password("PENFII_DB_OWNER_PASSWORD"),
-        runtime_role,
-        runtime_password: password("PENFII_DB_RUNTIME_PASSWORD"),
-    };
-    let mut conn = sqlx::PgConnection::connect(&url)
-        .await
-        .unwrap_or_else(|error| fail(format!("database: {error}")));
-    match penfii_core::provision::provision(&mut conn, &plan).await {
-        Ok(done) => {
-            println!(
-                "database {}: owner role {} ({}), runtime role {} ({})",
-                done.database,
-                plan.owner_role,
-                if done.owner_created {
-                    "created"
-                } else {
-                    "exists, left as it is"
-                },
-                plan.runtime_role,
-                if done.runtime_created {
-                    "created"
-                } else {
-                    "updated"
-                },
-            );
-        }
-        Err(error) => fail(format!("db-provision: {error}")),
-    }
-}
-
-fn search_engine(pool: &PgPool) -> penfii_core::search::SearchEngine {
-    let config = match penfii_core::search::client::OsConfig::from_env() {
-        Ok(Some(config)) => config,
-        Ok(None) => fail("PENFII_OPENSEARCH_URL is required"),
-        Err(error) => fail(error),
-    };
-    let client = penfii_core::search::client::OsClient::new(config)
-        .unwrap_or_else(|error| fail(format!("search client: {error}")));
-    penfii_core::search::SearchEngine::new(pool.clone(), client)
-}
-
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
@@ -359,8 +274,16 @@ async fn main() {
         println!("# public key (the server reports it to browsers): {public}");
         return;
     }
-    // These two work with their own credentials, not with `DATABASE_URL`.
-    match cli.command {
+    // Opens its own connections: a database that is down or behind is what it reports, not why it stops.
+    if let Command::Doctor {
+        json,
+        timeout_seconds,
+    } = cli.command
+    {
+        doctor::run(json, std::time::Duration::from_secs(timeout_seconds)).await;
+    }
+    // These work with their own credentials, not with `DATABASE_URL`.
+    let command = match cli.command {
         Command::Migrate => {
             run_migrate().await;
             return;
@@ -372,10 +295,18 @@ async fn main() {
             run_db_provision(owner_role, runtime_role).await;
             return;
         }
-        _ => {}
-    }
+        Command::ScrubErased { apply, json } => {
+            run_scrub_erased(apply, json).await;
+            return;
+        }
+        Command::Erasures(Erasures::Apply { file, apply, json }) => {
+            run_erasures_apply(file, apply, json).await;
+            return;
+        }
+        other => other,
+    };
     // The password is read before the database is opened, so a bad or missing input never reaches it.
-    let password = match &cli.command {
+    let password = match &command {
         Command::Bootstrap { password, .. }
         | Command::CreateUser { password, .. }
         | Command::UserSetPassword { password, .. } => {
@@ -384,9 +315,33 @@ async fn main() {
         _ => None,
     };
     let pool = open_database().await;
-    match cli.command {
-        Command::VapidKeys | Command::Migrate | Command::DbProvision { .. } => {
+    match command {
+        Command::VapidKeys
+        | Command::Doctor { .. }
+        | Command::Migrate
+        | Command::DbProvision { .. }
+        | Command::ScrubErased { .. }
+        | Command::Erasures(Erasures::Apply { .. }) => {
             unreachable!("handled before the database is opened")
+        }
+        Command::EndSessions { apply } => accounts::end_sessions(&pool, apply).await,
+        Command::StorageReport { json } => {
+            if let Err(error) = storage_report::run(&pool, json).await {
+                fail(format!("storage-report: {error:?}"));
+            }
+        }
+        Command::FilesVerify {
+            grace_hours,
+            json,
+            list,
+        } => {
+            let store = penfii_core::files::ObjectStore::from_env()
+                .unwrap_or_else(|error| fail(format!("files-verify: {error}")))
+                .unwrap_or_else(|| fail("files-verify: object storage is not configured"));
+            let code = files_verify::run(&pool, &store, grace_hours, json, list.as_deref())
+                .await
+                .unwrap_or_else(|error| fail(format!("files-verify: {error}")));
+            std::process::exit(code);
         }
         Command::ConvertMarkdown { batch } => {
             let report = penfii_core::markdown_migration::run(
@@ -408,14 +363,15 @@ async fn main() {
             time_zone,
             ..
         } => {
-            let input = BootstrapInput {
+            accounts::bootstrap(
+                &pool,
                 email,
-                password: password.expect("read above"),
                 display_name,
                 workspace_name,
                 time_zone,
-            };
-            print_account(identity::bootstrap(&pool, input).await);
+                password,
+            )
+            .await
         }
         Command::CreateUser {
             email,
@@ -423,324 +379,43 @@ async fn main() {
             workspace,
             role,
             ..
-        } => {
-            let password = password.expect("read above");
-            let joined = membership::operator_create_member(
-                &pool,
-                workspace,
-                &email,
-                &password,
-                &display_name,
-                &role,
-            )
-            .await
-            .unwrap_or_else(|error| fail(format!("create-user: {}", explain(&error))));
-            print_join(&joined, &role);
-        }
+        } => accounts::create_user(&pool, email, display_name, workspace, role, password).await,
         Command::WorkspaceAddMember {
             email,
             workspace,
             role,
-        } => {
-            let joined = membership::operator_add_member(&pool, workspace, &email, &role)
-                .await
-                .unwrap_or_else(|error| fail(format!("workspace-add-member: {}", explain(&error))));
-            if let JoinOutcome::AlreadyMember { role: current } = &joined.outcome {
-                fail(format!(
-                    "workspace-add-member: the account {} is already a member of {} as {current}; nothing was changed (workspace-set-role changes the role)",
-                    joined.user_id, joined.workspace_id
-                ));
-            }
-            print_join(&joined, &role);
-        }
+        } => accounts::workspace_add_member(&pool, email, workspace, role).await,
         Command::WorkspaceSetRole {
             email,
             workspace,
             role,
-        } => {
-            let change =
-                penfii_core::admin::operator_set_member_role(&pool, workspace, &email, &role)
-                    .await
-                    .unwrap_or_else(|error| {
-                        fail(format!("workspace-set-role: {}", explain(&error)))
-                    });
-            println!(
-                "result {}",
-                if change.changed {
-                    "changed"
-                } else {
-                    "unchanged"
-                }
-            );
-            println!("user_id {}", change.user_id);
-            println!("workspace_id {workspace}");
-            println!("role {}", change.after);
-            if change.changed {
-                println!("was {}", change.before);
-            }
-        }
-        Command::WorkspaceList => {
-            let workspaces = penfii_core::admin::operator_list_workspaces(&pool)
-                .await
-                .unwrap_or_else(|error| fail(format!("workspace-list: {}", explain(&error))));
-            for w in &workspaces {
-                // A disabled account cannot sign in, so it is marked wherever it is counted.
-                let owners: Vec<String> = w
-                    .owners
-                    .iter()
-                    .map(|email| {
-                        if w.disabled_owners.contains(email) {
-                            format!("{email}(disabled)")
-                        } else {
-                            email.clone()
-                        }
-                    })
-                    .collect();
-                println!(
-                    "{} members={} disabled={} owners={} time_zone={} created={} name={:?}",
-                    w.id,
-                    w.active_members,
-                    w.disabled_members,
-                    if owners.is_empty() {
-                        "-".to_string()
-                    } else {
-                        owners.join(",")
-                    },
-                    w.time_zone,
-                    w.created_at.to_rfc3339(),
-                    w.name
-                );
-            }
-            println!("workspaces: {}", workspaces.len());
-        }
-        Command::UserIdentities { email } => {
-            let found = identity::admin_identities(&pool, &email)
-                .await
-                .unwrap_or_else(|error| fail(format!("identities: {error:?}")));
-            println!(
-                "user {} password={} mfa={} disabled={}",
-                found.user_id, found.has_password, found.mfa_enabled, found.disabled
-            );
-            for item in found.identities {
-                println!(
-                    "  {} email={} linked={} last_login={}",
-                    item.provider,
-                    item.email.as_deref().unwrap_or("-"),
-                    item.linked_at.to_rfc3339(),
-                    item.last_login_at
-                        .map(|t| t.to_rfc3339())
-                        .unwrap_or_else(|| "-".into())
-                );
-            }
-        }
+        } => accounts::workspace_set_role(&pool, email, workspace, role).await,
+        Command::WorkspaceList => accounts::workspace_list(&pool).await,
+        Command::UserIdentities { email } => accounts::user_identities(&pool, email).await,
         Command::UserSetPassword { email, .. } => {
-            let password = password.expect("read above");
-            let user_id = identity::admin_set_password(&pool, &email, &password)
-                .await
-                .unwrap_or_else(|error| fail(format!("set-password: {error:?}")));
-            println!("password set for {user_id}; all sessions and connected apps ended");
+            accounts::user_set_password(&pool, email, password).await
         }
-        Command::UserMfaReset { email } => {
-            let user_id = identity::operator_reset_mfa(&pool, &email)
-                .await
-                .unwrap_or_else(|error| fail(format!("user-mfa-reset: {error:?}")));
-            println!(
-                "two-step verification turned off for {user_id}; all sessions and connected apps ended"
-            );
-        }
+        Command::UserMfaReset { email } => accounts::user_mfa_reset(&pool, email).await,
         Command::UserSetEmail { email, new_email } => {
-            let user_id = identity::operator_set_email(&pool, &email, &new_email)
-                .await
-                .unwrap_or_else(|error| fail(format!("user-set-email: {error:?}")));
-            println!(
-                "account {user_id} now uses {new_email}; the address is unverified (no password reset is mailed to it until the person confirms it)"
-            );
+            accounts::user_set_email(&pool, email, new_email).await
         }
-        Command::UserDisable { email } => {
-            let change = penfii_core::admin::operator_set_account_disabled(&pool, &email, true)
+        Command::UserDisable { email } => accounts::user_disable(&pool, email).await,
+        Command::UserEnable { email } => accounts::user_enable(&pool, email).await,
+        Command::SearchStatus => search_status(&pool).await,
+        Command::SearchReindex { kind } => search_reindex(&pool, kind).await,
+        Command::Erasures(Erasures::Export) => {
+            let list = penfii_core::erasure::operator::export(&pool)
                 .await
-                .unwrap_or_else(|error| fail(format!("user-disable: {error:?}")));
-            println!(
-                "account {} disabled; all sessions and connected apps ended",
-                change.user_id
-            );
-            print_admin_impact(&change.impacts);
+                .unwrap_or_else(|error| fail(format!("erasures export: {}", explain(&error))));
+            print!("{list}");
         }
-        Command::UserEnable { email } => {
-            let change = penfii_core::admin::operator_set_account_disabled(&pool, &email, false)
-                .await
-                .unwrap_or_else(|error| fail(format!("user-enable: {error:?}")));
-            println!("account {} enabled", change.user_id);
-        }
-        Command::SearchStatus => {
-            let engine = search_engine(&pool);
-            println!(
-                "prefix={} owner={}",
-                engine.indexer.client.config.prefix,
-                engine.indexer.owner_id().await.unwrap_or_default()
-            );
-            if let Err(error) = engine.indexer.check_prefix().await {
-                println!("prefix check: {error:?}");
-            }
-            for state in engine.indexer.states().await.unwrap_or_default() {
-                println!(
-                    "{:8} phase={} live={} building={} error={}",
-                    state.kind,
-                    state.phase,
-                    state.live_index.as_deref().unwrap_or("-"),
-                    state.building_index.as_deref().unwrap_or("-"),
-                    state.last_error_code.as_deref().unwrap_or("-")
-                );
-            }
-            // Deliveries still to be made, and for how long the oldest due one has waited (as /readyz reads it).
-            let pending: Vec<(String, i64)> = sqlx::query_as(&format!(
-                "SELECT consumer, count(*) FROM penfii.consumer_receipts WHERE {}
-                 GROUP BY consumer ORDER BY consumer",
-                penfii_core::events::UNFINISHED
-            ))
-            .fetch_all(&pool)
-            .await
-            .unwrap_or_default();
-            let waits = penfii_core::health::read(&pool)
-                .await
-                .map(|snapshot| snapshot.consumers)
-                .unwrap_or_default();
-            for (consumer, count) in pending {
-                let waited = waits
-                    .iter()
-                    .find(|w| w.consumer == consumer)
-                    .map_or(0, |w| w.oldest_waiting_seconds);
-                println!("pending deliveries: {consumer} {count}, oldest due for {waited}s");
-            }
-            match penfii_core::search::drift::check(&engine.indexer).await {
-                Ok(check) => {
-                    let note = if check.pending > 0 {
-                        format!(
-                            " (not comparable: {} deliveries are pending)",
-                            check.pending
-                        )
-                    } else if check.moved {
-                        " (not comparable: something changed while counting; run again)".into()
-                    } else {
-                        String::new()
-                    };
-                    for count in &check.kinds {
-                        let differs = check.drift().any(|d| d.kind == count.kind);
-                        println!(
-                            "index count: {:8} database={} index={}{}{note}",
-                            count.kind,
-                            count.expected,
-                            count.indexed,
-                            if differs { " DIFFERS" } else { "" }
-                        );
-                    }
-                }
-                Err(error) => println!("index count: could not be read ({error:?})"),
-            }
-            let dead: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT consumer, count(*) FROM penfii.consumer_receipts WHERE state='DEAD' GROUP BY consumer",
-            )
-            .fetch_all(&pool)
-            .await
-            .unwrap_or_default();
-            for (consumer, count) in dead {
-                println!("dead deliveries: {consumer} {count}");
-            }
-        }
-        Command::SearchReindex { kind } => {
-            let engine = search_engine(&pool);
-            let kinds: Vec<&str> = match kind.as_deref() {
-                Some(one) => vec![one],
-                None => penfii_core::search::mapping::KINDS.to_vec(),
-            };
-            for kind in kinds {
-                if let Err(error) = engine.indexer.request_reindex(kind).await {
-                    fail(format!("{kind}: {error:?}"));
-                }
-            }
-            let done = engine
-                .indexer
-                .backfill_all()
-                .await
-                .unwrap_or_else(|error| fail(format!("reindex failed: {error:?}")));
-            println!("rebuilt: {}", done.join(", "));
-        }
-        Command::EventsDead => {
-            let dead = penfii_core::events::dead_receipts(&pool, 200)
-                .await
-                .unwrap_or_else(|error| fail(format!("events: {error:?}")));
-            println!(
-                "attempts: claims so far for a consumer outside the database (a claim after an expired lease counts); handler failures for a consumer that only writes rows"
-            );
-            for d in &dead {
-                println!(
-                    "{} consumer={} kind={} attempts={} error={}",
-                    d.event_id,
-                    d.consumer,
-                    d.event_kind,
-                    d.attempts,
-                    d.last_error_code.as_deref().unwrap_or("-")
-                );
-            }
-            println!("dead deliveries: {}", dead.len());
-        }
+        Command::EventsDead => events_dead(&pool).await,
         Command::EventsRetry {
             consumer,
             event,
             all,
-        } => {
-            if consumer.is_none() && event.is_none() && !all {
-                fail("name --consumer, --event or --all");
-            }
-            let count = penfii_core::events::requeue_dead(&pool, consumer.as_deref(), event)
-                .await
-                .unwrap_or_else(|error| fail(format!("requeue failed: {error:?}")));
-            println!("requeued: {count}");
-        }
+        } => events_retry(&pool, consumer, event, all).await,
     }
-}
-
-fn print_account(created: Result<identity::BootstrapOutput, penfii_core::CoreError>) {
-    let output = created.unwrap_or_else(|error| fail(format!("account command failed: {error:?}")));
-    println!("user_id {}", output.user_id);
-    println!("workspace_id {}", output.workspace_id);
-}
-
-/// What disabling an account left without an admin or manager, if anything. Disabling is never refused
-/// for it; a workspace owner or admin names a new admin for such a project, or a manager for such a
-/// private channel, in the web app (workspace administration), or the account is enabled again.
-fn print_admin_impact(impacts: &[penfii_core::admin::WorkspaceImpact]) {
-    for impact in impacts {
-        for project in &impact.projects {
-            let what = match project.kind.as_str() {
-                "NO_ADMIN" => "now has no admin who can act",
-                _ => "has lost its last direct admin (an admin through a team or group remains)",
-            };
-            println!(
-                "warning: project {:?} ({}) in workspace {} {what}",
-                project.name, project.project_id, impact.workspace_id
-            );
-        }
-        for channel in &impact.channels {
-            println!(
-                "warning: private channel {:?} ({}) in workspace {} now has no manager who can act",
-                channel.name, channel.channel_id, impact.workspace_id
-            );
-        }
-    }
-}
-
-/// What a join did: whether the person is new or came back, and who is in which role.
-fn print_join(joined: &OperatorJoin, role: &str) {
-    let result = match joined.outcome {
-        JoinOutcome::Joined => "joined",
-        JoinOutcome::Rejoined => "rejoined",
-        JoinOutcome::AlreadyMember { .. } => "already_member",
-    };
-    println!("result {result}");
-    println!("user_id {}", joined.user_id);
-    println!("workspace_id {}", joined.workspace_id);
-    println!("role {role}");
 }
 
 /// An error in the operator's words.

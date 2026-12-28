@@ -7,11 +7,11 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::admin::audit;
+use crate::audit::audit;
 use crate::conversation::recovery::{clear_lost_participation, lock_project_channels};
 use crate::error::CoreError;
 use crate::platform::ChangeNotice;
-use crate::project_role::{project_role, require_project_admin};
+use crate::project_role::{normalize, project_role, require_project_admin};
 
 fn project_access_role(role: &str) -> Result<&str, CoreError> {
     match role {
@@ -165,8 +165,12 @@ pub async fn set_grant(
     project_id: Uuid,
     user_id: Uuid,
     role: &str,
+    expected_role: Option<Option<&str>>,
 ) -> Result<Vec<ChangeNotice>, CoreError> {
     let role = project_access_role(role)?;
+    let expected_role = expected_role
+        .map(|read| read.map(project_access_role).transpose())
+        .transpose()?;
     let mut tx = pool.begin().await?;
     let workspace = admin_of(&mut tx, project_id, actor).await?;
     let active: bool = sqlx::query_scalar(
@@ -181,6 +185,24 @@ pub async fn set_grant(
         return Err(CoreError::validation(
             "the person must be an active member of the Workspace",
         ));
+    }
+    // `admin_of` holds the Project's row, so no other grant change runs beside this one.
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM penfii.project_user_grants WHERE project_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    // A legacy `OWNER` grant is listed as `ADMIN`, so that is what the caller read.
+    CoreError::unless_read(
+        expected_role,
+        &stored.as_deref().map(normalize),
+        &Some(role),
+    )?;
+    if stored.as_deref() == Some(role) {
+        // Nothing changes (a request sent again): no audit entry and no notice.
+        return Ok(Vec::new());
     }
     if role != "ADMIN" {
         // Giving the role to a direct admin who is the last one would leave the Project without.
@@ -434,7 +456,8 @@ pub async fn team_roster(
     project_id: Uuid,
     team_id: Uuid,
 ) -> Result<Vec<penfii_contracts::ProjectMember>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     require_project_admin(&mut conn, project_id, actor).await?;
     let rows = sqlx::query_as::<_, (Uuid, String)>(
         "SELECT u.id, u.display_name
@@ -499,7 +522,8 @@ pub async fn projects_without_admin(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<ProjectWithoutAdmin>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     crate::admin::require_manager(&mut conn, workspace_id, actor).await?;
     #[allow(clippy::type_complexity)]
     let rows = sqlx::query_as::<
@@ -733,7 +757,8 @@ pub async fn offboarding_impact(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> Result<Vec<ProjectImpact>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     crate::admin::require_manager(&mut conn, workspace_id, actor).await?;
     let member: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM penfii.workspace_members

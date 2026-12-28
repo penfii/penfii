@@ -1476,7 +1476,7 @@ async fn the_trash_shows_archived_and_expiry_and_expired_tickets_are_purged_auto
 
     // Nothing is due yet; with the sweep off nothing happens either.
     assert_eq!(
-        penfii_core::ticket_lifecycle::purge_expired(&world.pool, None, 30, 100)
+        penfii_core::work::ticket_lifecycle::purge_expired(&world.pool, 30, 100)
             .await
             .unwrap()
             .purged,
@@ -1489,7 +1489,7 @@ async fn the_trash_shows_archived_and_expiry_and_expired_tickets_are_purged_auto
     .await
     .unwrap();
     assert_eq!(
-        penfii_core::ticket_lifecycle::purge_expired(&world.pool, None, 0, 100)
+        penfii_core::work::ticket_lifecycle::purge_expired(&world.pool, 0, 100)
             .await
             .unwrap()
             .purged,
@@ -1503,7 +1503,7 @@ async fn the_trash_shows_archived_and_expiry_and_expired_tickets_are_purged_auto
         StatusCode::NO_CONTENT
     );
 
-    let sweep = penfii_core::ticket_lifecycle::purge_expired(&world.pool, None, 30, 100)
+    let sweep = penfii_core::work::ticket_lifecycle::purge_expired(&world.pool, 30, 100)
         .await
         .unwrap();
     // Plain, the archived one and the Subtask go; so does its Task, in the same pass (children first).
@@ -1535,7 +1535,7 @@ async fn the_trash_shows_archived_and_expiry_and_expired_tickets_are_purged_auto
     assert!(actor.is_none() && automatic);
     // A second pass has nothing to do.
     assert_eq!(
-        penfii_core::ticket_lifecycle::purge_expired(&world.pool, None, 30, 100)
+        penfii_core::work::ticket_lifecycle::purge_expired(&world.pool, 30, 100)
             .await
             .unwrap(),
         Default::default()
@@ -1578,7 +1578,7 @@ async fn an_expired_ticket_with_a_dependency_is_held_and_a_manual_purge_of_an_ar
         .execute(&world.pool)
         .await
         .unwrap();
-    let sweep = penfii_core::ticket_lifecycle::purge_expired(&world.pool, None, 30, 100)
+    let sweep = penfii_core::work::ticket_lifecycle::purge_expired(&world.pool, 30, 100)
         .await
         .unwrap();
     assert_eq!((sweep.purged, sweep.held), (0, 1), "kept for the next pass");
@@ -1596,7 +1596,7 @@ async fn an_expired_ticket_with_a_dependency_is_held_and_a_manual_purge_of_an_ar
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     assert_eq!(
-        penfii_core::ticket_lifecycle::purge_expired(&world.pool, None, 30, 100)
+        penfii_core::work::ticket_lifecycle::purge_expired(&world.pool, 30, 100)
             .await
             .unwrap()
             .purged,

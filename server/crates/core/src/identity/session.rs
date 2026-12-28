@@ -43,11 +43,22 @@ pub struct SessionInfo {
     pub absolute_expires_at: Option<DateTime<Utc>>,
 }
 
+const REAUTH_WINDOW_SETTING: &str = "PENFII_REAUTH_WINDOW_SECONDS";
+
 /// `PENFII_REAUTH_WINDOW_SECONDS`, default 600.
 pub fn reauth_window_seconds() -> i64 {
-    std::env::var("PENFII_REAUTH_WINDOW_SECONDS")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<i64>().ok())
+    // A value that cannot be read was refused at the start.
+    reauth_window(&crate::config::process_env).unwrap_or(DEFAULT_REAUTH_WINDOW_SECONDS)
+}
+
+/// The window, refused when the setting is set and is not a whole number.
+pub(crate) fn reauth_window(lookup: crate::config::Lookup<'_>) -> Result<i64, String> {
+    crate::config::integer(lookup, REAUTH_WINDOW_SETTING, 0)?;
+    Ok(reauth_window_from(lookup(REAUTH_WINDOW_SETTING).as_deref()))
+}
+
+fn reauth_window_from(raw: Option<&str>) -> i64 {
+    raw.and_then(|raw| raw.trim().parse::<i64>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(DEFAULT_REAUTH_WINDOW_SECONDS)
 }
@@ -150,7 +161,7 @@ async fn authenticate_session_with(
                 s.last_seen_at,
                 u.id, u.email, u.display_name, u.locale, u.time_zone, u.email_verified_at,
                 u.job_title, u.status_emoji, u.status_text, u.status_clear_at,
-                (u.avatar_object_key IS NOT NULL) AS has_avatar
+                (u.avatar_object_key IS NOT NULL) AS has_avatar, u.avatar_revision
          FROM penfii.sessions s
          JOIN penfii.users u ON u.id = s.user_id
          WHERE s.token_hash = $1
@@ -179,6 +190,7 @@ async fn authenticate_session_with(
         status_text: row.try_get("status_text")?,
         status_clear_at: row.try_get("status_clear_at")?,
         has_avatar: row.try_get("has_avatar")?,
+        avatar_revision: row.try_get("avatar_revision")?,
     });
     Ok(AuthSession {
         id,
@@ -192,12 +204,14 @@ async fn authenticate_session_with(
 
 /// Methods this account can use to prove itself again.
 pub async fn reauth_methods(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, CoreError> {
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let mut methods = Vec::new();
     let has_password: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM penfii.password_credentials WHERE user_id = $1)",
     )
     .bind(user_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     if has_password {
         methods.push("password".to_string());
@@ -206,10 +220,13 @@ pub async fn reauth_methods(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>,
         "SELECT p.provider_key FROM penfii.external_identities i
          JOIN penfii.auth_providers p ON p.id = i.provider_id
          WHERE i.user_id = $1 AND p.enabled AND p.provider_key IS NOT NULL
+           AND (p.provider_kind <> 'github' OR NOT $2)
          ORDER BY p.provider_key",
     )
     .bind(user_id)
-    .fetch_all(pool)
+    // GitHub cannot say when the person signed in there, so it does not stand in for a password.
+    .bind(has_password)
+    .fetch_all(&mut *conn)
     .await?;
     methods.extend(providers.into_iter().map(|key| format!("provider:{key}")));
     Ok(methods)
@@ -362,6 +379,11 @@ pub async fn revoke_session(
     if done.rows_affected() == 0 {
         return Err(CoreError::NotFound);
     }
+    sqlx::query("DELETE FROM penfii.push_subscriptions WHERE session_id = $1 AND user_id = $2")
+        .bind(session_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
     super::audit_user(
         &mut tx,
         user_id,
@@ -375,10 +397,12 @@ pub async fn revoke_session(
     Ok(())
 }
 
-/// Ends the web sessions of the user, except `keep` when it is given, and returns how many. The one place
+/// Ends the web sessions of the user, except `keep` when it is given, and returns how many; the Web Push
+/// subscriptions of every other browser of the person end with them (also those no session is known for).
+/// Run it in the transaction of the action. The one place
 /// that says what "end sessions" is, for every action that does it (other devices, a changed password,
 /// MFA turned on or off, a reset, an operator); OAuth/MCP grants are not touched here (see
-/// `admin::end_all_access` for the action that ends those as well).
+/// `crate::accounts::end_all_access` for the action that ends those as well).
 pub(crate) async fn end_sessions(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
@@ -390,9 +414,100 @@ pub(crate) async fn end_sessions(
     )
     .bind(user_id)
     .bind(keep)
-    .execute(conn)
+    .execute(&mut *conn)
+    .await?;
+    // After the sessions: a subscribe that holds one of them is waited for above and its row is seen here.
+    sqlx::query(
+        "DELETE FROM penfii.push_subscriptions
+         WHERE user_id = $1 AND ($2::uuid IS NULL OR session_id IS DISTINCT FROM $2)",
+    )
+    .bind(user_id)
+    .bind(keep)
+    .execute(&mut *conn)
     .await?;
     Ok(done.rows_affected())
+}
+
+/// Ends the web sessions of every account (an operator, after a restore: an open tab would go on showing what the
+/// restore removed, and sessions ended since the backup are back). `apply` makes the change, with one audit entry
+/// per account; without it only counts. Returns the sessions and the accounts they belong to.
+pub async fn end_all_sessions(pool: &PgPool, apply: bool) -> Result<(u64, u64), CoreError> {
+    let mut tx = pool.begin().await?;
+    let accounts: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT user_id, count(*) FILTER (WHERE revoked_at IS NULL) FROM penfii.sessions
+         WHERE revoked_at IS NULL OR id IN (SELECT session_id FROM penfii.push_subscriptions)
+         GROUP BY user_id
+         UNION
+         SELECT user_id, 0 FROM penfii.push_subscriptions p
+         WHERE NOT EXISTS (SELECT 1 FROM penfii.sessions s WHERE s.user_id = p.user_id
+                           AND (s.revoked_at IS NULL OR s.id = p.session_id))
+         ORDER BY 1",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let (mut sessions, mut people) = (0, 0);
+    for (user_id, live) in accounts {
+        let count = if apply {
+            end_sessions(&mut tx, user_id, None).await?
+        } else {
+            u64::try_from(live).unwrap_or(0)
+        };
+        if count == 0 {
+            continue;
+        }
+        sessions += count;
+        people += 1;
+        if apply {
+            super::audit_user(
+                &mut tx,
+                user_id,
+                None,
+                "user.sessions_revoked",
+                "OK",
+                serde_json::json!({"count": count, "via": "admin-cli"}),
+            )
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok((sessions, people))
+}
+
+/// A sign-in in a browser that still shows a session (`presented`) ends that session; a sign-in never keeps or
+/// upgrades the cookie that came with it. Its Web Push subscription moves to the new session when the same person
+/// signs in, and is removed when it is someone else. Answers the person whose session ended, so that its sockets
+/// can be told. Run it in the transaction that creates the new session, after every credential has been checked.
+pub(crate) async fn replace_session(
+    conn: &mut sqlx::PgConnection,
+    presented: Option<&str>,
+    new_session: Uuid,
+    new_user: Uuid,
+) -> Result<Option<Uuid>, CoreError> {
+    let Some(token) = presented.filter(|token| !token.is_empty()) else {
+        return Ok(None);
+    };
+    let ended: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE penfii.sessions SET revoked_at = now()
+         WHERE token_hash = $1 AND revoked_at IS NULL
+         RETURNING id, user_id",
+    )
+    .bind(super::token_hash(token))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((old_session, old_user)) = ended else {
+        return Ok(None);
+    };
+    let sql = if old_user == new_user {
+        "UPDATE penfii.push_subscriptions SET session_id = $2 WHERE session_id = $1"
+    } else {
+        "DELETE FROM penfii.push_subscriptions WHERE session_id = $1 AND $2::uuid IS NOT NULL"
+    };
+    sqlx::query(sql)
+        .bind(old_session)
+        .bind(new_session)
+        .execute(&mut *conn)
+        .await?;
+    Ok(Some(old_user))
 }
 
 /// Every web session of the user except `keep` (this device).
@@ -451,5 +566,25 @@ pub async fn record_address_failure(
                 .await
         }
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reauth_window_from_takes_a_positive_number_of_seconds_and_else_the_default() {
+        for unset in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("0"),
+            Some("-5"),
+            Some("1h"),
+            Some("1.5"),
+        ] {
+            assert_eq!(super::reauth_window_from(unset), 600, "{unset:?}");
+        }
+        assert_eq!(super::reauth_window_from(Some("90")), 90);
+        assert_eq!(super::reauth_window_from(Some(" 90 ")), 90);
     }
 }

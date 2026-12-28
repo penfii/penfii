@@ -30,11 +30,11 @@ use penfii_contracts::{
     SpaceTrash, TrashedSpace,
 };
 use serde_json::json;
+use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::access;
-use crate::admin;
 use crate::error::CoreError;
 use crate::events;
 use crate::platform::{self, ChangeNotice, ChangeOf};
@@ -131,6 +131,31 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
+    /// The marks of a row of `penfii.projects`: `workspace_id`, `name` and the four lifecycle columns.
+    pub(crate) fn of_project(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Marks {
+            workspace_id: row.try_get("workspace_id")?,
+            name: row.try_get("name")?,
+            visibility: None,
+            project_id: None,
+            archived_at: row.try_get("archived_at")?,
+            archived_by: row.try_get("archived_by")?,
+            trashed_at: row.try_get("trashed_at")?,
+            trashed_by: row.try_get("trashed_by")?,
+        })
+    }
+
+    /// The same space with the four lifecycle columns a command returned.
+    fn remarked(self, row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Marks {
+            archived_at: row.try_get("archived_at")?,
+            archived_by: row.try_get("archived_by")?,
+            trashed_at: row.try_get("trashed_at")?,
+            trashed_by: row.try_get("trashed_by")?,
+            ..self
+        })
+    }
+
     fn state(&self) -> &'static str {
         state_word(self.archived_at.is_some(), self.trashed_at.is_some())
     }
@@ -233,18 +258,7 @@ pub async fn project_command(
     .bind(project_id)
     .fetch_optional(&mut *tx)
     .await?
-    .map(|row| -> Result<Marks, sqlx::Error> {
-        Ok(Marks {
-            workspace_id: row.try_get("workspace_id")?,
-            name: row.try_get("name")?,
-            visibility: None,
-            project_id: None,
-            archived_at: row.try_get("archived_at")?,
-            archived_by: row.try_get("archived_by")?,
-            trashed_at: row.try_get("trashed_at")?,
-            trashed_by: row.try_get("trashed_by")?,
-        })
-    })
+    .map(|row| Marks::of_project(&row))
     .transpose()?
     .ok_or(CoreError::NotFound)?;
     // Project admins only, and a Project in the trash is known only to the people who may restore it. A Workspace
@@ -299,13 +313,7 @@ pub async fn project_command(
         .fetch_one(&mut *tx)
         .await?;
     let before_state = marks.state();
-    let after = Marks {
-        archived_at: row.try_get("archived_at")?,
-        archived_by: row.try_get("archived_by")?,
-        trashed_at: row.try_get("trashed_at")?,
-        trashed_by: row.try_get("trashed_by")?,
-        ..marks
-    };
+    let after = marks.remarked(&row)?;
     let result = after.lifecycle(Kind::Project, project_id);
     record(
         &mut tx,
@@ -367,7 +375,7 @@ async fn record(
     if let Some(visibility) = &after.visibility {
         data["visibility"] = json!(visibility);
     }
-    admin::audit(
+    crate::audit::audit(
         conn,
         after.workspace_id,
         Some(actor),
@@ -504,13 +512,7 @@ pub async fn channel_command(
         .fetch_one(&mut *tx)
         .await?;
     let before_state = marks.state();
-    let after = Marks {
-        archived_at: row.try_get("archived_at")?,
-        archived_by: row.try_get("archived_by")?,
-        trashed_at: row.try_get("trashed_at")?,
-        trashed_by: row.try_get("trashed_by")?,
-        ..marks
-    };
+    let after = marks.remarked(&row)?;
     let result = after.lifecycle(Kind::Channel, channel_id);
     record(
         &mut tx,
@@ -683,7 +685,8 @@ pub async fn project_state(
     actor: Uuid,
     project_id: Uuid,
 ) -> Result<SpaceLifecycleState, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let row = sqlx::query(
         "SELECT p.name, p.ticket_prefix, p.archived_at, p.archived_by, p.trashed_at, p.trashed_by,
                 (SELECT u.display_name FROM penfii.users u WHERE u.id = p.trashed_by) AS trashed_by_name
@@ -820,7 +823,8 @@ pub async fn space_trash(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<SpaceTrash, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let workspace_role = access::require_member(&mut conn, workspace_id, actor).await?;
     let workspace_admin = workspace_role == "OWNER" || workspace_role == "ADMIN";
     // The period of the automatic clean-up while it is on; none promises no date.
@@ -954,7 +958,8 @@ pub async fn space_archive(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<SpaceArchive, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let workspace_role = access::require_member(&mut conn, workspace_id, actor).await?;
     let workspace_admin = workspace_role == "OWNER" || workspace_role == "ADMIN";
     let mut items: Vec<ArchivedSpace> = Vec::new();
@@ -1051,7 +1056,8 @@ pub async fn can_open_trash(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<bool, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let role = access::require_member(&mut conn, workspace_id, actor).await?;
     if role == "OWNER" || role == "ADMIN" {
         return Ok(true);
@@ -1093,17 +1099,17 @@ pub(crate) async fn project_admin_contacts(
         return Ok(out);
     }
     let rows = sqlx::query(&format!(
-        "SELECT r.project_id, r.user_id, r.display_name, r.has_avatar
+        "SELECT r.project_id, r.user_id, r.display_name, r.has_avatar, r.avatar_revision
          FROM (
              SELECT a.project_id, u.id AS user_id, u.display_name,
-                    u.avatar_object_key IS NOT NULL AS has_avatar,
+                    u.avatar_object_key IS NOT NULL AS has_avatar, u.avatar_revision,
                     row_number() OVER (PARTITION BY a.project_id
                                        ORDER BY min(CASE a.source WHEN 'DIRECT' THEN 0 ELSE 1 END),
                                                 u.display_name, u.id) AS n
              FROM {} a
              JOIN penfii.users u ON u.id = a.user_id
              WHERE a.project_id = ANY($1) AND a.user_id <> $2
-             GROUP BY a.project_id, u.id, u.display_name, u.avatar_object_key
+             GROUP BY a.project_id, u.id, u.display_name, u.avatar_object_key, u.avatar_revision
          ) r
          WHERE r.n <= $3
          ORDER BY r.project_id, r.n",
@@ -1121,6 +1127,7 @@ pub(crate) async fn project_admin_contacts(
                 display_name: row.try_get("display_name")?,
                 role: None,
                 has_avatar: row.try_get("has_avatar")?,
+                avatar_revision: row.try_get("avatar_revision")?,
             },
         );
     }
@@ -1160,7 +1167,7 @@ pub async fn join_guide(
     if contacts.is_empty() {
         scope = "WORKSPACE_ADMINS";
         let rows = sqlx::query(
-            "SELECT u.id, u.display_name, wm.role, u.avatar_object_key IS NOT NULL AS has_avatar
+            "SELECT u.id, u.display_name, wm.role, u.avatar_object_key IS NOT NULL AS has_avatar, u.avatar_revision
              FROM penfii.workspace_members wm
              JOIN penfii.users u ON u.id = wm.user_id AND u.disabled_at IS NULL
              WHERE wm.workspace_id = $1 AND wm.state = 'ACTIVE' AND wm.role IN ('OWNER', 'ADMIN') AND wm.user_id <> $2
@@ -1178,6 +1185,7 @@ pub async fn join_guide(
                 display_name: contact.try_get("display_name")?,
                 role: Some(contact.try_get("role")?),
                 has_avatar: contact.try_get("has_avatar")?,
+                avatar_revision: contact.try_get("avatar_revision")?,
             });
         }
     }

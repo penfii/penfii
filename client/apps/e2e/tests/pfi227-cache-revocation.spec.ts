@@ -1,23 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { request as newRequest, type APIRequestContext, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { request as newRequest, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import { accountA, passwordFor } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { userSocketReady } from '../support/multiUser'
 import { expect, test } from '../support/test'
+import { heldSockets } from '../support/sockets'
+
+const HEADERS = { 'x-penfii-client': '1' }
 
 // PFI-227 (cache x revocation): answers stay current for 30 seconds to 5 minutes (PFI-201), and access that is taken
 // away still leaves the screen at once. A cached screen may show for a few milliseconds before its refusal arrives
 // (as before PFI-201); what is checked is that nothing stays. Person B holds every screen twice: open in a tab of its own, and visited and left
 // in one more tab, which goes back while its answers are still current. Person A takes the access away.
-
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 type Area = 'board' | 'ticket' | 'projectDoc' | 'projectChannel' | 'privateChannel' | 'restrictedDoc' | 'projectPeople' | 'channelPeople' | 'invitations' | 'members' | 'audit'
 type Screen = { url: string; /** What must be on the screen while B may see it, and nowhere afterwards. */ secret: string; write?: { method: string; path: string; data: unknown } }
@@ -91,21 +85,6 @@ const slowDate = (page: Page) => page.addInitScript(() => {
   } as DateConstructor
 })
 
-/** The person's user socket can be cut and given back; while cut, no new one gets through. */
-async function cuttable(context: BrowserContext) {
-  let cut = false
-  const open = new Set<{ close: () => Promise<void> }>()
-  await context.routeWebSocket(/\/v1\/ws\/user/, (socket) => {
-    if (cut) return void socket.close()
-    socket.connectToServer()
-    open.add(socket)
-  })
-  return {
-    cut: async () => { cut = true; await Promise.all([...open].map((socket) => socket.close())); open.clear() },
-    restore: () => { cut = false },
-  }
-}
-
 type Change = {
   name: string
   admin?: boolean
@@ -156,7 +135,7 @@ for (const change of changes) {
       const errors: string[] = []
       context.on('weberror', (error) => errors.push(error.error().message))
       try {
-        const link = await cuttable(context)
+        const link = await heldSockets(context, /\/v1\/ws\/user/)
         const away = `/w/${workspaceId}/drafts`
         const cached = await context.newPage()
         await slowDate(cached)
@@ -188,7 +167,7 @@ for (const change of changes) {
           await refusedWrites(context.request, change, data)
           // A session that is over stays refused. The route does that itself: in Firefox a routed socket whose server
           // handshake is refused is told neither "open" nor "close", which no browser does without the route.
-          if (!change.signedOut) link.restore()
+          if (!change.signedOut) link.allow()
         }
 
         // Open screens, with no focus and no navigation.

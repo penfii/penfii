@@ -133,9 +133,8 @@ pub(crate) const CHANNEL_CLOSED: &str = "(ch.archived_at IS NOT NULL
 /// `penfii.channel_members cm` (joined on `cm.channel_id = ch.id AND cm.user_id = $2`): an effective
 /// member of the channel ([`CHANNEL_MEMBER`]), or anyone for a public channel of no Project or Team,
 /// or the Project's (and Team's) people for a public channel of one. Active Workspace membership is
-/// checked next to it by each caller. [`ConvAccess::can_read`], `visibility::channels`, the Space
-/// listing and `project_role::channel_allowed` (the gate of a Ticket's origin channel) all read this
-/// one string.
+/// checked next to it by each caller. [`ConvAccess::can_read`], `visibility::channels` and the Space
+/// listing all read this one string. The gate of a Ticket's origin channel is [`CHANNEL_ACCESS`].
 pub(crate) const CHANNEL_READABLE: &str = concat!(
     "(ch.trashed_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM penfii.projects tp WHERE tp.id = ch.project_id AND tp.trashed_at IS NOT NULL)

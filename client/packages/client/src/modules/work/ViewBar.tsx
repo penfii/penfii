@@ -3,7 +3,7 @@ import type { Channel, LabelGroup, ProjectMember, ProjectPlanning, ProjectView, 
 import { useQuery } from '@tanstack/react-query'
 import type { FavoriteItem } from '@penfii/contracts'
 import { Button, Field } from '../../design/ui'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { FavoriteButton } from '../personal/SavedButtons'
 import { useI18n } from '../../i18n/I18nProvider'
 import { FilterPanel } from './FilterPanel'

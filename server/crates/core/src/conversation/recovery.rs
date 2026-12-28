@@ -82,7 +82,8 @@ pub async fn offboarding_impact(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> Result<Vec<ChannelImpact>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     crate::admin::require_manager(&mut conn, workspace_id, actor).await?;
     let member: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM penfii.workspace_members
@@ -347,7 +348,8 @@ pub async fn channels_without_manager(
     actor: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<ChannelWithoutManager>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     crate::admin::require_manager(&mut conn, workspace_id, actor).await?;
     let rows = sqlx::query_as::<_, WithoutManagerRow>(&format!(
         "SELECT ch.id, ch.name, ch.project_id, p.name,
@@ -526,7 +528,7 @@ pub async fn recover_manager(
         serde_json::json!({"userId": user_id, "self": actor == user_id, "newAccess": new_access}),
     )
     .await?;
-    crate::admin::audit(
+    crate::audit::audit(
         &mut tx,
         workspace,
         Some(actor),

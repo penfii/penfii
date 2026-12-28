@@ -4,11 +4,11 @@ import { useQuery } from '@tanstack/react-query'
 import type { FavoriteItem, Project } from '@penfii/contracts'
 import { EmptyState } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { useCreate } from '../shell/create'
 import { isWorkspaceManager } from '../modules/spaces/capabilities'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
-import { QueryError } from '../ui/QueryError'
+import { QueryError, lostRead } from '../ui/QueryError'
 import { ArchivedChip } from '../modules/spaces/ArchivedChip'
 import { JoinContactStack, JoinGuidePopover } from '../modules/spaces/JoinGuide'
 import { useOpenSettings } from '../shell/settings/useOpenSettings'
@@ -25,7 +25,7 @@ export function ProjectIndex({ workspaceId }: { workspaceId: string }) {
   const favorites = useQuery({ ...queries.favorites(workspaceId), enabled: workspaceId.length > 0 })
   const [params] = useSearchParams()
   const { t } = useI18n()
-  if (space.isError) return <div className="page-scroll"><QueryError query={space} /></div>
+  if (lostRead(space)) return <div className="page-scroll"><QueryError query={space} /></div>
   if (!space.data) return <div className="page-scroll"><p className="hint">{t('loading')}</p></div>
   const projects = space.data.projects
   return params.get('browse') === 'all' ? (
@@ -49,7 +49,7 @@ function ProjectCard({ workspaceId, project }: { workspaceId: string; project: P
 }
 
 function MyProjects({ workspaceId, projects, favorites }: { workspaceId: string; projects: Project[]; favorites: FavoriteItem[] }) {
-  const { t } = useI18n()
+  const { t, num } = useI18n()
   const open = useCreate()
   const canCreate = isWorkspaceManager(useWorkspaceRole(workspaceId))
   const mine = myProjects(projects, favorites)
@@ -62,12 +62,12 @@ function MyProjects({ workspaceId, projects, favorites }: { workspaceId: string;
           <p>{t('projects.mine.lead')}</p>
         </div>
         <div className="project-index-actions">
-          <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects?browse=all`}>{t('projects.browseAll', { count: String(projects.length) })}</Link>
+          <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects?browse=all`}>{t('projects.browseAll', { count: projects.length })}</Link>
           {canCreate ? <button type="button" className="btn btn-primary" onClick={() => open('project')}>+ {t('shell.projects.new')}</button> : null}
         </div>
       </header>
       {count === 0 ? (
-        <EmptyState title={t('projects.mine.emptyTitle')} body={projects.length === 0 ? t('empty.projectsBody') : t('projects.mine.emptyBody', { count: String(projects.length) })}>
+        <EmptyState title={t('projects.mine.emptyTitle')} body={projects.length === 0 ? t('empty.projectsBody') : t('projects.mine.emptyBody', { count: projects.length })}>
           {projects.length > 0 ? <Link className="btn btn-primary" to={`/w/${workspaceId}/projects?browse=all`}>{t('projects.browseAllShort')}</Link> : null}
           {canCreate ? <button type="button" className="btn btn-secondary" onClick={() => open('project')}>+ {t('shell.projects.new')}</button> : null}
         </EmptyState>
@@ -75,7 +75,7 @@ function MyProjects({ workspaceId, projects, favorites }: { workspaceId: string;
         <>
           {mine.favorites.length > 0 ? (
             <section aria-labelledby="mine-favorites">
-              <h2 id="mine-favorites" className="project-group-title">{t('projects.favorites')} <span className="list-count">{mine.favorites.length}</span></h2>
+              <h2 id="mine-favorites" className="project-group-title">{t('projects.favorites')} <span className="list-count">{num(mine.favorites.length)}</span></h2>
               <ul className="project-grid">
                 {mine.favorites.map((project) => <ProjectCard key={project.id} workspaceId={workspaceId} project={project} />)}
               </ul>
@@ -83,7 +83,7 @@ function MyProjects({ workspaceId, projects, favorites }: { workspaceId: string;
           ) : null}
           {mine.others.length > 0 ? (
             <section aria-labelledby="mine-others">
-              <h2 id="mine-others" className="project-group-title">{mine.favorites.length > 0 ? t('projects.otherMine') : t('projects.participatingList')} <span className="list-count">{mine.others.length}</span></h2>
+              <h2 id="mine-others" className="project-group-title">{mine.favorites.length > 0 ? t('projects.otherMine') : t('projects.participatingList')} <span className="list-count">{num(mine.others.length)}</span></h2>
               <ul className="project-grid">
                 {mine.others.map((project) => <ProjectCard key={project.id} workspaceId={workspaceId} project={project} />)}
               </ul>
@@ -98,7 +98,7 @@ function MyProjects({ workspaceId, projects, favorites }: { workspaceId: string;
 const FILTERS: JoinFilter[] = ['all', 'in', 'out']
 
 function AllProjects({ workspaceId, projects }: { workspaceId: string; projects: Project[] }) {
-  const { t } = useI18n()
+  const { t, num } = useI18n()
   const [params, setParams] = useSearchParams()
   const query = params.get('q') ?? ''
   const join = joinFilter(params.get('join'))
@@ -157,12 +157,12 @@ function AllProjects({ workspaceId, projects }: { workspaceId: string; projects:
         <div className="view-layouts" role="group" aria-label={t('projects.joinFilter')}>
           {FILTERS.map((item) => (
             <button key={item} type="button" className={item === join ? 'view-layout on' : 'view-layout'} aria-pressed={item === join} onClick={() => update({ join: item })}>
-              {t(`projects.join.${item}`)} <span className="list-count">{counts[item]}</span>
+              {t(`projects.join.${item}`)} <span className="list-count">{num(counts[item])}</span>
             </button>
           ))}
         </div>
       </div>
-      <p className="hint" role="status">{t('projects.shownCount', { shown: String(shown.length), total: String(projects.length) })}</p>
+      <p className="hint" role="status">{t('projects.shownCount', { shown: shown.length, total: projects.length })}</p>
       {projects.length === 0 ? (
         <EmptyState title={t('tree.emptyProjects')} body={t('empty.projectsBody')} />
       ) : shown.length === 0 ? (

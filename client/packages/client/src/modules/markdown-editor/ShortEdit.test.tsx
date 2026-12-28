@@ -35,11 +35,11 @@ describe('ShortMarkdownEdit (PFI-106)', () => {
     expect(box.value).toBe('Old **goal**')
     fireEvent.input(box, { target: { value: '  New *goal*\n- a\n- b  ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(save).toHaveBeenCalledWith('New *goal*\n- a\n- b', 0))
+    await waitFor(() => expect(save).toHaveBeenCalledWith('New *goal*\n- a\n- b', 0, 'Old **goal**'))
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
     fireEvent.input(await editor(), { target: { value: '   ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(save).toHaveBeenLastCalledWith(null, 0))
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(null, 0, 'Old **goal**'))
   })
 
   it('keeps the text and says why when the save fails; only Cancel edit drops it', async () => {

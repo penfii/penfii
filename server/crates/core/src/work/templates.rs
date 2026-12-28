@@ -16,9 +16,9 @@ use super::TITLE_MAX_CHARS;
 use super::label_groups;
 use super::tickets::{BODY_MAX_BYTES, assignee_problem, validate_labels_plain, validate_type};
 use crate::error::CoreError;
-use crate::plan_fields::{self, EstimateInput};
 use crate::project_role::{can_collaborate, can_manage, require_project_role};
 use crate::restricted::{self, Body};
+use crate::work::plan_fields::{self, EstimateInput};
 
 /// The most templates one Project keeps. A list is read whole by the create form, and a menu of more is not a menu.
 pub const MAX_TEMPLATES_PER_PROJECT: i64 = 50;
@@ -57,10 +57,11 @@ pub struct TemplateUpdate {
 }
 
 fn version_conflict(current: i64) -> CoreError {
-    CoreError::conflict_extra(
+    CoreError::stale(
         "version_conflict",
         "the template changed since you opened it",
-        serde_json::from_value(json!({"currentVersion": current})).unwrap_or_default(),
+        "currentVersion",
+        current,
     )
 }
 
@@ -354,7 +355,9 @@ pub async fn list_templates(
     actor: Uuid,
     project_id: Uuid,
 ) -> Result<Vec<TicketTemplate>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (workspace, role) = require_project_role(&mut tx, project_id, actor, false).await?;
     if !can_collaborate(&role) {
         return Err(CoreError::forbidden("project editor required"));

@@ -76,7 +76,7 @@ impl HttpClientFetcher {
         Self {
             recent: Mutex::new(VecDeque::new()),
             by_host: Mutex::new(std::collections::HashMap::new()),
-            // Checked when the process started (`config::startup_checks`).
+            // Checked when the process started (`config::Settings::read`).
             private_hosts: crate::config::hosts(
                 &crate::config::process_env,
                 "PENFII_MCP_CIMD_PRIVATE_HOSTS",
@@ -149,7 +149,7 @@ impl ClientFetcher for HttpClientFetcher {
                 .first()
                 .copied()
                 .ok_or_else(|| CoreError::validation("client metadata host is not public"))?;
-            let http = reqwest::Client::builder()
+            let http = crate::net::http_client()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
                 .no_proxy()

@@ -214,3 +214,107 @@ describe('new-Doc drafts across tabs (PFI-245)', () => {
     expect(localStorage.getItem(draftKey('me'))).toBe(under)
   })
 })
+
+describe('a new draft takes the keyboard (UI-1-R-7)', () => {
+  it('puts the focus in its title, so writing starts without a Tab through the whole page list', async () => {
+    mount('/w/w/docs?draft=1')
+    const title = await titleBox()
+    await waitFor(() => expect(document.activeElement).toBe(title))
+  })
+})
+
+describe('a create the server refused (UI-2-A-3)', () => {
+  const sentTitles = () => api.createDoc.mock.calls.map((call) => (call[1] as { title: string }).title)
+  const refusedThenChanged = async (refusal: ApiError) => {
+    api.createDoc.mockRejectedValueOnce(refusal).mockResolvedValue(made)
+    mount('/w/w/docs?draft=1')
+    fireEvent.change(await titleBox(), { target: { value: 'Refused' } })
+    await save()
+    await screen.findByRole('alert')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep writing' }))
+    fireEvent.change(await titleBox(), { target: { value: 'Changed' } })
+    await save()
+    await waitFor(() => expect(localStorage.getItem(draftKey('me'))).toBeNull())
+  }
+
+  it.each([[400, 'validation'], [403, 'forbidden'], [404, 'not_found'], [409, 'conflict'], [413, 'payload_too_large']])(
+    'is not sent again after a %i: the next save sends only what is written now',
+    async (status, code) => {
+      await refusedThenChanged(new ApiError(status, code, 'no'))
+      expect(sentTitles()).toEqual(['Refused', 'Changed'])
+      expect(api.createDoc.mock.calls[1]![2]).not.toBe(api.createDoc.mock.calls[0]![2])
+    },
+  )
+
+  it.each([[0, 'network'], [401, 'unauthorized'], [408, 'timeout'], [429, 'rate_limited'], [503, 'unavailable']])(
+    'is asked about again after a %i, which does not say that no page was made',
+    async (status, code) => {
+      await refusedThenChanged(new ApiError(status, code, 'unknown'))
+      expect(sentTitles()).toEqual(['Refused', 'Refused'])
+      expect(api.createDoc.mock.calls[1]![2]).toBe(api.createDoc.mock.calls[0]![2])
+    },
+  )
+
+  it('says that the page above is the reason, and what to do', async () => {
+    api.createDoc.mockRejectedValueOnce(new ApiError(422, 'doc_parent_invalid', 'no'))
+    mount('/w/w/docs?draft=1')
+    fireEvent.change(await titleBox(), { target: { value: 'Refused' } })
+    await save()
+    expect((await screen.findByRole('alert')).textContent).toContain('restore it, then save again')
+  })
+
+  it('is dropped when it is only refused at the question, and the same save makes the page as written now', async () => {
+    api.createDoc
+      .mockRejectedValueOnce(new ApiError(0, 'network', 'offline'))
+      .mockRejectedValueOnce(new ApiError(403, 'forbidden', 'no'))
+      .mockResolvedValue(made)
+    mount('/w/w/docs?draft=1')
+    fireEvent.change(await titleBox(), { target: { value: 'Refused' } })
+    await save()
+    await screen.findByRole('alert')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep writing' }))
+    fireEvent.change(await titleBox(), { target: { value: 'Changed' } })
+    await save()
+    await waitFor(() => expect(localStorage.getItem(draftKey('me'))).toBeNull())
+    expect(sentTitles()).toEqual(['Refused', 'Refused', 'Changed'])
+  })
+})
+
+describe('a sub-page draft whose parent is gone (UI-2-A-10)', () => {
+  const sent = (at: number) => api.createDoc.mock.calls[at]![1] as { parentId: string | null; visibility: string; projectId: string | null }
+  const invitedOnly = () => screen.getByRole<HTMLInputElement>('radio', { name: /Only people invited/ })
+  const askToSave = async () => fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+  const gone = async () => {
+    api.createDoc.mockRejectedValueOnce(new ApiError(422, 'doc_parent_invalid', 'no')).mockResolvedValue(made)
+    mount('/w/w/docs?draft=1&parent=pp')
+    fireEvent.change(await titleBox(), { target: { value: 'Under' } })
+    await save()
+    fireEvent.click(await screen.findByRole('button', { name: 'Save without the page above' }))
+  }
+
+  it('can be saved without it, shared with nobody else unless the person chooses so', async () => {
+    await gone()
+    expect(invitedOnly().checked).toBe(true)
+    expect(screen.getByRole('combobox', { name: 'Place' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save and create' }))
+    await waitFor(() => expect(localStorage.getItem(draftKey('me'))).toBeNull())
+    expect(sent(1)).toMatchObject({ parentId: null, projectId: null, visibility: 'RESTRICTED' })
+  })
+
+  it('stays without it, and narrow, after a reload of the address that still names the parent', async () => {
+    await gone()
+    cleanup()
+    mount('/w/w/docs?draft=1&parent=pp')
+    await waitFor(() => expect((screen.getByRole('textbox', { name: 'Title (required)' }) as HTMLInputElement).value).toBe('Under'))
+    await askToSave()
+    expect(invitedOnly().checked).toBe(true)
+  })
+
+  it('is also asked for narrowly when it is continued here because the place is not available', async () => {
+    localStorage.setItem(draftKey('me'), JSON.stringify({ v: 2, title: 'Orphan', markdown: '', savedAt: Date.now(), context: { projectId: null, parentId: 'pp', parentVisibility: 'RESTRICTED' } }))
+    mount('/w/w/docs?draft=1')
+    await waitFor(() => expect((screen.getByRole('textbox', { name: 'Title (required)' }) as HTMLInputElement).value).toBe('Orphan'))
+    await askToSave()
+    expect(invitedOnly().checked).toBe(true)
+  })
+})

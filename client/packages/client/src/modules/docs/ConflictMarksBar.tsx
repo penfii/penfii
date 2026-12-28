@@ -15,7 +15,7 @@ export function ConflictMarksBar({ text, labels, editor }: { text: string; label
   if (count === 0) return null
   return (
     <div className="doc-marks" data-doc-marks>
-      <p>{t('docs.conflict.marked', { count: String(count) })}</p>
+      <p>{t('docs.conflict.marked', { count: count })}</p>
       <div className="doc-marks-actions">
         <Button variant="secondary" onClick={() => editor.current?.goToLine(lines, 'first')}>{t('docs.conflict.first')}</Button>
         <Button variant="secondary" onClick={() => editor.current?.goToLine(lines, 'next')}>{t('docs.conflict.next')}</Button>

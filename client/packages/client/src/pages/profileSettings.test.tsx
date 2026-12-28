@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { ApiError } from '@penfii/api-client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { queryKeys } from '../queryKeys'
+import { queryKeys } from '../data/queryKeys'
 
 const api = vi.hoisted(() => ({ me: vi.fn(), updateProfile: vi.fn(), listWorkspaces: vi.fn(), listPeople: vi.fn() }))
 vi.mock('../api', () => ({ api }))

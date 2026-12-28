@@ -64,6 +64,8 @@ pub struct Services {
     pub limits: penfii_core::Limits,
     pub mailer: Option<std::sync::Arc<penfii_core::mail::Mailer>>,
     pub invite_links: penfii_core::invite_link::InviteLinks,
+    /// The turns of each person's requests, shared with the web routes (PFI-230).
+    pub turns: std::sync::Arc<penfii_core::fairness::UserGates>,
 }
 
 pub struct McpContext {
@@ -99,8 +101,8 @@ impl RateLimiter {
         }
     }
 
-    /// Counts one call of `grant` at `now`; whether it is within `CALLS_PER_MINUTE`.
-    fn allow(&mut self, grant: Uuid, now: Instant) -> bool {
+    /// Counts one call of `grant` at `now`. Past `CALLS_PER_MINUTE` it says in how many seconds the window ends.
+    fn allow(&mut self, grant: Uuid, now: Instant) -> Result<(), u64> {
         if now.duration_since(self.swept_at) >= WINDOW {
             self.windows
                 .retain(|_, (started, _)| now.duration_since(*started) <= WINDOW);
@@ -111,7 +113,10 @@ impl RateLimiter {
             *entry = (now, 0);
         }
         entry.1 += 1;
-        entry.1 <= CALLS_PER_MINUTE
+        if entry.1 <= CALLS_PER_MINUTE {
+            return Ok(());
+        }
+        Err(WINDOW.saturating_sub(now.duration_since(entry.0)).as_secs() + 1)
     }
 }
 
@@ -138,7 +143,7 @@ impl McpContext {
     }
 
     /// See [`RateLimiter`]. A lock that a panic left poisoned is still usable: the limiter holds only counters.
-    fn within_rate_limit(&self, grant: Uuid) -> bool {
+    fn within_rate_limit(&self, grant: Uuid) -> Result<(), u64> {
         let mut limiter = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
         limiter.allow(grant, Instant::now())
     }
@@ -150,6 +155,8 @@ pub struct Mirrored {
     pub protocol_version: Option<String>,
     pub method: Option<String>,
     pub name: Option<String>,
+    /// What each `toolsets` key of the address holds (`catalog::Selection`).
+    pub toolsets: Vec<String>,
 }
 
 /// What the HTTP layer knows about the request before MCP sees it.
@@ -217,6 +224,12 @@ impl Reply {
             code: code.to_string(),
         });
         self
+    }
+
+    /// HTTP 429 for a call over the limit, `wait` seconds before the next one can be made.
+    pub(crate) fn too_many(id: &Value, wait: u64) -> Self {
+        let data = json!({"retryAfterSeconds": wait});
+        Self::rpc_error(429, id, -32000, "Too many requests", Some(data))
     }
 
     pub(crate) fn rpc_error(
@@ -380,8 +393,20 @@ pub async fn handle(
         }
     };
 
+    let selection = catalog::Selection::parse(&mirrored.toolsets);
+    if selection.is_err() && matches!(method, "initialize" | "server/discover" | "tools/list") {
+        return Reply::rpc_error(
+            200,
+            &id_value,
+            -32602,
+            "toolsets is not valid",
+            Some(json!({"code": "unknown_toolset", "toolsets": catalog::Selection::names()})),
+        );
+    }
+    let selection = selection.unwrap_or_default();
+
     match method {
-        "initialize" => initialize(ctx, &id_value, params),
+        "initialize" => initialize(ctx, &id_value, params, selection.as_ref()),
         "ping" if era == Era::Legacy => {
             Reply::ok(json!({"jsonrpc": "2.0", "id": id_value, "result": {}}))
         }
@@ -391,7 +416,7 @@ pub async fn handle(
                 "capabilities": capabilities(Era::Modern),
                 "_meta": {"io.modelcontextprotocol/serverInfo": server_info(),
                           "penfii/catalogVersion": catalog_version(ctx)},
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(selection.as_ref()),
                 "ttlMs": 3_600_000,
                 "cacheScope": "private",
             });
@@ -403,7 +428,7 @@ pub async fn handle(
             Reply::rpc_error(200, &id_value, -32602, "cursor is not valid", None)
         }
         "tools/list" => {
-            let mut result = json!({"tools": list_tools(ctx, principal).await,
+            let mut result = json!({"tools": list_tools(ctx, principal, selection.as_ref()).await,
                                     "_meta": {"penfii/catalogVersion": catalog_version(ctx)}});
             if era == Era::Modern {
                 result["ttlMs"] = json!(60_000);
@@ -498,7 +523,19 @@ fn check_headers(
     Ok(())
 }
 
-fn initialize(ctx: &McpContext, id: &Value, params: &Map<String, Value>) -> Reply {
+fn instructions(selection: Option<&catalog::Selection>) -> String {
+    match selection {
+        Some(selection) => format!("{INSTRUCTIONS} {}", selection.sentence()),
+        None => INSTRUCTIONS.to_string(),
+    }
+}
+
+fn initialize(
+    ctx: &McpContext,
+    id: &Value,
+    params: &Map<String, Value>,
+    selection: Option<&catalog::Selection>,
+) -> Reply {
     let requested = params.get("protocolVersion").and_then(Value::as_str);
     // No session id is issued: no operation depends on one.
     let version = match requested {
@@ -509,19 +546,22 @@ fn initialize(ctx: &McpContext, id: &Value, params: &Map<String, Value>) -> Repl
         "protocolVersion": version,
         "capabilities": capabilities(Era::Legacy),
         "serverInfo": server_info(),
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions(selection),
         "_meta": {"penfii/catalogVersion": catalog_version(ctx)},
     }}))
 }
 
 fn tool_definition(ctx: &McpContext, op: &Operation) -> Value {
+    definition(ctx.services.limits.effective_mcp_small_file_max_bytes(), op)
+}
+
+fn definition(file_limit: usize, op: &Operation) -> Value {
     let mut input_schema = (op.input_schema)();
     let description = if op.toolset == catalog::Toolset::File {
-        let limit = ctx.services.limits.effective_mcp_small_file_max_bytes();
-        domains::describe_file_limit(limit, op, &mut input_schema);
+        domains::describe_file_limit(file_limit, op, &mut input_schema);
         std::borrow::Cow::Owned(
             op.description
-                .replace("{inline_file_bytes}", &limit.to_string()),
+                .replace("{inline_file_bytes}", &file_limit.to_string()),
         )
     } else {
         std::borrow::Cow::Borrowed(op.description)
@@ -559,7 +599,11 @@ fn tool_definition(ctx: &McpContext, op: &Operation) -> Value {
 /// the connection cannot call yet is listed with its `securitySchemes`, and calling it answers
 /// `insufficient_scope`. Hiding is a convenience; `tools/call` checks scope, policy and the
 /// person's own permission every time.
-async fn list_tools(ctx: &McpContext, principal: &Principal) -> Vec<Value> {
+async fn list_tools(
+    ctx: &McpContext,
+    principal: &Principal,
+    selection: Option<&catalog::Selection>,
+) -> Vec<Value> {
     // Hiding is a convenience (every call is checked again): a policy that cannot be read lists nothing.
     let policies = tools::reachable_policies(ctx, principal)
         .await
@@ -568,6 +612,7 @@ async fn list_tools(ctx: &McpContext, principal: &Principal) -> Vec<Value> {
         .iter()
         .copied()
         .filter(|op| op.available)
+        .filter(|op| selection.is_none_or(|selection| selection.lists(op)))
         .filter(|op| policies.iter().any(|p| p.allows(op.risk)))
         .map(|op| tool_definition(ctx, op))
         .collect()
@@ -606,13 +651,12 @@ async fn call_tool(
             "arguments_not_object",
         );
     }
-    if !ctx.within_rate_limit(principal.grant_id) {
-        return Reply::rpc_error(429, id, -32000, "Too many requests", None).at(
-            "policy",
-            Some(op.tool),
-            "rate_limited",
-        );
+    if let Err(wait) = ctx.within_rate_limit(principal.grant_id) {
+        return Reply::too_many(id, wait).at("policy", Some(op.tool), "rate_limited");
     }
+    let Ok(_turn) = ctx.services.turns.enter(principal.user_id).await else {
+        return Reply::too_many(id, 1).at("policy", Some(op.tool), "rate_limited");
+    };
     let request_id = trace.request_id.clone();
     // The call's log row id. The Core commands the call runs record it as their command id, which
     // is how a Ticket revision, an Activity row or an audit entry names the client that made it.
@@ -831,19 +875,19 @@ mod limiter_tests {
 
         // The limit and the window are as before: 120 calls, then refused until the window ends.
         for call in 1..=CALLS_PER_MINUTE {
-            assert!(limiter.allow(busy, start), "call {call}");
+            assert!(limiter.allow(busy, start).is_ok(), "call {call}");
         }
-        assert!(!limiter.allow(busy, start));
-        assert!(!limiter.allow(busy, start + Duration::from_secs(60)));
-        assert!(limiter.allow(busy, start + Duration::from_secs(61)));
+        assert_eq!(limiter.allow(busy, start), Err(61));
+        assert_eq!(limiter.allow(busy, start + Duration::from_secs(60)), Err(1));
+        assert!(limiter.allow(busy, start + Duration::from_secs(61)).is_ok());
 
         // Many grants each call once, then nobody calls for two windows: the next call sweeps them.
         for _ in 0..1000 {
-            limiter.allow(Uuid::new_v4(), start + Duration::from_secs(61));
+            let _ = limiter.allow(Uuid::new_v4(), start + Duration::from_secs(61));
         }
         assert_eq!(limiter.windows.len(), 1001);
         let later = start + Duration::from_secs(61 + 130);
-        assert!(limiter.allow(busy, later));
+        assert!(limiter.allow(busy, later).is_ok());
         assert_eq!(
             limiter.windows.len(),
             1,
@@ -860,6 +904,83 @@ mod limiter_tests {
         }));
         assert!(limiter.is_poisoned());
         let mut again = limiter.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(again.allow(Uuid::new_v4(), Instant::now()));
+        assert!(again.allow(Uuid::new_v4(), Instant::now()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod toolset_tests {
+    use super::*;
+    use catalog::{CORE_TOOLS, Selection, Toolset};
+    use penfii_core::oauth::policy::RiskClass;
+
+    fn standard() -> impl Iterator<Item = &'static Operation> {
+        catalog::all()
+            .iter()
+            .copied()
+            .filter(|op| op.available && matches!(op.risk, RiskClass::Read | RiskClass::Write))
+    }
+
+    fn size(tools: &[&Operation]) -> usize {
+        let limit = penfii_core::Limits::from_lookup(&|_| None)
+            .unwrap()
+            .effective_mcp_small_file_max_bytes();
+        let list: Vec<Value> = tools.iter().map(|op| definition(limit, op)).collect();
+        serde_json::to_string(&list).unwrap().len()
+    }
+
+    fn selected(value: &str) -> Vec<&'static Operation> {
+        let selection = Selection::parse(&[value.to_string()]).unwrap().unwrap();
+        standard().filter(|op| selection.lists(op)).collect()
+    }
+
+    /// The bounds of PFI-229. A ticket that adds a tool gives it a toolset and stays inside them.
+    #[test]
+    fn the_lists_stay_within_their_sizes() {
+        for name in CORE_TOOLS {
+            assert!(catalog::by_tool(name).is_some(), "{name} is not a tool");
+        }
+        assert!(CORE_TOOLS.len() <= 36);
+        let full = size(&standard().collect::<Vec<_>>());
+        assert!(full <= 320_000, "full: {full}");
+        let core = size(&selected("core"));
+        assert!(core <= 52_000, "core: {core}");
+        for set in Selection::names().into_iter().skip(2) {
+            let tools = selected(set);
+            assert!(tools.len() <= 45, "{set}: {} tools", tools.len());
+            assert!(size(&tools) <= 56_000, "{set}: {} bytes", size(&tools));
+        }
+        assert!(selected("ticket,doc,project").len() < 128);
+    }
+
+    #[test]
+    fn a_selection_is_the_union_and_a_mistake_is_refused() {
+        let parse = |value: &str| Selection::parse(&[value.to_string()]);
+        for whole in ["", ",", "all", "doc,all"] {
+            assert_eq!(parse(whole), Ok(None), "{whole:?}");
+        }
+        assert_eq!(Selection::parse(&[]), Ok(None));
+        assert!(parse("doc,doc").is_ok());
+        assert!(parse("Doc").is_err());
+        assert!(parse("doc, file").is_err());
+        assert!(parse(&["doc"; 21].join(",")).is_err());
+        assert!(Selection::parse(&["doc".into(), "file".into()]).is_err());
+        let tools = selected("doc,file");
+        assert!(tools.iter().any(|op| op.toolset == Toolset::File));
+        assert!(tools.iter().all(|op| {
+            matches!(op.toolset, Toolset::Doc | Toolset::File)
+                || catalog::ALWAYS_LISTED.contains(&op.tool)
+        }));
+    }
+
+    #[test]
+    fn the_instructions_say_that_the_list_is_narrowed() {
+        assert_eq!(instructions(None), INSTRUCTIONS);
+        for value in Selection::names() {
+            let selection = Selection::parse(&[value.to_string()]).unwrap();
+            let told = instructions(selection.as_ref());
+            assert!(told.chars().count() <= 4096, "{value}: {}", told.len());
+            assert!(told.starts_with(INSTRUCTIONS));
+        }
     }
 }

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { APIRequestContext } from '@playwright/test'
 import { accountA, accountB } from '../support/accounts'
-import { Api, apiAs, signedInContext } from '../support/api'
+import { Api, apiAs, signedInContext, call } from '../support/api'
 import { expect, test } from '../support/test'
 
 // Restoring a Doc Version (one server operation for the web app, the API and MCP). An editor who cannot read one of the
@@ -9,13 +8,6 @@ import { expect, test } from '../support/test'
 // keeps the page as it was as a Version, and the owner still sees the whole text. Every page here is made for the test
 // (`e2e-restore-*`) and deleted at the end.
 const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 type Doc = { id: string; title: string; revisionNo: number; contentMd: string }
 

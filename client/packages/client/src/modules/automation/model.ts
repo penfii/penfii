@@ -45,15 +45,25 @@ export type Definition = {
 
 export const SEARCH_VARIABLES = ['search.count', 'search.list', 'search.more', 'search.truncated']
 
+const DAY_OPERATORS: ReadonlySet<unknown> = new Set(['before', 'after', 'on', 'withinDays', 'lastDays', 'overdue'])
+
+/** Whether a rule counts days: a condition on a date, or `{{today}}` in what it writes. Without a zone they are UTC days. */
+export function usesDays(part: unknown): boolean {
+  if (typeof part === 'string') return /\{\{\s*today\s*\}\}/.test(part)
+  if (typeof part !== 'object' || part === null) return false
+  if ('operator' in part && DAY_OPERATORS.has(part.operator)) return true
+  return Object.values(part).some(usesDays)
+}
+
 /** A blank rule: no event chosen and no action (PR-20). Saving a draft like this is allowed; activating it is not. */
-export function emptyDefinition(projectIds: string[]): Definition {
+export function emptyDefinition(projectIds: string[], timeZone: string | null = null): Definition {
   return {
     schema: 1,
     trigger: { kind: 'EVENT', eventKind: '' },
     branchMode: 'IF_ELSE',
     branches: [{ name: '', actions: [] }],
     scope: { projectIds, channelIds: [], disclosureChannelIds: [] },
-    settings: { allowChain: false, maxDepth: 3, failureNotify: 'OWNER', timeZone: null },
+    settings: { allowChain: false, maxDepth: 3, failureNotify: 'OWNER', timeZone },
   }
 }
 
@@ -103,9 +113,14 @@ export function normalize(raw: Record<string, unknown> | null | undefined, proje
 // What the editor offers. The server's `definition.rs` is the authority; a value it refuses comes back as a problem.
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** A Sprint's events have no ticket: a condition on a ticket's field never holds for them. */
+export const isSprintEvent = (trigger: Trigger) => trigger.kind === 'EVENT' && trigger.eventKind.startsWith('sprint.')
+
+/** The triggers offered to a rule. A saved rule may wait for another the server knows; a trashed ticket is not offered
+ * because a rule cannot act on it. */
 export const EVENT_KINDS = [
   'ticket.created', 'ticket.updated', 'ticket.field_changed', 'ticket.status_changed', 'ticket.assigned', 'ticket.archived', 'ticket.unarchived',
-  'ticket.trashed', 'ticket.restored', 'ticket.commented', 'ticket.related_added', 'ticket.related_removed', 'ticket.dependency_added',
+  'ticket.restored', 'ticket.commented', 'ticket.related_added', 'ticket.related_removed', 'ticket.dependency_added',
   'ticket.dependency_removed', 'ticket.milestones_changed', 'ticket.sprint_changed', 'ticket.copied', 'ticket.project_moved',
 ] as const
 

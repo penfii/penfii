@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, IDEMPOTENT_WRITE, Operation, Toolset, WorkspaceResolver, idempotency_key_property,
@@ -55,6 +54,18 @@ fn schema_project_lifecycle() -> Value {
     )
 }
 
+async fn project_lifecycle(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let (action, request) = lifecycle_request(args)?;
+    let key = crate::tools::optional_idempotency(args)?;
+    let (after, notices) =
+        space_lifecycle::project_command(pool, user, project_id, action, &request, key.as_deref())
+            .await?;
+    announce(ctx, notices);
+    Ok(Done::about(to_value(&after)?, "project", project_id))
+}
+
 fn schema_channel_lifecycle() -> Value {
     object_schema(
         lifecycle_properties("channelId", "Channel id."),
@@ -62,11 +73,29 @@ fn schema_channel_lifecycle() -> Value {
     )
 }
 
+async fn channel_lifecycle(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let channel_id = uuid_arg(args, "channelId")?;
+    let (action, request) = lifecycle_request(args)?;
+    let key = crate::tools::optional_idempotency(args)?;
+    let (after, notices) =
+        space_lifecycle::channel_command(pool, user, channel_id, action, &request, key.as_deref())
+            .await?;
+    announce(ctx, notices);
+    Ok(Done::about(to_value(&after)?, "channel", channel_id))
+}
+
 fn schema_space_trash() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property()}),
         &["workspaceId"],
     )
+}
+
+async fn space_trash_list(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let trash = space_lifecycle::space_trash(pool, user, uuid_arg(args, "workspaceId")?).await?;
+    Ok(done(to_value(&trash)?))
 }
 
 fn lifecycle_request(args: &Value) -> Result<(Action, SpaceLifecycleRequest), Failure> {
@@ -118,6 +147,96 @@ fn project_only() -> Value {
     )
 }
 
+async fn project_members(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let members = work::project_members(pool, user, project_id).await?;
+    Ok(Done::about(
+        json!({"members": to_value(&members)?}),
+        "project",
+        project_id,
+    ))
+}
+
+async fn project_ticket_types(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let types = work::project_ticket_types(pool, user, project_id).await?;
+    Ok(Done::about(
+        json!({"ticketTypes": to_value(&types)?}),
+        "project",
+        project_id,
+    ))
+}
+
+async fn project_labels(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let labels = work::project_labels(pool, user, project_id).await?;
+    Ok(Done::about(
+        json!({"labels": to_value(&labels)?}),
+        "project",
+        project_id,
+    ))
+}
+
+async fn project_permissions(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    Ok(Done::about(
+        personal::permissions(pool, user, project_id).await?,
+        "project",
+        project_id,
+    ))
+}
+
+async fn project_private_channels(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let items = conversation::queries::project_private_channels(pool, user, project_id).await?;
+    Ok(Done::about(
+        json!({"items": to_value(&items)?}),
+        "project",
+        project_id,
+    ))
+}
+
+async fn project_ticket_template_list(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let templates = work::list_templates(pool, user, project_id).await?;
+    let mut items = to_value(&templates)?;
+    crate::tools::markdown_items(&mut items, "descriptionMd", "description");
+    Ok(Done::about(
+        json!({"templates": items}),
+        "project",
+        project_id,
+    ))
+}
+
+async fn project_label_group_list(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let groups = label_groups::list_groups(pool, user, project_id).await?;
+    Ok(Done::about(
+        json!({"labelGroups": to_value(&groups)?}),
+        "project",
+        project_id,
+    ))
+}
+
 fn schema_prefix() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(),
@@ -125,6 +244,20 @@ fn schema_prefix() -> Value {
                "prefix": {"type": "string", "description": "A prefix to check, such as PFI."}}),
         &["workspaceId"],
     )
+}
+
+async fn project_prefix_check(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let check = organization::prefix_check(
+        pool,
+        user,
+        workspace_id,
+        string_arg(args, "name"),
+        string_arg(args, "prefix"),
+    )
+    .await?;
+    Ok(done(to_value(&check)?))
 }
 
 fn schema_project_update() -> Value {
@@ -136,6 +269,16 @@ fn schema_project_update() -> Value {
     )
 }
 
+async fn project_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let unit = string_arg(args, "estimateUnit")
+        .ok_or_else(|| Failure::invalid("estimateUnit is required"))?;
+    let project = organization::update_project_estimate_unit(pool, user, project_id, unit).await?;
+    project_changed(ctx, project_id);
+    Ok(Done::about(to_value(&project)?, "project", project_id))
+}
+
 fn schema_label_create() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id."),
@@ -144,6 +287,22 @@ fn schema_label_create() -> Value {
                "idempotencyKey": idempotency_key_property()}),
         &["projectId", "name"],
     )
+}
+
+async fn label_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let name = string_arg(args, "name").unwrap_or("");
+    let label = work::create_project_label_keyed(
+        pool,
+        user,
+        project_id,
+        name,
+        string_arg(args, "color").map(str::to_string),
+        crate::tools::optional_idempotency(args)?.as_deref(),
+    )
+    .await?;
+    Ok(Done::about(to_value(&label)?, "label", label.id))
 }
 
 fn template_value_properties(map: &mut serde_json::Map<String, Value>, clearable: bool) {
@@ -183,6 +342,50 @@ fn schema_template_create() -> Value {
     object_schema(Value::Object(map), &["projectId", "name"])
 }
 
+async fn project_ticket_template_create(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    reject_markdown_argument(args, "description")?;
+    let mut feedback = Feedback::default();
+    let description = feedback
+        .read(
+            args.get("description"),
+            "description",
+            Target::Conversation,
+            TEXT_LIMITS,
+        )?
+        .unwrap_or_default();
+    let template = work::create_template(
+        pool,
+        user,
+        project_id,
+        TemplateInput {
+            name: string_arg(args, "name").unwrap_or("").to_string(),
+            summary: string_arg(args, "summary").unwrap_or("").to_string(),
+            title: string_arg(args, "title").unwrap_or("").to_string(),
+            description_md: description,
+            type_id: nullable(args, "typeId", parse_uuid)?.flatten(),
+            priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?.flatten(),
+            assignee_id: nullable(args, "assigneeId", parse_uuid)?.flatten(),
+            label_ids: uuid_list(args, "labelIds")?.unwrap_or_default(),
+            estimate: nullable(args, "estimate", |v| v.as_str().map(str::to_string))?.flatten(),
+            is_default: args
+                .get("isDefault")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        },
+        &idempotency(args)?,
+    )
+    .await?;
+    let mut value = to_value(&template)?;
+    markdown_output(&mut value, "descriptionMd", "description");
+    Ok(feedback.apply(Done::about(value, "ticket_template", template.id)))
+}
+
 fn schema_template_update() -> Value {
     let mut map = serde_json::Map::new();
     map.insert(
@@ -194,11 +397,62 @@ fn schema_template_update() -> Value {
     object_schema(Value::Object(map), &["templateId", "expectedVersion"])
 }
 
+async fn project_ticket_template_update(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let template_id = uuid_arg(args, "templateId")?;
+    reject_markdown_argument(args, "description")?;
+    let mut feedback = Feedback::default();
+    let description = feedback.read(
+        args.get("description"),
+        "description",
+        Target::Conversation,
+        TEXT_LIMITS,
+    )?;
+    let template = work::update_template(
+        pool,
+        user,
+        template_id,
+        int_arg(args, "expectedVersion")?,
+        TemplateUpdate {
+            name: string_arg(args, "name").map(str::to_string),
+            summary: string_arg(args, "summary").map(str::to_string),
+            title: string_arg(args, "title").map(str::to_string),
+            description_md: description,
+            type_id: nullable(args, "typeId", parse_uuid)?,
+            priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?,
+            assignee_id: nullable(args, "assigneeId", parse_uuid)?,
+            label_ids: uuid_list(args, "labelIds")?,
+            estimate: nullable(args, "estimate", |v| v.as_str().map(str::to_string))?,
+            is_default: args.get("isDefault").and_then(Value::as_bool),
+        },
+    )
+    .await?;
+    let mut value = to_value(&template)?;
+    markdown_output(&mut value, "descriptionMd", "description");
+    Ok(feedback.apply(Done::about(value, "ticket_template", template.id)))
+}
+
 fn schema_template_get() -> Value {
     object_schema(
         json!({"templateId": uuid_property("Template id from ticket_template_list.")}),
         &["templateId"],
     )
+}
+
+async fn project_ticket_template_get(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let template = work::get_template(pool, user, uuid_arg(args, "templateId")?).await?;
+    let mut value = to_value(&template)?;
+    markdown_output(&mut value, "descriptionMd", "description");
+    Ok(Done::about(value, "ticket_template", template.id))
 }
 
 fn schema_template_delete() -> Value {
@@ -209,6 +463,21 @@ fn schema_template_delete() -> Value {
     )
 }
 
+async fn project_ticket_template_delete(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let template_id = uuid_arg(args, "templateId")?;
+    work::delete_template(pool, user, template_id, int_arg(args, "expectedVersion")?).await?;
+    Ok(Done::about(
+        json!({"deleted": true}),
+        "ticket_template",
+        template_id,
+    ))
+}
+
 fn schema_label_group_create() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id."),
@@ -217,6 +486,26 @@ fn schema_label_group_create() -> Value {
                "idempotencyKey": idempotency_key_property()}),
         &["projectId", "name"],
     )
+}
+
+async fn project_label_group_create(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let group = label_groups::create_group(
+        pool,
+        user,
+        project_id,
+        string_arg(args, "name").unwrap_or(""),
+        string_arg(args, "selection").unwrap_or("MULTIPLE"),
+        &idempotency(args)?,
+    )
+    .await?;
+    project_changed(ctx, project_id);
+    Ok(Done::about(to_value(&group)?, "label_group", group.id))
 }
 
 fn schema_label_group_update() -> Value {
@@ -230,6 +519,35 @@ fn schema_label_group_update() -> Value {
     )
 }
 
+async fn project_label_group_update(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let group = label_groups::update_group(
+        pool,
+        user,
+        uuid_arg(args, "groupId")?,
+        int_arg(args, "expectedVersion")?,
+        label_groups::GroupUpdate {
+            name: string_arg(args, "name").map(str::to_string),
+            selection: string_arg(args, "selection").map(str::to_string),
+            position: match args.get("position") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .ok_or_else(|| Failure::invalid("position must be an integer"))?,
+                ),
+            },
+        },
+    )
+    .await?;
+    project_changed(ctx, group.project_id);
+    Ok(Done::about(to_value(&group)?, "label_group", group.id))
+}
+
 fn schema_label_group_delete() -> Value {
     object_schema(
         json!({"groupId": uuid_property("Label group id from label_group_list."),
@@ -238,12 +556,45 @@ fn schema_label_group_delete() -> Value {
     )
 }
 
+async fn project_label_group_delete(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let group_id = uuid_arg(args, "groupId")?;
+    label_groups::delete_group(pool, user, group_id, int_arg(args, "expectedVersion")?).await?;
+    Ok(Done::about(
+        json!({"deleted": true}),
+        "label_group",
+        group_id,
+    ))
+}
+
 fn schema_label_move() -> Value {
     object_schema(
         json!({"labelId": uuid_property("Label id from label_list."),
                "groupId": {"type": ["string", "null"], "format": "uuid", "description": "The label group to put the label in (label_group_list); null takes it out of its group. Into a SINGLE group the move is refused with label_group_conflict while a live Ticket would carry two of its labels."}}),
         &["labelId", "groupId"],
     )
+}
+
+async fn project_label_move(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let label_id = uuid_arg(args, "labelId")?;
+    let group_id = match args.get("groupId") {
+        Some(Value::Null) => None,
+        Some(v) => {
+            Some(parse_uuid(v).ok_or_else(|| Failure::invalid("groupId must be a UUID or null"))?)
+        }
+        None => {
+            return Err(Failure::invalid(
+                "groupId is required (null takes the label out of its group)",
+            ));
+        }
+    };
+    let label = label_groups::move_label(pool, user, label_id, group_id).await?;
+    Ok(Done::about(to_value(&label)?, "label", label.id))
 }
 
 /// One transition of a workflow definition, as `workflow_apply` and `workflow_draft_save` take it.
@@ -272,11 +623,44 @@ fn schema_workflow_draft_save() -> Value {
     )
 }
 
+async fn workflow_save_draft(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let body: work::workflow_definition::DraftBody = serde_json::from_value(
+        json!({"mode": args.get("mode"), "transitions": args.get("transitions")}),
+    )
+    .map_err(|e| Failure::invalid(format!("the definition is not valid: {e}")))?;
+    let draft = work::workflow_definition::save_draft(
+        pool,
+        user,
+        project_id,
+        int_arg(args, "baseVersion")?,
+        body,
+    )
+    .await?;
+    Ok(Done::about(to_value(&draft)?, "project", project_id))
+}
+
 fn schema_draft_discard() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id.")}),
         &["projectId"],
     )
+}
+
+async fn workflow_discard_draft(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    work::workflow_definition::delete_draft(pool, user, project_id).await?;
+    Ok(Done::about(
+        json!({"discarded": true}),
+        "project",
+        project_id,
+    ))
 }
 
 fn schema_pin_order() -> Value {
@@ -286,6 +670,20 @@ fn schema_pin_order() -> Value {
                "beforePinId": uuid_property("Put it in front of this pin; leave out to put it last.")}),
         &["projectId", "pinId"],
     )
+}
+
+async fn project_pin_order(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let pins = personal::move_pin(
+        pool,
+        user,
+        project_id,
+        uuid_arg(args, "pinId")?,
+        optional_uuid(args, "beforePinId")?,
+    )
+    .await?;
+    Ok(Done::about(to_value(&pins)?, "project", project_id))
 }
 
 fn schema_workflow_apply() -> Value {
@@ -304,6 +702,44 @@ fn schema_workflow_apply() -> Value {
             "transitions",
         ],
     )
+}
+
+async fn workflow_apply(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let body: work::workflow_definition::DraftBody = serde_json::from_value(
+        json!({"mode": args.get("mode"), "transitions": args.get("transitions")}),
+    )
+    .map_err(|e| Failure::invalid(format!("the definition is not valid: {e}")))?;
+    if args
+        .get("validateOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let report = work::workflow_definition::validate(pool, user, project_id, body).await?;
+        return Ok(Done::about(to_value(&report)?, "project", project_id));
+    }
+    let acknowledged: Vec<String> = args
+        .get("acknowledgedWarnings")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let applied = work::workflow_definition::apply(
+        pool,
+        user,
+        project_id,
+        int_arg(args, "expectedWorkflowVersion")?,
+        body,
+        &acknowledged,
+    )
+    .await?;
+    project_changed(ctx, project_id);
+    Ok(Done::about(to_value(&applied)?, "project", project_id))
 }
 
 fn schema_state_create() -> Value {
@@ -325,6 +761,39 @@ fn schema_state_create() -> Value {
     )
 }
 
+async fn workflow_create_state(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let (version, state) = work::create_state_keyed(
+        pool,
+        user,
+        project_id,
+        int_arg(args, "expectedWorkflowVersion")?,
+        StateInput {
+            name: string_arg(args, "name").unwrap_or("").to_string(),
+            category: string_arg(args, "category").unwrap_or("").to_string(),
+            position: i32::try_from(int_arg(args, "position")?)
+                .map_err(|_| Failure::invalid("position is out of range"))?,
+            is_initial: args
+                .get("isInitial")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        },
+        crate::tools::optional_idempotency(args)?.as_deref(),
+    )
+    .await?;
+    project_changed(ctx, project_id);
+    Ok(Done::about(
+        json!({"version": version, "state": to_value(&state)?}),
+        "project",
+        project_id,
+    ))
+}
+
 fn schema_state_update() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id."),
@@ -339,6 +808,50 @@ fn schema_state_update() -> Value {
     )
 }
 
+async fn workflow_update_state(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let state_id = uuid_arg(args, "stateId")?;
+    let (version, state) = work::update_state(
+        pool,
+        user,
+        project_id,
+        state_id,
+        int_arg(args, "expectedWorkflowVersion")?,
+        StateUpdate {
+            name: string_arg(args, "name").map(str::to_string),
+            category: string_arg(args, "category").map(str::to_string),
+            position: match args.get("position") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(
+                    i32::try_from(int_arg(args, "position")?)
+                        .map_err(|_| Failure::invalid("position is out of range"))?,
+                ),
+            },
+            is_initial: args.get("isInitial").and_then(Value::as_bool),
+            wip_limit: match args.get("wipLimit") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(_) => Some(Some(
+                    i32::try_from(int_arg(args, "wipLimit")?)
+                        .map_err(|_| Failure::invalid("wipLimit is out of range"))?,
+                )),
+            },
+        },
+    )
+    .await?;
+    project_changed(ctx, project_id);
+    Ok(Done::about(
+        json!({"version": version, "state": to_value(&state)?}),
+        "workflow_state",
+        state_id,
+    ))
+}
+
 fn schema_calendar_put() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id."),
@@ -347,6 +860,25 @@ fn schema_calendar_put() -> Value {
                "definition": {"type": "object", "description": "Calendar definition as returned by project_calendar_get: {version:1, week:{...working intervals per weekday}, holidays:[...]}."}}),
         &["projectId", "expectedVersion", "timeZone", "definition"],
     )
+}
+
+async fn project_calendar_put(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let definition: penfii_contracts::CalendarDefinition =
+        serde_json::from_value(args.get("definition").cloned().unwrap_or(Value::Null))
+            .map_err(|e| Failure::invalid(format!("definition is not a calendar: {e}")))?;
+    let saved = calendar::put_calendar(
+        pool,
+        user,
+        project_id,
+        int_arg(args, "expectedVersion")?,
+        string_arg(args, "timeZone").unwrap_or(""),
+        definition,
+    )
+    .await?;
+    project_changed(ctx, project_id);
+    Ok(Done::about(to_value(&saved)?, "project", project_id))
 }
 
 fn schema_pin_add() -> Value {
@@ -360,6 +892,29 @@ fn schema_pin_add() -> Value {
     )
 }
 
+async fn project_pin_add(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let ticket = match args.get("ticketId") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(uuid_arg(args, "ticketId")?),
+    };
+    let pins = personal::add_pin(
+        pool,
+        user,
+        project_id,
+        ticket,
+        string_arg(args, "url").map(str::to_string),
+        string_arg(args, "title").map(str::to_string),
+        match args.get("docId") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(uuid_arg(args, "docId")?),
+        },
+    )
+    .await?;
+    Ok(Done::about(to_value(&pins)?, "project", project_id))
+}
+
 fn schema_pin_remove() -> Value {
     object_schema(
         json!({"pinId": uuid_property("Pin id from project_pins_list.")}),
@@ -371,9 +926,34 @@ fn schema_grant_set() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id."),
                "userId": uuid_property("Person id from member_search."),
-               "role": {"type": "string", "enum": ["ADMIN", "EDITOR", "VIEWER"]}}),
+               "role": {"type": "string", "enum": ["ADMIN", "EDITOR", "VIEWER"]},
+               "expectedRole": super::expected_role_property(&["ADMIN", "EDITOR", "VIEWER"])}),
         &["projectId", "userId", "role"],
     )
+}
+
+async fn project_grant_set(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let target = uuid_arg(args, "userId")?;
+    let role = string_arg(args, "role").ok_or_else(|| Failure::invalid("role is required"))?;
+    let notices = project_access::set_grant(
+        pool,
+        user,
+        project_id,
+        target,
+        role,
+        super::expected_role(args)?,
+    )
+    .await?;
+    for notice in notices {
+        announce(ctx, Some(notice));
+    }
+    Ok(Done::about(
+        json!({"userId": target, "role": role}),
+        "project",
+        project_id,
+    ))
 }
 
 fn schema_grant_remove() -> Value {
@@ -381,6 +961,21 @@ fn schema_grant_remove() -> Value {
         json!({"projectId": uuid_property("Project id."), "userId": uuid_property("Person id.")}),
         &["projectId", "userId"],
     )
+}
+
+async fn project_grant_remove(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let target = uuid_arg(args, "userId")?;
+    let notices = project_access::remove_grant(pool, user, project_id, target).await?;
+    for notice in notices {
+        announce(ctx, Some(notice));
+    }
+    Ok(Done::about(
+        json!({"userId": target, "removed": true}),
+        "project",
+        project_id,
+    ))
 }
 
 fn schema_team() -> Value {
@@ -391,6 +986,45 @@ fn schema_team() -> Value {
     )
 }
 
+async fn project_team_members(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let team_id = uuid_arg(args, "teamId")?;
+    let items = project_access::team_roster(pool, user, project_id, team_id).await?;
+    Ok(Done::about(
+        json!({"items": to_value(&items)?}),
+        "project",
+        project_id,
+    ))
+}
+
+async fn project_team_link(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let team_id = uuid_arg(args, "teamId")?;
+    project_access::link_team(pool, user, project_id, team_id).await?;
+    Ok(Done::about(
+        json!({"teamId": team_id, "linked": true}),
+        "project",
+        project_id,
+    ))
+}
+
+async fn project_team_unlink(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let team_id = uuid_arg(args, "teamId")?;
+    let notices = project_access::unlink_team(pool, user, project_id, team_id).await?;
+    for notice in notices {
+        announce(ctx, Some(notice));
+    }
+    Ok(Done::about(
+        json!({"teamId": team_id, "linked": false}),
+        "project",
+        project_id,
+    ))
+}
+
 fn schema_participation() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id."),
@@ -399,6 +1033,35 @@ fn schema_participation() -> Value {
                         "description": "Role the Team's members get in the Project; null ends their participation."}}),
         &["projectId", "teamId", "role"],
     )
+}
+
+async fn project_team_participation(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let team_id = uuid_arg(args, "teamId")?;
+    let role = match args.get("role") {
+        Some(Value::String(role)) => Some(role.as_str()),
+        Some(Value::Null) => None,
+        _ => {
+            return Err(Failure::invalid(
+                "role must be ADMIN, EDITOR, VIEWER or null",
+            ));
+        }
+    };
+    let notices =
+        project_access::set_team_participation(pool, user, project_id, team_id, role).await?;
+    for notice in notices {
+        announce(ctx, Some(notice));
+    }
+    Ok(Done::about(
+        json!({"teamId": team_id, "role": role}),
+        "project",
+        project_id,
+    ))
 }
 
 fn schema_designation() -> Value {
@@ -416,8 +1079,73 @@ fn schema_designation() -> Value {
     )
 }
 
+async fn project_designation_set(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    let target = uuid_arg(args, "userId")?;
+    let flag = |name: &str| {
+        args.get(name)
+            .and_then(Value::as_bool)
+            .ok_or_else(|| Failure::invalid(format!("{name} must be true or false")))
+    };
+    let ((waive, pins), notices) = personal::set_designation(
+        pool,
+        user,
+        project_id,
+        target,
+        flag("canWaiveDependencies")?,
+        flag("canManagePins")?,
+    )
+    .await?;
+    announce(ctx, notices);
+    Ok(Done::about(
+        json!({"userId": target, "canWaiveDependencies": waive, "canManagePins": pins}),
+        "project",
+        project_id,
+    ))
+}
+
 fn schema_state_get() -> Value {
     project_only()
+}
+
+async fn project_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let pool = &ctx.pool;
+    let project_id = uuid_arg(args, "projectId")?;
+    // `workflow` is the read gate: it needs a Project role, like every read below.
+    let (version, states) = work::workflow(pool, project_id, user).await?;
+    let labels = work::project_labels(pool, user, project_id).await?;
+    let types = work::project_ticket_types(pool, user, project_id).await?;
+    let row = sqlx::query(
+        "SELECT workspace_id, name, ticket_prefix, estimate_unit, archived_at
+         FROM penfii.projects WHERE id = $1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| Failure::new("not_found", "not found"))?;
+    let archived: Option<chrono::DateTime<chrono::Utc>> = row.try_get("archived_at")?;
+    Ok(Done::about(
+        json!({
+            "project": {
+                "id": project_id,
+                "workspaceId": row.try_get::<Uuid, _>("workspace_id")?,
+                "name": row.try_get::<String, _>("name")?,
+                "ticketPrefix": row.try_get::<String, _>("ticket_prefix")?,
+                "estimateUnit": row.try_get::<String, _>("estimate_unit")?,
+                "archivedAt": archived,
+            },
+            "workflow": {"version": version, "states": to_value(&states)?},
+            "labels": to_value(&labels)?,
+            "ticketTypes": to_value(&types)?,
+        }),
+        "project",
+        project_id,
+    ))
 }
 
 const READ_SCOPE: &[&str] = &["project:read"];
@@ -688,7 +1416,7 @@ pub static OPS: &[Operation] = &[
         "workflow.create_state",
         "workflow_state_create",
         "Add a workflow state",
-        "Add a state to a Project's workflow (Project admins). Needs expectedWorkflowVersion from project_workflow; a stale version is refused. Pass idempotencyKey to retry safely: the same key returns the state it made (and the version it made) also when the workflow has moved on since; the same key with another request is idempotency_conflict.",
+        "Add a state to a Project's workflow (Project admins). Needs expectedWorkflowVersion from project_workflow; a stale version is refused, and so is the name of another state (state_name_taken; case and surrounding spaces ignored). Pass idempotencyKey to retry safely: the same key returns the state it made (and the version it made) also when the workflow has moved on since; the same key with another request is idempotency_conflict.",
         WRITE_SCOPE,
         RiskClass::Write,
         PROJECT,
@@ -733,7 +1461,7 @@ pub static OPS: &[Operation] = &[
         "workflow.update_state",
         "workflow_state_update",
         "Change a workflow state",
-        "Rename, re-categorize, reorder, make initial or set the WIP limit of a workflow state (Project admins). Needs expectedWorkflowVersion from project_workflow. Removing a state is workflow_state_delete.",
+        "Rename, re-categorize, reorder, make initial or set the WIP limit of a workflow state (Project admins). Needs expectedWorkflowVersion from project_workflow. Renaming to another state's name is refused (state_name_taken). Removing a state is workflow_state_delete.",
         WRITE_SCOPE,
         RiskClass::Write,
         PROJECT,
@@ -791,7 +1519,7 @@ pub static OPS: &[Operation] = &[
         "project.grant_set",
         "project_grant_set",
         "Give a person a Project role",
-        "Give a person a direct role (ADMIN, EDITOR, VIEWER) in a Project, or change it. Project admins only; the Core rules against raising your own rights apply. Administrative: a Workspace administrator must have allowed it.",
+        "Give a person a direct role (ADMIN, EDITOR, VIEWER) in a Project, or change it. Project admins only; the Core rules against raising your own rights apply. Send `expectedRole` with the direct role you read (null: none) so that another person's change is not undone (version_conflict). Administrative: a Workspace administrator must have allowed it.",
         MANAGE_SCOPE,
         RiskClass::Administrative,
         PROJECT,
@@ -906,659 +1634,128 @@ fn project_changed(ctx: &McpContext, project_id: Uuid) {
     );
 }
 
+async fn project_create(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, Failure> {
+    let workspace_id = uuid_arg(args, "workspaceId")?;
+    let name = string_arg(args, "name").unwrap_or("");
+    let key = match args.get("idempotencyKey") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(idempotency(args)?),
+    };
+    let project = organization::create_project_keyed(
+        &ctx.pool,
+        user,
+        workspace_id,
+        name,
+        &uuid_list(args, "teamIds")?.unwrap_or_default(),
+        string_arg(args, "ticketPrefix"),
+        key.as_deref(),
+    )
+    .await?;
+    Ok(Done {
+        value: to_value(&project)?,
+        resource_type: Some("project"),
+        resource_id: Some(project.id.to_string()),
+        resource_revision: None,
+    })
+}
+
+async fn workflow_delete_state(
+    ctx: &McpContext,
+    user: Uuid,
+    args: &Value,
+) -> Result<Done, Failure> {
+    let project_id = uuid_arg(args, "projectId")?;
+    let state_id = uuid_arg(args, "stateId")?;
+    let version = args
+        .get("expectedWorkflowVersion")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Failure::invalid("expectedWorkflowVersion must be an integer"))?;
+    let version = work::delete_state(&ctx.pool, user, project_id, state_id, version).await?;
+    // The route tells open boards of the Project to look again; so does this.
+    announce(
+        ctx,
+        Some(penfii_core::platform::ChangeNotice::Project {
+            project_id,
+            change_seq: None,
+            write_id: None,
+        }),
+    );
+    Ok(Done {
+        value: json!({"version": version}),
+        resource_type: Some("workflow_state"),
+        resource_id: Some(state_id.to_string()),
+        resource_revision: None,
+    })
+}
+
 pub(super) async fn run(
     ctx: &McpContext,
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
-    if !OPS.iter().any(|own| own.id == op.id) {
-        return None;
-    }
+) -> Result<Done, Failure> {
     let user = principal.user_id;
     let pool = &ctx.pool;
-    let result: Result<Done, Failure> = async {
-        match op.id {
-            "project.get" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                // `workflow` is the read gate: it needs a Project role, like every read below.
-                let (version, states) = work::workflow(pool, project_id, user).await?;
-                let labels = work::project_labels(pool, user, project_id).await?;
-                let types = work::project_ticket_types(pool, user, project_id).await?;
-                let row = sqlx::query(
-                    "SELECT workspace_id, name, ticket_prefix, estimate_unit, archived_at
-                     FROM penfii.projects WHERE id = $1",
-                )
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await?
-                .ok_or_else(|| Failure::new("not_found", "not found"))?;
-                let archived: Option<chrono::DateTime<chrono::Utc>> = row.try_get("archived_at")?;
-                Ok(Done::about(
-                    json!({
-                        "project": {
-                            "id": project_id,
-                            "workspaceId": row.try_get::<Uuid, _>("workspace_id")?,
-                            "name": row.try_get::<String, _>("name")?,
-                            "ticketPrefix": row.try_get::<String, _>("ticket_prefix")?,
-                            "estimateUnit": row.try_get::<String, _>("estimate_unit")?,
-                            "archivedAt": archived,
-                        },
-                        "workflow": {"version": version, "states": to_value(&states)?},
-                        "labels": to_value(&labels)?,
-                        "ticketTypes": to_value(&types)?,
-                    }),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.members" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let members = work::project_members(pool, user, project_id).await?;
-                Ok(Done::about(
-                    json!({"members": to_value(&members)?}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.join_guide" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let guide = space_lifecycle::join_guide(pool, user, project_id).await?;
-                Ok(Done::about(to_value(&guide)?, "project", project_id))
-            }
-            "project.ticket_types" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let types = work::project_ticket_types(pool, user, project_id).await?;
-                Ok(Done::about(
-                    json!({"ticketTypes": to_value(&types)?}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.labels" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let labels = work::project_labels(pool, user, project_id).await?;
-                Ok(Done::about(
-                    json!({"labels": to_value(&labels)?}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.calendar" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let view = calendar::get_calendar(pool, user, project_id).await?;
-                Ok(Done::about(to_value(&view)?, "project", project_id))
-            }
-            "project.permissions" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                Ok(Done::about(
-                    personal::permissions(pool, user, project_id).await?,
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.team_members" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let team_id = uuid_arg(args, "teamId")?;
-                let items = project_access::team_roster(pool, user, project_id, team_id).await?;
-                Ok(Done::about(
-                    json!({"items": to_value(&items)?}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.pins" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let pins = personal::list_pins(pool, user, project_id).await?;
-                Ok(Done::about(to_value(&pins)?, "project", project_id))
-            }
-            "project.private_channels" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let items = conversation::project_private_channels(pool, user, project_id).await?;
-                Ok(Done::about(
-                    json!({"items": to_value(&items)?}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.prefix_check" => {
-                let workspace_id = uuid_arg(args, "workspaceId")?;
-                let check = organization::prefix_check(
-                    pool,
-                    user,
-                    workspace_id,
-                    string_arg(args, "name"),
-                    string_arg(args, "prefix"),
-                )
-                .await?;
-                Ok(done(to_value(&check)?))
-            }
-            "project.update" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let unit = string_arg(args, "estimateUnit")
-                    .ok_or_else(|| Failure::invalid("estimateUnit is required"))?;
-                let project =
-                    organization::update_project_estimate_unit(pool, user, project_id, unit)
-                        .await?;
-                project_changed(ctx, project_id);
-                Ok(Done::about(to_value(&project)?, "project", project_id))
-            }
-            "label.create" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let name = string_arg(args, "name").unwrap_or("");
-                let label = work::create_project_label_keyed(
-                    pool,
-                    user,
-                    project_id,
-                    name,
-                    string_arg(args, "color").map(str::to_string),
-                    crate::tools::optional_idempotency(args)?.as_deref(),
-                )
-                .await?;
-                Ok(Done::about(to_value(&label)?, "label", label.id))
-            }
-            "project.ticket_template_list" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let templates = work::list_templates(pool, user, project_id).await?;
-                let mut items = to_value(&templates)?;
-                crate::tools::markdown_items(&mut items, "descriptionMd", "description");
-                Ok(Done::about(
-                    json!({"templates": items}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.ticket_template_get" => {
-                let template =
-                    work::get_template(pool, user, uuid_arg(args, "templateId")?).await?;
-                let mut value = to_value(&template)?;
-                markdown_output(&mut value, "descriptionMd", "description");
-                Ok(Done::about(value, "ticket_template", template.id))
-            }
-            "project.ticket_template_create" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                reject_markdown_argument(args, "description")?;
-                let mut feedback = Feedback::default();
-                let description = feedback
-                    .read(
-                        args.get("description"),
-                        "description",
-                        Target::Conversation,
-                        TEXT_LIMITS,
-                    )?
-                    .unwrap_or_default();
-                let template = work::create_template(
-                    pool,
-                    user,
-                    project_id,
-                    TemplateInput {
-                        name: string_arg(args, "name").unwrap_or("").to_string(),
-                        summary: string_arg(args, "summary").unwrap_or("").to_string(),
-                        title: string_arg(args, "title").unwrap_or("").to_string(),
-                        description_md: description,
-                        type_id: nullable(args, "typeId", parse_uuid)?.flatten(),
-                        priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?
-                            .flatten(),
-                        assignee_id: nullable(args, "assigneeId", parse_uuid)?.flatten(),
-                        label_ids: uuid_list(args, "labelIds")?.unwrap_or_default(),
-                        estimate: nullable(args, "estimate", |v| v.as_str().map(str::to_string))?
-                            .flatten(),
-                        is_default: args
-                            .get("isDefault")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
-                    },
-                    &idempotency(args)?,
-                )
-                .await?;
-                let mut value = to_value(&template)?;
-                markdown_output(&mut value, "descriptionMd", "description");
-                Ok(feedback.apply(Done::about(value, "ticket_template", template.id)))
-            }
-            "project.ticket_template_update" => {
-                let template_id = uuid_arg(args, "templateId")?;
-                reject_markdown_argument(args, "description")?;
-                let mut feedback = Feedback::default();
-                let description = feedback.read(
-                    args.get("description"),
-                    "description",
-                    Target::Conversation,
-                    TEXT_LIMITS,
-                )?;
-                let template = work::update_template(
-                    pool,
-                    user,
-                    template_id,
-                    int_arg(args, "expectedVersion")?,
-                    TemplateUpdate {
-                        name: string_arg(args, "name").map(str::to_string),
-                        summary: string_arg(args, "summary").map(str::to_string),
-                        title: string_arg(args, "title").map(str::to_string),
-                        description_md: description,
-                        type_id: nullable(args, "typeId", parse_uuid)?,
-                        priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?,
-                        assignee_id: nullable(args, "assigneeId", parse_uuid)?,
-                        label_ids: uuid_list(args, "labelIds")?,
-                        estimate: nullable(args, "estimate", |v| v.as_str().map(str::to_string))?,
-                        is_default: args.get("isDefault").and_then(Value::as_bool),
-                    },
-                )
-                .await?;
-                let mut value = to_value(&template)?;
-                markdown_output(&mut value, "descriptionMd", "description");
-                Ok(feedback.apply(Done::about(value, "ticket_template", template.id)))
-            }
-            "project.ticket_template_delete" => {
-                let template_id = uuid_arg(args, "templateId")?;
-                work::delete_template(pool, user, template_id, int_arg(args, "expectedVersion")?)
-                    .await?;
-                Ok(Done::about(
-                    json!({"deleted": true}),
-                    "ticket_template",
-                    template_id,
-                ))
-            }
-            "project.label_group_list" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let groups = label_groups::list_groups(pool, user, project_id).await?;
-                Ok(Done::about(
-                    json!({"labelGroups": to_value(&groups)?}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.label_group_create" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let group = label_groups::create_group(
-                    pool,
-                    user,
-                    project_id,
-                    string_arg(args, "name").unwrap_or(""),
-                    string_arg(args, "selection").unwrap_or("MULTIPLE"),
-                    &idempotency(args)?,
-                )
-                .await?;
-                project_changed(ctx, project_id);
-                Ok(Done::about(to_value(&group)?, "label_group", group.id))
-            }
-            "project.label_group_update" => {
-                let group = label_groups::update_group(
-                    pool,
-                    user,
-                    uuid_arg(args, "groupId")?,
-                    int_arg(args, "expectedVersion")?,
-                    label_groups::GroupUpdate {
-                        name: string_arg(args, "name").map(str::to_string),
-                        selection: string_arg(args, "selection").map(str::to_string),
-                        position: match args.get("position") {
-                            None | Some(Value::Null) => None,
-                            Some(v) => {
-                                Some(v.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(
-                                    || Failure::invalid("position must be an integer"),
-                                )?)
-                            }
-                        },
-                    },
-                )
-                .await?;
-                project_changed(ctx, group.project_id);
-                Ok(Done::about(to_value(&group)?, "label_group", group.id))
-            }
-            "project.label_group_delete" => {
-                let group_id = uuid_arg(args, "groupId")?;
-                label_groups::delete_group(pool, user, group_id, int_arg(args, "expectedVersion")?)
-                    .await?;
-                Ok(Done::about(
-                    json!({"deleted": true}),
-                    "label_group",
-                    group_id,
-                ))
-            }
-            "project.label_move" => {
-                let label_id = uuid_arg(args, "labelId")?;
-                let group_id = match args.get("groupId") {
-                    Some(Value::Null) => None,
-                    Some(v) => Some(
-                        parse_uuid(v)
-                            .ok_or_else(|| Failure::invalid("groupId must be a UUID or null"))?,
-                    ),
-                    None => {
-                        return Err(Failure::invalid(
-                            "groupId is required (null takes the label out of its group)",
-                        ));
-                    }
-                };
-                let label = label_groups::move_label(pool, user, label_id, group_id).await?;
-                Ok(Done::about(to_value(&label)?, "label", label.id))
-            }
-            "workflow.create_state" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let (version, state) = work::create_state_keyed(
-                    pool,
-                    user,
-                    project_id,
-                    int_arg(args, "expectedWorkflowVersion")?,
-                    StateInput {
-                        name: string_arg(args, "name").unwrap_or("").to_string(),
-                        category: string_arg(args, "category").unwrap_or("").to_string(),
-                        position: i32::try_from(int_arg(args, "position")?)
-                            .map_err(|_| Failure::invalid("position is out of range"))?,
-                        is_initial: args
-                            .get("isInitial")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
-                    },
-                    crate::tools::optional_idempotency(args)?.as_deref(),
-                )
-                .await?;
-                project_changed(ctx, project_id);
-                Ok(Done::about(
-                    json!({"version": version, "state": to_value(&state)?}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "workflow.apply" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let body: work::workflow_definition::DraftBody = serde_json::from_value(
-                    json!({"mode": args.get("mode"), "transitions": args.get("transitions")}),
-                )
-                .map_err(|e| Failure::invalid(format!("the definition is not valid: {e}")))?;
-                if args
-                    .get("validateOnly")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
-                    let report =
-                        work::workflow_definition::validate(pool, user, project_id, body).await?;
-                    return Ok(Done::about(to_value(&report)?, "project", project_id));
-                }
-                let acknowledged: Vec<String> = args
-                    .get("acknowledgedWarnings")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let applied = work::workflow_definition::apply(
-                    pool,
-                    user,
-                    project_id,
-                    int_arg(args, "expectedWorkflowVersion")?,
-                    body,
-                    &acknowledged,
-                )
-                .await?;
-                project_changed(ctx, project_id);
-                Ok(Done::about(to_value(&applied)?, "project", project_id))
-            }
-            "workflow.update_state" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let state_id = uuid_arg(args, "stateId")?;
-                let (version, state) = work::update_state(
-                    pool,
-                    user,
-                    project_id,
-                    state_id,
-                    int_arg(args, "expectedWorkflowVersion")?,
-                    StateUpdate {
-                        name: string_arg(args, "name").map(str::to_string),
-                        category: string_arg(args, "category").map(str::to_string),
-                        position: match args.get("position") {
-                            None | Some(Value::Null) => None,
-                            Some(_) => Some(
-                                i32::try_from(int_arg(args, "position")?)
-                                    .map_err(|_| Failure::invalid("position is out of range"))?,
-                            ),
-                        },
-                        is_initial: args.get("isInitial").and_then(Value::as_bool),
-                        wip_limit: match args.get("wipLimit") {
-                            None => None,
-                            Some(Value::Null) => Some(None),
-                            Some(_) => Some(Some(
-                                i32::try_from(int_arg(args, "wipLimit")?)
-                                    .map_err(|_| Failure::invalid("wipLimit is out of range"))?,
-                            )),
-                        },
-                    },
-                )
-                .await?;
-                project_changed(ctx, project_id);
-                Ok(Done::about(
-                    json!({"version": version, "state": to_value(&state)?}),
-                    "workflow_state",
-                    state_id,
-                ))
-            }
-            "project.calendar_put" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let definition: penfii_contracts::CalendarDefinition =
-                    serde_json::from_value(args.get("definition").cloned().unwrap_or(Value::Null))
-                        .map_err(|e| {
-                            Failure::invalid(format!("definition is not a calendar: {e}"))
-                        })?;
-                let saved = calendar::put_calendar(
-                    pool,
-                    user,
-                    project_id,
-                    int_arg(args, "expectedVersion")?,
-                    string_arg(args, "timeZone").unwrap_or(""),
-                    definition,
-                )
-                .await?;
-                project_changed(ctx, project_id);
-                Ok(Done::about(to_value(&saved)?, "project", project_id))
-            }
-            "project.pin_add" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let ticket = match args.get("ticketId") {
-                    None | Some(Value::Null) => None,
-                    Some(_) => Some(uuid_arg(args, "ticketId")?),
-                };
-                let pins = personal::add_pin(
-                    pool,
-                    user,
-                    project_id,
-                    ticket,
-                    string_arg(args, "url").map(str::to_string),
-                    string_arg(args, "title").map(str::to_string),
-                    match args.get("docId") {
-                        None | Some(Value::Null) => None,
-                        Some(_) => Some(uuid_arg(args, "docId")?),
-                    },
-                )
-                .await?;
-                Ok(Done::about(to_value(&pins)?, "project", project_id))
-            }
-            "project.pin_order" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let pins = personal::move_pin(
-                    pool,
-                    user,
-                    project_id,
-                    uuid_arg(args, "pinId")?,
-                    optional_uuid(args, "beforePinId")?,
-                )
-                .await?;
-                Ok(Done::about(to_value(&pins)?, "project", project_id))
-            }
-            "workflow.save_draft" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let body: work::workflow_definition::DraftBody = serde_json::from_value(
-                    json!({"mode": args.get("mode"), "transitions": args.get("transitions")}),
-                )
-                .map_err(|e| Failure::invalid(format!("the definition is not valid: {e}")))?;
-                let draft = work::workflow_definition::save_draft(
-                    pool,
-                    user,
-                    project_id,
-                    int_arg(args, "baseVersion")?,
-                    body,
-                )
-                .await?;
-                Ok(Done::about(to_value(&draft)?, "project", project_id))
-            }
-            "workflow.discard_draft" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                work::workflow_definition::delete_draft(pool, user, project_id).await?;
-                Ok(Done::about(
-                    json!({"discarded": true}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.pin_remove" => {
-                let pin_id = uuid_arg(args, "pinId")?;
-                personal::remove_pin(pool, user, pin_id).await?;
-                Ok(Done::about(json!({"removed": true}), "project_pin", pin_id))
-            }
-            "project.grant_set" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let target = uuid_arg(args, "userId")?;
-                let role =
-                    string_arg(args, "role").ok_or_else(|| Failure::invalid("role is required"))?;
-                let notices =
-                    project_access::set_grant(pool, user, project_id, target, role).await?;
-                for notice in notices {
-                    announce(ctx, Some(notice));
-                }
-                Ok(Done::about(
-                    json!({"userId": target, "role": role}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.grant_remove" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let target = uuid_arg(args, "userId")?;
-                let notices = project_access::remove_grant(pool, user, project_id, target).await?;
-                for notice in notices {
-                    announce(ctx, Some(notice));
-                }
-                Ok(Done::about(
-                    json!({"userId": target, "removed": true}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.team_link" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let team_id = uuid_arg(args, "teamId")?;
-                project_access::link_team(pool, user, project_id, team_id).await?;
-                Ok(Done::about(
-                    json!({"teamId": team_id, "linked": true}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.team_unlink" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let team_id = uuid_arg(args, "teamId")?;
-                let notices = project_access::unlink_team(pool, user, project_id, team_id).await?;
-                for notice in notices {
-                    announce(ctx, Some(notice));
-                }
-                Ok(Done::about(
-                    json!({"teamId": team_id, "linked": false}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.team_participation" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let team_id = uuid_arg(args, "teamId")?;
-                let role = match args.get("role") {
-                    Some(Value::String(role)) => Some(role.as_str()),
-                    Some(Value::Null) => None,
-                    _ => {
-                        return Err(Failure::invalid(
-                            "role must be ADMIN, EDITOR, VIEWER or null",
-                        ));
-                    }
-                };
-                let notices =
-                    project_access::set_team_participation(pool, user, project_id, team_id, role)
-                        .await?;
-                for notice in notices {
-                    announce(ctx, Some(notice));
-                }
-                Ok(Done::about(
-                    json!({"teamId": team_id, "role": role}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.designation_set" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let target = uuid_arg(args, "userId")?;
-                let flag = |name: &str| {
-                    args.get(name)
-                        .and_then(Value::as_bool)
-                        .ok_or_else(|| Failure::invalid(format!("{name} must be true or false")))
-                };
-                let ((waive, pins), notices) = personal::set_designation(
-                    pool,
-                    user,
-                    project_id,
-                    target,
-                    flag("canWaiveDependencies")?,
-                    flag("canManagePins")?,
-                )
-                .await?;
-                announce(ctx, notices);
-                Ok(Done::about(
-                    json!({"userId": target, "canWaiveDependencies": waive, "canManagePins": pins}),
-                    "project",
-                    project_id,
-                ))
-            }
-            "project.lifecycle" => {
-                let project_id = uuid_arg(args, "projectId")?;
-                let (action, request) = lifecycle_request(args)?;
-                let key = crate::tools::optional_idempotency(args)?;
-                let (after, notices) = space_lifecycle::project_command(
-                    pool,
-                    user,
-                    project_id,
-                    action,
-                    &request,
-                    key.as_deref(),
-                )
-                .await?;
-                announce(ctx, notices);
-                Ok(Done::about(to_value(&after)?, "project", project_id))
-            }
-            "channel.lifecycle" => {
-                let channel_id = uuid_arg(args, "channelId")?;
-                let (action, request) = lifecycle_request(args)?;
-                let key = crate::tools::optional_idempotency(args)?;
-                let (after, notices) = space_lifecycle::channel_command(
-                    pool,
-                    user,
-                    channel_id,
-                    action,
-                    &request,
-                    key.as_deref(),
-                )
-                .await?;
-                announce(ctx, notices);
-                Ok(Done::about(to_value(&after)?, "channel", channel_id))
-            }
-            "space.trash_list" => {
-                let trash =
-                    space_lifecycle::space_trash(pool, user, uuid_arg(args, "workspaceId")?)
-                        .await?;
-                Ok(done(to_value(&trash)?))
-            }
-            other => Err(Failure::new(
-                "internal_error",
-                format!("operation {other} has no handler"),
-            )),
+    match op.id {
+        "project.get" => project_get(ctx, user, args).await,
+        "project.members" => project_members(ctx, user, args).await,
+        "project.join_guide" => {
+            let project_id = uuid_arg(args, "projectId")?;
+            let guide = space_lifecycle::join_guide(pool, user, project_id).await?;
+            Ok(Done::about(to_value(&guide)?, "project", project_id))
         }
+        "project.ticket_types" => project_ticket_types(ctx, user, args).await,
+        "project.labels" => project_labels(ctx, user, args).await,
+        "project.calendar" => {
+            let project_id = uuid_arg(args, "projectId")?;
+            let view = calendar::get_calendar(pool, user, project_id).await?;
+            Ok(Done::about(to_value(&view)?, "project", project_id))
+        }
+        "project.permissions" => project_permissions(ctx, user, args).await,
+        "project.team_members" => project_team_members(ctx, user, args).await,
+        "project.pins" => {
+            let project_id = uuid_arg(args, "projectId")?;
+            let pins = personal::list_pins(pool, user, project_id).await?;
+            Ok(Done::about(to_value(&pins)?, "project", project_id))
+        }
+        "project.private_channels" => project_private_channels(ctx, user, args).await,
+        "project.prefix_check" => project_prefix_check(ctx, user, args).await,
+        "project.update" => project_update(ctx, user, args).await,
+        "label.create" => label_create(ctx, user, args).await,
+        "project.ticket_template_list" => project_ticket_template_list(ctx, user, args).await,
+        "project.ticket_template_get" => project_ticket_template_get(ctx, user, args).await,
+        "project.ticket_template_create" => project_ticket_template_create(ctx, user, args).await,
+        "project.ticket_template_update" => project_ticket_template_update(ctx, user, args).await,
+        "project.ticket_template_delete" => project_ticket_template_delete(ctx, user, args).await,
+        "project.label_group_list" => project_label_group_list(ctx, user, args).await,
+        "project.label_group_create" => project_label_group_create(ctx, user, args).await,
+        "project.label_group_update" => project_label_group_update(ctx, user, args).await,
+        "project.label_group_delete" => project_label_group_delete(ctx, user, args).await,
+        "project.label_move" => project_label_move(ctx, user, args).await,
+        "workflow.create_state" => workflow_create_state(ctx, user, args).await,
+        "workflow.apply" => workflow_apply(ctx, user, args).await,
+        "workflow.update_state" => workflow_update_state(ctx, user, args).await,
+        "project.calendar_put" => project_calendar_put(ctx, user, args).await,
+        "project.pin_add" => project_pin_add(ctx, user, args).await,
+        "project.pin_order" => project_pin_order(ctx, user, args).await,
+        "workflow.save_draft" => workflow_save_draft(ctx, user, args).await,
+        "workflow.discard_draft" => workflow_discard_draft(ctx, user, args).await,
+        "project.pin_remove" => {
+            let pin_id = uuid_arg(args, "pinId")?;
+            personal::remove_pin(pool, user, pin_id).await?;
+            Ok(Done::about(json!({"removed": true}), "project_pin", pin_id))
+        }
+        "project.grant_set" => project_grant_set(ctx, user, args).await,
+        "project.grant_remove" => project_grant_remove(ctx, user, args).await,
+        "project.team_link" => project_team_link(ctx, user, args).await,
+        "project.team_unlink" => project_team_unlink(ctx, user, args).await,
+        "project.team_participation" => project_team_participation(ctx, user, args).await,
+        "project.designation_set" => project_designation_set(ctx, user, args).await,
+        "project.lifecycle" => project_lifecycle(ctx, user, args).await,
+        "channel.lifecycle" => channel_lifecycle(ctx, user, args).await,
+        "space.trash_list" => space_trash_list(ctx, user, args).await,
+        "project.create" => project_create(ctx, user, args).await,
+        "workflow.delete_state" => workflow_delete_state(ctx, user, args).await,
+        other => Err(super::no_handler(other)),
     }
-    .await;
-    Some(result)
 }

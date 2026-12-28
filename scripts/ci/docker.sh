@@ -10,11 +10,13 @@ source "$(dirname "$0")/common.sh"
 bundle="${1:?image bundle directory}"
 refresh="${SECURITY_REFRESH:-local-$(date -u +%Y%m%d)}"
 docker/release/test-rehearsal.sh
+docker/release/test-backup-run.sh
 docker compose --env-file docker/.env.example -f docker/compose.yaml config --quiet
 docker compose --env-file docker/.env.example -f docker/compose.yaml -f docker/compose.ci.yaml \
   build --pull --build-arg "PENFII_SECURITY_REFRESH=$refresh"
 docker compose --env-file docker/.env.example -f docker/install/compose.yaml config --quiet
 docker/release/check-install-compose.py
+scripts/ci/check-workflows.py
 docker/scripts/test-postgres-health.sh
 client/apps/e2e/test-networks.sh
 zips="$(mktemp -d)"

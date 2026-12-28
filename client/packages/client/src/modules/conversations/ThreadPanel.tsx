@@ -2,12 +2,14 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import type { Message } from '@penfii/contracts'
 import { isApiError, isNotFound, newIdempotencyKey } from '@penfii/api-client'
 import { Link } from 'react-router'
-import { Avatar } from '../../design/ui'
 import { useLeaveOverlay } from '../../shell/overlayTrail'
+import { readUntilAnswered } from '../../realtime/retryRead'
+import { LoadFailed } from './LoadFailed'
 import { api } from '../../api'
 import { WatchButton } from '../attention/WatchButton'
 import { dayLabel, formatStamp } from '../../format'
 import { displayedMinute } from './group'
+import { useIsMobile } from '../../design/useIsMobile'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { DisplayNames } from '../../markdown/env'
 import { errorText } from '../../ui/errorText'
@@ -30,12 +32,13 @@ import {
 import { useAutoRead } from './useAutoRead'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { continuesGroup } from './group'
-import { FLASH_MS, centerMessage, focusRow, revealMessage, useFollowScroll, useKeepPlace } from './scroll'
+import { FLASH_MS, centerMessage, focusRow, revealMessage, useFollowScroll, useKeepPlace, useShowOwnSend } from './scroll'
 import { useChatDensity } from './chatPreferences'
 import { useVisibleSeqs } from './useVisibleSeqs'
 import { CloseIcon, ThreadIcon } from '../../design/icons'
 import { IntegrationAvatar } from '../people/AuthorCard'
 import { reactionCount } from './reactions'
+import { PersonAvatar } from '../people/faces'
 
 export type ThreadHandle = {
   upsert: (message: Message) => void
@@ -54,6 +57,7 @@ export function ThreadPanel({
   conversationHref,
   attempt,
   onRetry,
+  onMessages,
   onNotFound,
   commentOnId,
   onComment,
@@ -76,6 +80,8 @@ export function ThreadPanel({
   conversationHref?: string
   attempt: OutboundAttempt | null
   onRetry: () => void
+  /** Told what is on screen, each time it changes. */
+  onMessages?: (messages: Message[]) => void
   onNotFound: () => void
   commentOnId: string | null
   onComment: (messageId: string) => void
@@ -99,9 +105,16 @@ export function ThreadPanel({
   onNotFoundRef.current = onNotFound
   const rootMessage = useRegisteredMessage(rootId)
   const [messages, setMessages] = useState<Message[]>([])
+  useEffect(() => { onMessages?.(messages) }, [messages, onMessages])
   const [read, setRead] = useState<ReadState | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [attemptNo, setAttemptNo] = useState(0)
+  /** The person pressed retry: what follows takes the keyboard, the replies or the button again. */
+  const pressedRetry = useRef(false)
+  /** The re-read that follows a change. A newer one reads everything the older one would have, so it takes its place. */
+  const reread = useRef(new AbortController())
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [ownSeqs, setOwnSeqs] = useState<number[]>([])
   const snapshotEpoch = useRef(0)
@@ -109,6 +122,7 @@ export function ThreadPanel({
   const follow = useFollowScroll(scrollRoot, messages.length, rootId)
   const followRef = useRef(follow)
   followRef.current = follow
+  useShowOwnSend(follow, rootId, attempt?.phase)
   useKeepPlace(scrollRoot, useChatDensity()[0])
   // The one reply the Tab key stops at (PFI-159): the one that last had the focus, else the newest.
   const [rovingId, setRovingId] = useState<string | null>(null)
@@ -165,14 +179,23 @@ export function ThreadPanel({
 
   useEffect(() => {
     let cancelled = false
+    const abort = new AbortController()
     const requestEpoch = ++snapshotEpoch.current
     setLoading(true)
+    setLoadFailed(false)
     setTargetId(null)
     setHasOlder(false)
     setHasNewer(false)
     revealPending.current = null
     pageRequested.current = null
-    void Promise.all([openThread(conversationId, rootId, targetMessageId), api.getThreadRead(rootId).catch(() => null)])
+    void readUntilAnswered(
+      () => Promise.all([openThread(conversationId, rootId, targetMessageId), api.getThreadRead(rootId).catch(() => null)]),
+      abort.signal,
+      () => {
+        setLoadFailed(true)
+        setLoading(false)
+      },
+    )
       .then(([page, cursor]) => {
         if (cancelled) return
         if (requestEpoch === snapshotEpoch.current) setMessages(page.messages)
@@ -186,18 +209,36 @@ export function ThreadPanel({
           readThroughSeq: cursor?.readThroughSeq ?? 0,
           manualUnreadFromSeq: cursor?.manualUnreadFromSeq,
         }))
+        setLoadFailed(false)
         setLoading(false)
       })
       .catch((caught: unknown) => {
         if (cancelled) return
         if (isNotFound(caught)) onNotFoundRef.current()
-        else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+        else setLoadFailed(true)
         setLoading(false)
       })
     return () => {
       cancelled = true
+      abort.abort()
+      reread.current.abort()
     }
-  }, [conversationId, rootId, t, targetMessageId])
+  }, [attemptNo, conversationId, rootId, targetMessageId])
+
+  // After the person's own retry the focus goes to the replies, once they are there.
+  useEffect(() => {
+    if (!pressedRetry.current || loading || loadFailed || !scrollRoot) return
+    pressedRetry.current = false
+    const last = messagesRef.current[messagesRef.current.length - 1]
+    if (last) focusRow(scrollRoot, last.id)
+  }, [loading, loadFailed, messages, scrollRoot])
+
+  function retryLoad() {
+    pressedRetry.current = true
+    setLoadFailed(false)
+    setLoading(true)
+    setAttemptNo((count) => count + 1)
+  }
 
   // A thread opened at a reply re-reads what is loaded (and, once caught up, what follows); otherwise the thread from its root.
   const reloadThread = useCallback(async (): Promise<{ generation: number | null; messages: Message[] }> => {
@@ -234,39 +275,43 @@ export function ThreadPanel({
   const reachOlder = useCallback(() => void loadPageRef.current('before'), [])
   const reachNewer = useCallback(() => void loadPageRef.current('after'), [])
 
+  const rereadThread = useCallback((apply: (page: { generation: number | null; messages: Message[] }) => void) => {
+    reread.current.abort()
+    const abort = new AbortController()
+    reread.current = abort
+    let requestEpoch = 0
+    void readUntilAnswered(() => {
+      requestEpoch = ++snapshotEpoch.current
+      return reloadThread()
+    }, abort.signal)
+      .then((page) => {
+        if (abort.signal.aborted || requestEpoch !== snapshotEpoch.current) return
+        apply(page)
+      })
+      .catch((caught: unknown) => {
+        if (!abort.signal.aborted && isNotFound(caught)) onNotFoundRef.current()
+      })
+  }, [reloadThread])
+
   const seenChange = useRef(0)
   useEffect(() => {
     if (live.changeCount === seenChange.current) return
     seenChange.current = live.changeCount
-    const requestEpoch = ++snapshotEpoch.current
-    void reloadThread()
-      .then((page) => {
-        if (requestEpoch !== snapshotEpoch.current) return
+    rereadThread((page) => {
         setMessages((current) => mergeMessages(current, page.messages))
         if (page.generation != null) {
           setRead((current) => (current && current.generation == null ? { ...current, generation: page.generation } : current))
         }
-      })
-      .catch((caught: unknown) => {
-        if (isNotFound(caught)) onNotFoundRef.current()
-      })
-  }, [live.changeCount, reloadThread])
+    })
+  }, [live.changeCount, rereadThread])
 
   const seenResync = useRef(0)
   useEffect(() => {
     if (live.resyncCount === seenResync.current) return
     seenResync.current = live.resyncCount
     if (live.resyncCount === 0) return
-    const requestEpoch = ++snapshotEpoch.current
-    void reloadThread()
-      .then((page) => {
-        if (requestEpoch !== snapshotEpoch.current) return
-        setMessages((current) => mergeMessages(current, page.messages))
-      })
-      .catch((caught: unknown) => {
-        if (isNotFound(caught)) onNotFoundRef.current()
-      })
-  }, [live.resyncCount, reloadThread])
+    rereadThread((page) => setMessages((current) => mergeMessages(current, page.messages)))
+  }, [live.resyncCount, rereadThread])
 
   const postRead = useCallback(
     (body: Parameters<typeof api.markThreadRead>[1], key: string) => api.markThreadRead(rootId, body, key),
@@ -309,7 +354,7 @@ export function ThreadPanel({
       if (isNotFound(caught)) {
         setRead((current) => (current ? clearManualUnread(current) : current))
         onNotFound()
-      } else if (isApiError(caught)) setError(caught.message)
+      } else if (isApiError(caught)) setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
     })
   }
 
@@ -363,6 +408,7 @@ export function ThreadPanel({
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [leave, closeTo])
+  const phone = useIsMobile()
   const rowStop = rovingId !== null && comments.some((message) => message.id === rovingId) ? rovingId : comments[comments.length - 1]?.id
   const originReactions = (origin?.reactions ?? []).filter((reaction) => reactionCount(reaction) > 0)
 
@@ -380,7 +426,8 @@ export function ThreadPanel({
       <header className="transcript-head">
         <div className="head-cluster">
           <div className="thread-heading">
-            <h2>{t('thread.title')}</h2>
+            {/* On a phone the bar above already is this screen's heading. */}
+            {phone ? null : <h2>{t('thread.title')}</h2>}
             {place ? <p className="thread-place" title={place}>{place}</p> : null}
           </div>
           {unread ? <span className="unread-flag">{t('conversation.unread')}</span> : null}
@@ -405,7 +452,7 @@ export function ThreadPanel({
               <p className="deleted" data-message-state="deleted">{t('message.deleted')}</p>
             ) : (
               <div className="comment-origin-row">
-                {origin.authorKind === 'INTEGRATION' ? <IntegrationAvatar /> : <Avatar name={originName} />}
+                {origin.authorKind === 'INTEGRATION' ? <IntegrationAvatar /> : <PersonAvatar userId={origin.authorId} name={originName} />}
                 <div className="comment-origin-main">
                   <header className="message-meta">
                     <AuthorCard workspaceId={workspaceId} userId={origin.authorId} name={originName} authorKind={origin.authorKind} />
@@ -429,12 +476,13 @@ export function ThreadPanel({
           </article>
         ) : null}
         {commentCount > 0 || comments.length > 0 ? (
-          <div className="reply-divider" role="separator" aria-label={t('message.replies', { count: String(commentCount) })}>
-            <span>{t('message.replies', { count: String(commentCount) })}</span>
+          <div className="reply-divider" role="separator" aria-label={t('message.replies', { count: commentCount })}>
+            <span>{t('message.replies', { count: commentCount })}</span>
           </div>
         ) : null}
         {loading ? <p>{t('loading')}</p> : null}
-        {!loading && !error && comments.length === 0 ? (
+        {loadFailed && !loading ? <LoadFailed refocus={pressedRetry.current} onRetry={retryLoad} /> : null}
+        {!loading && !loadFailed && !error && comments.length === 0 ? (
           <div className="thread-empty">
             <ThreadIcon />
             <p className="thread-empty-title">{t('thread.empty.title')}</p>
@@ -485,7 +533,7 @@ export function ThreadPanel({
       </div>
       {follow.pending > 0 ? (
         <button type="button" className="jump-latest" onClick={follow.jump}>
-          {t('thread.newReplies', { count: String(follow.pending) })}
+          {t('thread.newReplies', { count: follow.pending })}
         </button>
       ) : null}
       {commentOnId ? (

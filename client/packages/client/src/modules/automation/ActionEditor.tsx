@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Button, Field, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { ActionPicker } from './ActionPicker'
 import { ChannelField, ClearableInput, LabelsField, PersonField, ProjectField, SprintField, StatusField, TicketField, TypeField } from './ActionFields'
 import { PARENT_TARGET_ACTIONS, newAction, type Action } from './model'
@@ -138,7 +138,7 @@ function ActionParams({ workspaceId, projectIds, variables, action, onChange }: 
         </div>
       )
     case 'assign':
-      return <PersonField workspaceId={workspaceId} label={t('automation.param.assignee')} value={str('assigneeId')} variables={variables} onChange={(v) => put('assigneeId', v)} />
+      return <PersonField workspaceId={workspaceId} assigneeIn={projectIds} label={t('automation.param.assignee')} value={str('assigneeId')} variables={variables} onChange={(v) => put('assigneeId', v)} />
     case 'update_fields':
       return (
         <div className="automation-params">
@@ -174,7 +174,7 @@ function ActionParams({ workspaceId, projectIds, variables, action, onChange }: 
           <StatusField projectId={chosenProject} label={t('automation.param.initialStatus')} value={str('statusId')} optional onChange={(v) => put('statusId', v)} />
           {priority}
           <TypeField projectId={chosenProject} value={str('typeId')} onChange={(v) => put('typeId', v)} />
-          <PersonField workspaceId={workspaceId} label={t('automation.param.assignee')} value={str('assigneeId')} variables={variables} onChange={(v) => put('assigneeId', v)} />
+          <PersonField workspaceId={workspaceId} assigneeIn={chosenProject ? [chosenProject] : projectIds} label={t('automation.param.assignee')} value={str('assigneeId')} variables={variables} onChange={(v) => put('assigneeId', v)} />
           <Field label={t('automation.field.dueOn')}>
             <input type="date" value={str('dueOn')} onChange={(event) => put('dueOn', event.target.value)} />
           </Field>

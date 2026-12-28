@@ -1,20 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { request as newRequest, type APIRequestContext, type Page } from '@playwright/test'
+import { request as newRequest, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, logIn, signedInContext } from '../support/api'
+import { apiAs, logIn, signedInContext, call } from '../support/api'
 
 // FEA-193 to FEA-198 in the real app: comments in the rich text editor, the sign-in page (focus after a failure, a person who is
 // already signed in), a conversation that cannot be opened, and an open Doc page that follows other people's changes.
-
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  expect(response.status(), `${method} ${path}: ${await response.text()}`).toBeLessThan(300)
-  const text = await response.text()
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 /** Who an account is (its id), asked as that person. */
 async function personOf(email: string): Promise<{ id: string }> {

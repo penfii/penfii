@@ -1,0 +1,3 @@
+# One finding of the history scan (scripts/ci/gitleaks.sh), by its fingerprint: commit, file, rule and line. It is the
+# published example key of the web-push libraries, written into a test; the test makes its own key since.
+a21b6e7a1f63ff3ae09fdbfe6f124eb4517ab41d:server/tests/integration/push_session.rs:generic-api-key:28

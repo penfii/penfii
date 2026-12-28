@@ -12,7 +12,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../../api', () => ({ api }))
 
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { RESTORE_CONCURRENCY, restoreFromTrash } from './bulkLifecycle'
 import { useTicketEditor } from './useTicketEditor'
 import { fixtureTicket } from './testFixtures'

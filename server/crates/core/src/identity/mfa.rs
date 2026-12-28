@@ -486,9 +486,11 @@ async fn check_code_for_action(pool: &PgPool, user_id: Uuid, input: &str) -> Res
 // ---- The account's own actions -----------------------------------------------------------------
 
 pub async fn status(pool: &PgPool, user_id: Uuid) -> Result<MfaStatus, CoreError> {
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let row = sqlx::query("SELECT enabled_at FROM penfii.mfa_totp WHERE user_id = $1")
         .bind(user_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
     let Some(row) = row else {
         return Ok(MfaStatus {
@@ -504,7 +506,7 @@ pub async fn status(pool: &PgPool, user_id: Uuid) -> Result<MfaStatus, CoreError
             "SELECT count(*) FROM penfii.mfa_recovery_codes WHERE user_id = $1 AND used_at IS NULL",
         )
         .bind(user_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?
     } else {
         0
@@ -671,7 +673,7 @@ pub async fn operator_reset(pool: &PgPool, email: &str) -> Result<Uuid, CoreErro
     .await?
     .ok_or(CoreError::NotFound)?;
     remove_rows(&mut tx, user_id).await?;
-    crate::admin::end_all_access(&mut tx, user_id, "mfa_reset").await?;
+    crate::accounts::end_all_access(&mut tx, user_id, "mfa_reset").await?;
     audit(&mut tx, user_id, "user.mfa_reset", "admin-cli").await?;
     tx.commit().await?;
     // A lock the person ran into while they were locked out does not outlive the recovery.
@@ -687,17 +689,13 @@ async fn audit(
     action: &str,
     via: &str,
 ) -> Result<(), CoreError> {
-    sqlx::query(
-        "INSERT INTO penfii.audit_entries
-            (id, actor_user_id, action_code, outcome_code, target_kind, target_id, data)
-         VALUES ($1, $2, $3, 'OK', 'user', $4, jsonb_build_object('via', $5::text))",
+    crate::audit::write(
+        conn,
+        crate::audit::Entry {
+            actor: (via == "account").then_some(user_id),
+            ..crate::audit::Entry::user(user_id, action, serde_json::json!({"via": via}))
+        },
     )
-    .bind(Uuid::new_v4())
-    .bind((via == "account").then_some(user_id))
-    .bind(action)
-    .bind(user_id)
-    .bind(via)
-    .execute(conn)
     .await?;
     Ok(())
 }

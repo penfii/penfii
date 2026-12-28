@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { copyableMarkdown, plainFallback } from './chatMarkdown'
+import { plainFallback } from '../../markdown/plainFallback'
+import { copyableMarkdown } from './chatMarkdown'
 
 const ID = '0a1b2c3d-0000-4000-8000-00000000a001'
 const TICKET = '0a1b2c3d-0000-4000-8000-00000000b001'

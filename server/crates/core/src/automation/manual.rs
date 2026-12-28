@@ -44,7 +44,8 @@ pub async fn list_manual(
     actor: Uuid,
     project_id: Uuid,
 ) -> Result<AutomationManualRuns, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     // A Project the person cannot read is answered as one that does not exist.
     let (workspace, _) =
         project_role::require_project_role(&mut conn, project_id, actor, false).await?;

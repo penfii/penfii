@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { act, cleanup, createEvent, fireEvent, renderHook, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
@@ -13,7 +13,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../../api', () => ({ api }))
 
-import { noteWriteSent, noteWriteSettled, invalidateNoted, refreshOwn } from './ownWrites'
+import { noteWriteSent, noteWriteSettled, invalidateNoted, refreshOwn } from '../../data/ownWrites'
 import { BATCH_MS, handleProjectFrame, newSyncState } from './projectSync'
 import { useTicketEditor } from './useTicketEditor'
 import { Work } from './Work'

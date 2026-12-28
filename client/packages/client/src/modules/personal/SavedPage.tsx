@@ -6,8 +6,8 @@ import type { LaterItem, LaterState, SavedRef } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, EmptyState, Tabs } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { ReminderControl } from '../attention/ReminderControl'
 import { isApiError } from '@penfii/api-client'
 import type { FavoriteFolder, FavoriteItem } from '@penfii/contracts'
@@ -19,6 +19,7 @@ import { messageHref } from '../conversations/messageHref'
 import { placeLabel } from '../conversations/messagePlace'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { FOLDER_NAME_MAX } from '../../ui/fieldLimits'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 /** Where a saved shortcut leads. A kind this build does not know leads nowhere (no guessed link). */
 export function savedLink(workspaceId: string, ref: SavedRef): string | null {
@@ -95,7 +96,7 @@ export function Favorites({ workspaceId }: { workspaceId: string }) {
   const [name, setName] = useState('')
   const [notice, setNotice] = useState('')
   if (favorites.isPending || folders.isPending) return <p className="hint" role="status">{t('saved.favorites.loading')}</p>
-  if (favorites.isError || folders.isError) {
+  if (lostRead(favorites) || lostRead(folders) || !favorites.data || !folders.data) {
     return (
       <div className="board-error" role="alert">
         <p>{t('saved.favorites.loadError')}</p>
@@ -155,7 +156,7 @@ export function Favorites({ workspaceId }: { workspaceId: string }) {
   async function deleteFolder(folder: FavoriteFolder) {
     try {
       const result = await api.deleteFavoriteFolder(folder.id)
-      setNotice(t('saved.folders.deleteDone', { count: String(result.movedToTopLevel) }))
+      setNotice(t('saved.folders.deleteDone', { count: result.movedToTopLevel }))
       await refresh()
     } catch {
       await failed(t('saved.folders.deleteError'))
@@ -278,7 +279,7 @@ function LaterList({ workspaceId, state }: { workspaceId: string; state: LaterSt
   const queryClient = useQueryClient()
   const later = useQuery(queries.later(workspaceId, state))
   if (later.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (later.isError) return <p className="board-error" role="alert">{t('saved.error')}</p>
+  if (lostRead(later) || !later.data) return <QueryError query={later} message={t('saved.error')} compact />
   if (later.data.length === 0) return <EmptyState title={t('saved.later.empty')} body={t('saved.later.emptyBody')} />
 
   async function change(item: LaterItem, next: LaterState) {

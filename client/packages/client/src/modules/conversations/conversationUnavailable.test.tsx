@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ getSpace: vi.fn(), getKeptDraftText: vi.fn(), me: vi.fn() }))
@@ -10,6 +10,8 @@ import { forgetUnsent, noteUnsent } from '../../app/unsent'
 import { renderWithProviders } from '../../test/renderWithProviders'
 import { claimTab } from '../../app/tabDrafts'
 import { unsavedKey, writeUnsaved } from './unsavedCopy'
+import { outboundTarget, useOutboundMessage } from './useOutboundMessage'
+import { clearSessionMemory } from '../../app/sessionMemory'
 
 beforeEach(() => {
   api.me.mockReturnValue(new Promise(() => undefined))
@@ -20,6 +22,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   forgetUnsent()
+  clearSessionMemory()
   localStorage.clear()
 })
 
@@ -36,6 +39,19 @@ describe('a conversation that ended while typing (SI-05, M53)', () => {
     expect(screen.queryByDisplayValue('다른 대화')).toBeNull()
     expect(screen.getByRole('button', { name: '내가 쓴 메시지 복사' })).toBeTruthy()
     expect(screen.getByRole('link', { name: '채팅으로 돌아가기' })).toBeTruthy()
+  })
+
+  it('also shows the messages that failed to send here, in the channel and in a thread', async () => {
+    // As after a restore that took the channel away while a send was waiting to be tried again.
+    for (const [root, text] of [[null, '보내지 못한 글'], ['r1', '보내지 못한 답글']] as const) {
+      const { result, unmount } = renderHook(() => useOutboundMessage(outboundTarget('me', 'w', 'c1', root)))
+      await act(async () => { await result.current.submit(text, { fileIds: [], replyToId: null }, () => Promise.reject(new TypeError('no answer'))) })
+      unmount()
+    }
+    noteUnsent('conversation:c1', 'message', '쓰던 글')
+    renderWithProviders(<ConversationUnavailable workspaceId="w" conversationId="c1" />, { route: '/w/w/chat/c1' })
+    const shown = screen.getAllByRole<HTMLTextAreaElement>('textbox').map((box) => box.value)
+    expect(shown).toEqual(['보내지 못한 글', '보내지 못한 답글', '쓰던 글'])
   })
 
   it('without unsent text it stays the plain notice', () => {

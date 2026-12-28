@@ -6,7 +6,7 @@ import { api } from '../../api'
 import { Button, Dialog } from '../../design/ui'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { deleteScope, scopeKey, type DeleteScope } from './treeModel'
 
 /** How many deleted subpages are listed before "and N more". */
@@ -129,8 +129,8 @@ export function DeleteDocDialog({
     const count = result.removedIds.size
     const expectedIds = new Set(expected.deleted.map((item) => item.id))
     const same = count === expectedIds.size && [...result.removedIds].every((id) => expectedIds.has(id))
-    const text = count <= 1 ? t('docs.del.done.one', { title }) : t('docs.del.done.many', { title, count: String(count - 1) })
-    notify({ message: same ? text : `${text} ${t('docs.del.done.different', { count: String(count) })}` })
+    const text = count <= 1 ? t('docs.del.done.one', { title }) : t('docs.del.done.many', { title, count: count - 1 })
+    notify({ message: same ? text : `${text} ${t('docs.del.done.different', { count: count })}` })
   }
 
   const scope = phase.kind === 'ready' || phase.kind === 'deleting' || phase.kind === 'failed' ? phase.scope : null
@@ -174,18 +174,18 @@ function Scope({ scope, changed, open, onToggle }: { scope: DeleteScope; changed
   const title = scope.deleted[0].title || t('docs.untitled')
   const below = scope.deleted.slice(1)
   const names = (items: readonly DocNode[]) => items.map((item) => `“${item.title || t('docs.untitled')}”`)
-  const movedNames = names(scope.moved.slice(0, 3)).join(', ') + (scope.moved.length > 3 ? ` ${t('docs.del.more', { count: String(scope.moved.length - 3) })}` : '')
+  const movedNames = names(scope.moved.slice(0, 3)).join(', ') + (scope.moved.length > 3 ? ` ${t('docs.del.more', { count: scope.moved.length - 3 })}` : '')
   return (
     <>
       {changed ? <p role="alert" className="form-error">{t('docs.del.changed')}</p> : null}
-      <p className="confirm-body">{below.length === 0 ? t('docs.del.one', { title }) : t('docs.del.many', { title, count: String(below.length) })}</p>
+      <p className="confirm-body">{below.length === 0 ? t('docs.del.one', { title }) : t('docs.del.many', { title, count: below.length })}</p>
       {below.length > 0 ? (
         <>
-          <button type="button" className="link-button" aria-expanded={open} onClick={onToggle}>{t('docs.del.show', { count: String(below.length) })}</button>
+          <button type="button" className="link-button" aria-expanded={open} onClick={onToggle}>{t('docs.del.show', { count: below.length })}</button>
           {open ? (
             <ul className="doc-delete-list">
               {below.slice(0, LISTED).map((item) => <li key={item.id}>{item.title || t('docs.untitled')}</li>)}
-              {below.length > LISTED ? <li>{t('docs.del.more', { count: String(below.length - LISTED) })}</li> : null}
+              {below.length > LISTED ? <li>{t('docs.del.more', { count: below.length - LISTED })}</li> : null}
             </ul>
           ) : null}
         </>

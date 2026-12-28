@@ -11,9 +11,10 @@ import { resetLayout } from '../shell/layoutPrefs'
 import { applyTheme, readTheme, saveTheme, type ThemeMode } from '../design/theme'
 import { NotificationSettings } from '../modules/attention/NotificationSettings'
 import { LocaleToggle, useI18n } from '../i18n/I18nProvider'
-import { ConnectedApps, EmailChange, SignInMethods, TwoFactor, useReauth, useSession } from '../modules/identity'
-import { queryKeys } from '../queryKeys'
-import { queries } from '../queries'
+import { EmailChange, SignInMethods, TwoFactor, useReauth, useSession } from '../modules/identity'
+import { ConnectedApps } from '../modules/identity/ConnectedApps'
+import { queryKeys } from '../data/queryKeys'
+import { queries } from '../data/queries'
 import { ResponsiveShell } from '../shell/ResponsiveShell'
 import { LAST_WORKSPACE_KEY } from '../shell/account'
 import { RecentSettings } from '../modules/recent/RecentSettings'
@@ -21,6 +22,7 @@ import { ProfileSettings } from './ProfileSettings'
 import { ChatDisplaySettings } from '../modules/conversations/ChatDisplaySettings'
 import './settingsActions.css'
 import { SpaceTrashScreen } from '../modules/spaces/SpaceTrashScreen'
+import { readMe } from '../data/pendingLogout'
 
 export function SettingsPage() {
   const { pathname } = useLocation()
@@ -163,7 +165,7 @@ function AccountForm() {
     } catch (caught) {
       if (isApiError(caught) && caught.status === 401) {
         // The 401 may also mean the session ended; asking who I am hands that case to the sign-in redirect.
-        const stillSignedIn = await api.me().then(() => true, () => false)
+        const stillSignedIn = await readMe().then(() => true, () => false)
         if (stillSignedIn) setError(t('account.wrongPassword'))
       }
       else if (isApiError(caught) && caught.code === 'account_exists') setError(t('account.exists'))
@@ -177,7 +179,7 @@ function AccountForm() {
 
   return (
     <>
-    <form className="card settings-card" onSubmit={(event) => void onSubmit(event)}>
+    <form className="card settings-card stack" onSubmit={(event) => void onSubmit(event)}>
       <h2>{t('account.loginInfo')}</h2>
       <Field label={t('account.email')}>
         {/* Shown, not edited here: changing the address is confirmed from the new address first. */}

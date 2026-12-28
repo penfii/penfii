@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
 import { accountA, accountB } from '../support/accounts'
-import { Api, apiAs, signedInContext } from '../support/api'
+import { Api, apiAs, signedInContext, call, callStatus } from '../support/api'
 import { expect, test as watchedTest } from '../support/test'
 
 type Rule = { id: string; state: string; suspendedReason: string | null; activeVersionNo: number | null }
@@ -9,14 +9,6 @@ type Run = { id: string; state: string; stateReason: string | null; targetTicket
 type Validation = { valid: boolean; scopeHash: string }
 
 const headers = { 'x-penfii-client': '1' }
-
-async function fetchJson<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown, ok: (status: number) => boolean = (status) => status < 300): Promise<{ status: number; body: T }> {
-  const response = await request.fetch(path, { method, headers: { ...headers, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(ok(response.status()), `${method} ${path}: ${text}`).toBe(true)
-  return { status: response.status(), body: (text ? JSON.parse(text) : undefined) as T }
-}
-const call = async <T = void>(request: APIRequestContext, method: string, path: string, data?: unknown) => (await fetchJson<T>(request, method, path, data)).body
 
 // The run worker looks for queued runs every 10 seconds when idle, so a run is waited for in that unit, not in machine speed.
 const RUN_WAIT = { timeout: 45_000, intervals: [500] }
@@ -395,7 +387,7 @@ test('a second account without rights neither sees nor edits an admin rule', asy
       ['GET', `/v1/automation/rules/${rule.id}/runs`, undefined],
       ['DELETE', `/v1/automation/rules/${rule.id}`, undefined],
     ] as const) {
-      const { status } = await fetchJson(guest, method, path, data, (code) => code >= 400)
+      const { status } = await callStatus(guest, method, path, data)
       expect([403, 404], `${method} ${path}`).toContain(status)
     }
     // Nothing changed for the admin.

@@ -6,7 +6,7 @@ import { Avatar, Button, Dialog } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { openPendingDm } from '../../shell/pendingDm'
 import { useSession } from '../identity'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { departmentPath } from '../spaces/orgTree'
 
 /** A person's name that opens their card: job title, status, their Teams, and a message to them. */
@@ -20,7 +20,7 @@ export function PersonButton({ workspaceId, person }: { workspaceId: string; per
   return (
     <>
       <button type="button" className="person-button" onClick={() => setOpen(true)}>
-        <Avatar name={person.displayName} userId={person.userId} hasAvatar={person.hasAvatar} />
+        <Avatar name={person.displayName} userId={person.userId} hasAvatar={person.hasAvatar} revision={person.avatarRevision} initial />
         <span>
           <strong>{person.displayName}</strong>
           {person.jobTitle ? <small> {person.jobTitle}</small> : null}
@@ -30,7 +30,7 @@ export function PersonButton({ workspaceId, person }: { workspaceId: string; per
       </button>
       <Dialog open={open} title={person.displayName} onClose={() => setOpen(false)}>
         <div className="menu-identity">
-          <Avatar name={person.displayName} userId={person.userId} hasAvatar={person.hasAvatar} />
+          <Avatar name={person.displayName} userId={person.userId} hasAvatar={person.hasAvatar} revision={person.avatarRevision} initial />
           <span>
             {person.jobTitle ? <span>{person.jobTitle}</span> : null}
             {status ? <small className="hint">{status}</small> : null}

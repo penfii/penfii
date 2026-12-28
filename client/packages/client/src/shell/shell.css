@@ -120,7 +120,8 @@
 .channel-settings-trigger { border: 0; background: transparent; color: var(--text-muted); border-radius: var(--radius-sm); padding: .2rem .45rem; cursor: pointer; }
 .channel-settings-trigger:hover, .channel-settings-trigger:focus-visible { background: var(--bg-muted); color: var(--text); }
 
-.menu-panel button, .menu-panel a, .popover-panel button, .popover-panel a {
+/* A confirmation that an item of the menu opens is in the menu's element, but it is not a list of items. */
+.menu-panel button:where(:not(dialog *)), .menu-panel a:where(:not(dialog *)), .popover-panel button:where(:not(dialog *)), .popover-panel a:where(:not(dialog *)) {
   display: flex;
   width: 100%;
   text-align: left;
@@ -132,7 +133,7 @@
   color: var(--text);
 }
 
-.menu-panel button:hover, .menu-panel a:hover, .popover-panel button:hover, .popover-panel a:hover {
+.menu-panel button:where(:not(dialog *)):hover, .menu-panel a:where(:not(dialog *)):hover, .popover-panel button:where(:not(dialog *)):hover, .popover-panel a:where(:not(dialog *)):hover {
   background: var(--bg-muted);
 }
 
@@ -655,7 +656,27 @@ button.tree-link { border: 0; background: transparent; }
 .workspace-admin .settings-card { margin: var(--space-4) 0; max-width: 64rem; }
 .admin-table-wrap { overflow-x: auto; container-type: inline-size; max-width: 100%; }
 .admin-table-wrap table { min-width: 44rem; width: 100%; }
+/* Eight columns do not fit the settings window (UI-1 C-2): where its card is narrower than they need, each invitation is a
+   block of three labelled columns, with the address and the actions across. */
+@container (max-width: 56rem) {
+  .workspace-admin .admin-table-wrap .invitations-table { display: block; min-width: 0; }
+  .workspace-admin .invitations-table thead { display: none; }
+  .workspace-admin .invitations-table tbody { display: block; }
+  .workspace-admin .invitations-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2) var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+  .workspace-admin .invitations-table td { display: block; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .workspace-admin .invitations-table td:first-child, .workspace-admin .invitations-table td:last-child { grid-column: 1 / -1; min-width: 0; }
+  .workspace-admin .invitations-table td[data-label]::before { content: attr(data-label); display: block; font-size: 0.75rem; color: var(--text-secondary); }
+}
 .workspace-admin td:first-child { overflow-wrap: anywhere; min-width: 11rem; }
+/* The first column of the Team roster is its checkbox, not the name, and the table's side margins pushed the last
+   columns out of the card (UI-2 R-1). */
+@container (width >= 44rem) {
+  .workspace-admin .team-roster { margin-inline: 0; }
+  .workspace-admin .team-roster th { white-space: normal; }
+  .workspace-admin .team-roster td:first-child:has(> input[type="checkbox"]) { min-width: 0; width: 1%; }
+  /* A long word in a person's or a Team's name breaks rather than widening the table past its card. */
+  .team-roster .cell-names { min-width: 6rem; overflow-wrap: anywhere; }
+}
 @media (max-width: 640px) {
   .workspace-admin { padding: var(--space-3); }
   .workspace-admin .settings-card { padding: var(--space-3); }
@@ -739,12 +760,6 @@ button.tree-link { border: 0; background: transparent; }
 
 /* Conversation header (frame 1.1): a 72px white bar, the title and a muted line, the members and the actions at the right. */
 .conversation-frame > .context-bar { min-height: 72px; padding: 0 var(--space-6); background: var(--bg-elevated); align-items: center; flex-wrap: nowrap; }
-/* On a very wide window the messages and the composer are one block (the chat's measure) at the left; the star and the other
-   actions end where that block ends instead of three thousand pixels away from the title (PR-M3). With a thread open the
-   header spans both columns as before. */
-@media (min-width: 641px) {
-  .conversation-frame:not(:has(.thread-column)) > .context-bar { padding-inline-end: max(var(--space-6), calc(100% - var(--space-6) - var(--measure-chat))); }
-}
 .conversation-frame > .context-bar h1 { font-size: 1.125rem; font-weight: 700; }
 .conversation-frame > .context-bar p { margin-top: 2px; color: var(--text-muted); font-size: 0.8rem; }
 .context-actions { gap: var(--space-3); }
@@ -847,7 +862,7 @@ button.tree-link { border: 0; background: transparent; }
 .mobile-shell .profile-page { scroll-padding-bottom: 8rem; }
 .field-badge { margin-left: var(--space-2); padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: 0.7rem; font-style: normal; font-weight: 700; }
 .preview-tag { margin-left: var(--space-2); }
-.field-conflict { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--danger); border-radius: 10px; font-size: 0.85rem; }
+.field-conflict { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--warning-border); background: var(--warning-soft); border-radius: 10px; font-size: 0.85rem; }
 .field-conflict dl { display: grid; gap: var(--space-1); margin: 0; }
 .field-conflict dl > div { display: flex; gap: var(--space-3); }
 .field-conflict dt { min-width: 5.5rem; color: var(--text-muted); }
@@ -898,8 +913,12 @@ button.tree-link { border: 0; background: transparent; }
 .settings-page .settings-card h1 { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .settings-page .settings-card h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .settings-page fieldset { border: 1px solid var(--border); border-radius: 12px; }
+/* The choices of Display have no padding for that border, which then lies on their words. */
+.settings-page .chat-choice { border: 0; }
 .settings-page input[type="radio"], .settings-page input[type="checkbox"] { accent-color: var(--accent); }
 .settings-page button[type="submit"], .settings-page .settings-card > button:not(.secondary) { justify-self: start; min-height: 40px; padding: 0 1.4rem; font-weight: 700; }
+/* "Set up" is as wide as its words: stretched across the card it looked like an empty field (UI-2 R-14). */
+.settings-card.account-mfa > button { justify-self: start; }
 
 /* Project sidebar (frame 2.1): the workspace is the small grey line, the Project is the title, "← Projects" is a quiet way back. */
 .workspace-nav[data-section="projects"] .nav-workspace { order: -1; font-size: 0.7rem; font-weight: 500; color: var(--text-muted); }
@@ -926,6 +945,10 @@ button.tree-link { border: 0; background: transparent; }
 .teams-page > .page-intro h1 { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; }
 .teams-page > :not(.page-intro) { margin-inline: var(--space-6); margin-bottom: var(--space-4); max-width: 90rem; }
 .teams-page > section, .teams-page > ul.plain-list, .teams-page > div:not(.row-actions):not(.page-intro) { padding: var(--space-5); border: 0; border-radius: 14px; background: var(--bg-elevated); display: grid; gap: var(--space-3); }
+/* The cards space their parts by `gap`; a heading's or a paragraph's own margin on top of it doubled the room (UI-2 R-2). */
+.teams-page > :is(section, div:not(.row-actions):not(.page-intro)) > :is(h2, h3, h4, p) { margin-block: 0; }
+/* A card is a one-column grid, which stretched its button (Archive) across the card (UI-2 R-3). */
+.teams-page > section > .btn { justify-self: start; }
 .teams-page > .settings-card { max-width: 72rem; }
 /* A department or the unplaced teams is a section of the org chart, not a one-column form card: it takes the room of the chart. */
 .org-tree > .settings-card { margin: 0; max-width: none; }
@@ -934,7 +957,9 @@ button.tree-link { border: 0; background: transparent; }
 .teams-page > .row-actions { display: flex; gap: var(--space-2); }
 .teams-page > .row-actions a { padding: 0.35rem 0.9rem; border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); font-weight: 600; text-decoration: none; }
 .teams-page > .row-actions a[aria-current="page"], .teams-page > .row-actions a.active { background: var(--accent-soft); color: var(--accent-strong); }
-.teams-page select { min-height: 40px; width: auto; min-width: 9rem; }
+/* A select is as wide as its longest option, a Team's name: it stays within its row, or a phone scrolls sideways. */
+.teams-page select { min-height: 40px; width: auto; min-width: 9rem; max-width: 100%; }
+.teams-page .plain-list > li > .row-actions { min-width: 0; }
 .teams-page .btn, .teams-page button.secondary { min-height: 36px; }
 
 .read-only-note { padding: 0.75rem 1rem; border-top: 1px solid var(--border); }

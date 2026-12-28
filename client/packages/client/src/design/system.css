@@ -207,19 +207,9 @@ select:where(:not([multiple]):not([size])) {
 .tab-count { display: inline-block; min-width: 1.4em; margin-inline-start: var(--space-2); padding: 0 var(--space-1); border-radius: 999px; background: var(--bg-muted); color: var(--text-secondary); font-size: var(--text-sm, .85em); font-weight: 600; text-align: center; }
 .tab.active .tab-count { background: var(--accent-soft); color: var(--accent-strong); }
 
-.avatar {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-  font-size: 0.72rem;
-  font-weight: 700;
-  flex: none;
-  overflow: hidden;
-}
+/* One circle everywhere (PFI-272): 20 px unless the place gives it another size. */
+.avatar { display: inline-grid; place-items: center; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--bg-sunken); color: var(--text-secondary); font-size: .6rem; font-weight: 650; flex: none; overflow: hidden; }
+.avatar[data-initials]::before { content: attr(data-initials); }
 
 .avatar.has-photo { padding: 0; background: var(--bg-sunken); }
 .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -361,6 +351,11 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; box-shado
 /* Long unbroken values (tokens, URLs) wrap inside a dialog instead of widening it. */
 .dialog-body > * { min-width: 0; }
 .dialog-body p { overflow-wrap: anywhere; }
+/* UI-2-A-1: the dialog's gap spaces its notes; a paragraph's own margins and a nested field's would add to it. */
+.dialog-body > p, .dialog-body > .field > p { margin-block: 0; }
+.dialog-body > .field > .field { margin-bottom: 0; }
+/* UI-2-A-5: the page's margins of an error line would indent it against everything else in the dialog. */
+.dialog-body > .board-error { margin: 0; }
 .invite-link { display: flex; gap: 8px; align-items: center; }
 .invite-link input { flex: 1; min-width: 0; }
 .dialog-head h2 { min-width: 0; overflow-wrap: anywhere; }
@@ -379,7 +374,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; box-shado
 
 .gate-panel .card .login-options { display: grid; gap: var(--space-2); }
 .gate-panel .card label.login-check { display: flex; align-items: flex-start; gap: 0.6rem; color: var(--text-secondary); font-weight: 400; }
-.gate-panel .card label.login-check input { flex: none; width: 1rem; height: 1rem; margin: 0.15rem 0 0; padding: 0; }
+.gate-panel .card label.login-check input { flex: none; width: 1rem; height: 1rem; min-height: 0; margin: 0.15rem 0 0; padding: 0; }
 .login-check .hint { word-break: keep-all; display: block; margin-top: 0.15rem; font-weight: 400; }
 .last-used { margin-left: 0.5rem; padding: 0.05rem 0.45rem; border-radius: var(--radius-sm); background: var(--bg-muted); color: var(--text-secondary); font-size: 0.7rem; font-weight: 500; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -425,6 +420,7 @@ button.secondary.danger-outline { min-height: 36px; color: var(--danger); font-s
 .action-menu-item { display: block; width: 100%; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); white-space: nowrap; }
 .action-menu-item:hover:not(:disabled), .action-menu-item:focus-visible { background: var(--bg-muted); }
 .action-menu-item.danger { color: var(--danger); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius-sm) var(--radius-sm); margin-top: var(--space-1); padding-top: var(--space-2); }
+.action-menu-item.danger:first-child { border-top: 0; margin-top: 0; border-radius: var(--radius-sm); }
 .action-menu-item:disabled { opacity: .55; }
 .action-menu-hint { display: block; margin-top: 2px; color: var(--text-secondary); white-space: normal; max-width: 18rem; }
 
@@ -489,3 +485,19 @@ button.secondary.danger-outline { min-height: 36px; color: var(--danger); font-s
 @media (pointer: coarse) and (hover: none) {
   .keyboard-hint { display: none !important; }
 }
+
+/* Where a link to a comment arrived. */
+[data-linked] { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+
+/* The AI app something was done through: the name is the app's own text, so it is cut to one line. */
+.via-chip { display: inline-block; max-width: min(18em, calc(100% - .5rem)); margin-left: .5rem; padding: 0 .4rem; overflow: hidden; border: 1px solid var(--border); border-radius: 999px; vertical-align: bottom; font-size: .75rem; color: var(--text-muted); white-space: nowrap; text-overflow: ellipsis; }
+
+/* What a browser draws when no rule says otherwise: a groove round a group, bright in the dark theme (UI-1 C-11). */
+fieldset { border: 1px solid var(--border); border-radius: var(--radius-md); }
+/* A checkbox and its words on one line, with room between them (UI-1 C-12). */
+.check-line { display: flex; align-items: center; gap: var(--space-2); }
+.check-line input { flex: none; width: auto; margin: 0; }
+/* The longest Team role is read whole (UI-1 C-13). */
+.team-roster tbody select { min-width: 11rem; }
+/* A text read under its heading, and the button that edits it: apart (UI-2). */
+.short-markdown-edit > .short-markdown-view + button { margin-top: var(--space-2); }

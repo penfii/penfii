@@ -337,17 +337,13 @@ async fn audit(
     action: &str,
     via: &str,
 ) -> Result<(), CoreError> {
-    sqlx::query(
-        "INSERT INTO penfii.audit_entries
-            (id, actor_user_id, action_code, outcome_code, target_kind, target_id, data)
-         VALUES ($1, $5, $3, 'OK', 'user', $2, jsonb_build_object('via', $4::text))",
+    crate::audit::write(
+        conn,
+        crate::audit::Entry {
+            actor: (via != "admin-cli").then_some(user_id),
+            ..crate::audit::Entry::user(user_id, action, serde_json::json!({"via": via}))
+        },
     )
-    .bind(Uuid::new_v4())
-    .bind(user_id)
-    .bind(action)
-    .bind(via)
-    .bind((via != "admin-cli").then_some(user_id))
-    .execute(conn)
     .await?;
     Ok(())
 }

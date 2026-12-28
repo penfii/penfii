@@ -4,7 +4,7 @@ import { Avatar, Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { Popover } from '../work/Popover'
 import { useSession } from '../identity'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { useStartDm } from '../../search/DirectoryResults'
 import { PlugIcon } from '../../design/icons'
 
@@ -52,7 +52,7 @@ function AuthorBody({
   return (
     <div className="person-card">
       <div className="menu-identity">
-        <Avatar name={shown} userId={userId} hasAvatar={person?.hasAvatar} />
+        <Avatar name={shown} userId={userId} hasAvatar={person?.hasAvatar} revision={person?.avatarRevision} initial />
         <span>
           <strong>{shown}</strong>
           {person?.jobTitle ? <small>{person.jobTitle}</small> : null}

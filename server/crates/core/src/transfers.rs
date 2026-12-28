@@ -113,7 +113,7 @@ async fn issue(
     .execute(&mut *conn)
     .await?;
     // The audit entry says that a credential was issued, for whom and for which file: never the secret.
-    crate::admin::audit(
+    crate::audit::audit(
         conn,
         workspace,
         Some(actor),

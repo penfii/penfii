@@ -59,16 +59,25 @@ pub fn format_of(params: &Value) -> Result<Format, String> {
     }
 }
 
+/// `(pointer under params, code, textCode, values)` of one problem of an action's text params.
+pub type TextProblem = (
+    String,
+    &'static str,
+    &'static str,
+    Vec<(&'static str, String)>,
+);
+
 /// What is wrong with the text params of one action (empty = fine): a `format` that is not `plain`/`markdown`, and, in
 /// Markdown, a person link of the author's own.
-pub fn problems(kind: &str, params: &Value) -> Vec<(String, &'static str, String)> {
+pub fn problems(kind: &str, params: &Value) -> Vec<TextProblem> {
     let mut out = Vec::new();
     let Some(key) = text_key(kind) else {
         if params.get("format").is_some() {
             out.push((
                 "/format".to_string(),
                 "invalid_value",
-                format!("{kind} writes no text, so it has no format"),
+                "no_format",
+                vec![("kind", kind.to_string())],
             ));
         }
         return out;
@@ -77,7 +86,8 @@ pub fn problems(kind: &str, params: &Value) -> Vec<(String, &'static str, String
         Err(_) => out.push((
             "/format".to_string(),
             "invalid_value",
-            "format is plain or markdown".to_string(),
+            "format_value",
+            Vec::new(),
         )),
         Ok(Format::Markdown) => {
             if let Some(text) = params.get(key).and_then(Value::as_str)
@@ -86,7 +96,8 @@ pub fn problems(kind: &str, params: &Value) -> Vec<(String, &'static str, String
                 out.push((
                     format!("/{key}"),
                     "mention_not_allowed",
-                    "a rule never mentions a person; use the notify action".to_string(),
+                    "mention",
+                    Vec::new(),
                 ));
             }
         }

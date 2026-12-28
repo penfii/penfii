@@ -1,6 +1,6 @@
 /**
  * What the api client says a route answers with must be what `openapi.json` says it answers with. For every call in
- * `packages/api-client/src/index.ts` of the form `request('/v1/…', {…}) as Promise<Type>`, when the API describes the route's
+ * `packages/api-client/src` of the form `request('/v1/…', {…}) as Promise<Type>`, when the API describes the route's
  * success response as a named schema, that schema's name has to be `Type`. A call written against the wrong type, or a route
  * whose description moved to another schema, fails here instead of compiling quietly (the cast hides it from the compiler).
  * Routes the API still describes as "any object" are not checked: that is the part of the API not described yet.
@@ -14,7 +14,11 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const openapi = JSON.parse(fs.readFileSync(path.join(here, '..', 'openapi.json'), 'utf8')) as {
   paths: Record<string, Record<string, { responses?: Record<string, { content?: { 'application/json'?: { schema?: { $ref?: string } } } }> }>>
 }
-const client = fs.readFileSync(path.join(here, '..', '..', 'api-client', 'src', 'index.ts'), 'utf8')
+const clientDir = path.join(here, '..', '..', 'api-client', 'src')
+const client = fs.readdirSync(clientDir, { recursive: true, encoding: 'utf8' })
+  .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
+  .map((file) => fs.readFileSync(path.join(clientDir, file), 'utf8'))
+  .join('\n')
 
 type Call = { path: string; method: string; type: string }
 

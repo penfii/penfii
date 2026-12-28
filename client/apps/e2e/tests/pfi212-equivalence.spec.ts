@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import type { Page, WebSocketRoute } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { accountA, passwordFor } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 import { expect, test } from '../support/test'
+import { heldSockets } from '../support/sockets'
 
 // PFI-212: whatever order frames, answers, losses and reconnects come in, a screen that stayed open ends as one that is
 // loaded again. A teammate changes the Board, then the conversations, before, while and after the sockets are cut.
@@ -47,22 +48,11 @@ test('a Board left open through a cut socket ends as a Board loaded again', asyn
   const parent = await create('parent', { hierarchyKind: 'TASK' })
 
   // The Project socket, which the test can cut: while cut, a new connection is closed at once.
-  let cut = false
-  let live: WebSocketRoute | null = null
-  let ready = 0
-  await page.routeWebSocket(new RegExp(`/v1/ws/projects/${project.id}`), (socket) => {
-    if (cut) return void socket.close()
-    live = socket
-    const server = socket.connectToServer()
-    server.onMessage((message) => {
-      if (String(message).includes('project.ready')) ready += 1
-      socket.send(message)
-    })
-  })
+  const socket = await heldSockets(page, new RegExp(`/v1/ws/projects/${project.id}`))
   await logIn(page, accountA.email)
   await page.goto(`/w/${workspaceId}/projects/${project.id}/work`)
   await expect(page.locator('[data-ticket-id]')).toHaveCount(41)
-  await expect.poll(() => ready).toBe(1)
+  await socket.subscribed()
   await page.waitForLoadState('networkidle')
 
   // Heard live.
@@ -73,8 +63,7 @@ test('a Board left open through a cut socket ends as a Board loaded again', asyn
   await expect(page.locator(`[data-ticket-id="${fresh.id}"]`)).toBeVisible()
 
   // Not heard: the socket is gone.
-  cut = true
-  await live!.close()
+  await socket.cut()
   await create('a child made in the dark', { hierarchyKind: 'SUBTASK', parentId: parent.id })
   await create('made in the dark')
   await rename(cards[11]!, 'renamed in the dark')
@@ -82,8 +71,8 @@ test('a Board left open through a cut socket ends as a Board loaded again', asyn
   await move(cards[15]!, { statusId: stateOf('Done'), expectedRevision: cards[15]!.revisionNo })
   await post(`/v1/tickets/${cards[17]!.id}/commands/archive`)
   await post(`/v1/tickets/${cards[19]!.id}/dependencies`, { predecessorId: cards[21]!.id })
-  cut = false
-  await expect.poll(() => ready, { timeout: 30_000 }).toBe(2)
+  socket.allow()
+  await socket.subscribed(2, 30_000)
 
   // Heard again.
   await move(cards[23]!, { position: 'first' })
@@ -136,27 +125,16 @@ test('a chat left open through cut sockets ends as one loaded again', async ({ p
   await send(dm, 'direct: before')
 
   // The sockets of the person and of the conversation, which the test can cut: while cut, a new one is closed at once.
-  let cut = false
-  const live: WebSocketRoute[] = []
-  let ready = 0
-  await page.routeWebSocket(/\/v1\/ws(\/user|\?conversationId=)/, (socket) => {
-    if (cut) return void socket.close()
-    live.push(socket)
-    const server = socket.connectToServer()
-    server.onMessage((message) => {
-      if (String(message).includes('user.ready')) ready += 1
-      socket.send(message)
-    })
-  })
+  const sockets = await heldSockets(page, /\/v1\/ws(\/user|\?conversationId=)/)
   await logIn(page, accountA.email)
   // The socket of the page signed in on is not the one to watch: count from the next one.
   await page.waitForLoadState('networkidle')
-  ready = 0
+  const before = sockets.readied()
   await page.goto(`/w/${workspaceId}/c/${open.conversationId}`)
   const message = (text: string) => page.getByRole('article').filter({ hasText: text })
   const badge = (name: string) => page.locator('.channel-row, .conv-row', { hasText: name }).first().locator('.unread-count')
   await expect(message('open: before')).toBeVisible()
-  await expect.poll(() => ready).toBe(1)
+  await sockets.subscribed(before + 1)
   await page.waitForLoadState('networkidle')
 
   // Heard live.
@@ -167,15 +145,14 @@ test('a chat left open through cut sockets ends as one loaded again', async ({ p
   await expect(message('open: live')).toBeVisible()
 
   // Not heard: the sockets are gone.
-  cut = true
-  for (const socket of live.splice(0)) await socket.close()
+  await sockets.cut()
   await send(side.conversationId, 'side: in the dark')
   await send(dm, 'direct: kept')
   await remove(await send(dm, 'direct: taken back'))
   await send(open.conversationId, 'open: in the dark')
   await remove(await send(open.conversationId, 'open: taken back'))
-  cut = false
-  await expect.poll(() => ready, { timeout: 30_000 }).toBe(2)
+  sockets.allow()
+  await sockets.subscribed(before + 2, 30_000)
   await expect(message('open: in the dark')).toBeVisible()
 
   // Heard again.

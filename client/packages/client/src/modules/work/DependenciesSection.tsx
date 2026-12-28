@@ -5,13 +5,14 @@ import type { DependencyEdge, Ticket } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import type { ProjectContext } from './projectContext'
 import { refreshTicket } from './refresh'
 import { allTickets, errorCode } from './ticketModel'
 import { CloseIcon } from '../../design/icons'
 import { focusFirstOver } from '../../ui/countedInput'
 import { DEPENDENCY_REASON_MAX } from '../../ui/fieldLimits'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 type Failure = 'cycle' | 'exists' | 'invalid' | 'forbidden' | 'generic' | 'reason' | null
 
@@ -48,7 +49,7 @@ export function DependenciesSection({ ticket, ctx, onOpen }: { ticket: Ticket; c
   }
 
   if (query.isPending) return null
-  if (query.isError) return <p className="hint" role="alert">{t('work.dep.loadError')}</p>
+  if (lostRead(query) || !query.data) return <QueryError query={query} message={t('work.dep.loadError')} compact />
   const deps = query.data
   const canEdit = deps.canEdit && ctx.board.canEdit && !ticket.archivedAt
   const taken = new Set([ticket.id, ...deps.blockedBy.map((edge) => edge.ticket.id)])

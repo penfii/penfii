@@ -13,6 +13,8 @@ export IMAGE_CORE_API=penfii-ci-core-api:local IMAGE_WEB=penfii-ci-web:local IMA
 case "${1:-}" in
   sbom)
     python3 -I docker/scripts/test_scan_report.py
+    python3 -I -m unittest discover -s scripts/perf
+    python3 -I -m unittest discover -s tools/mcp-bench
     docker/scripts/ci-images.sh load "${2:?image bundle directory}"
     docker/scripts/supply-chain.sh sbom "${3:?output directory}"
     ;;

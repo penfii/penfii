@@ -98,7 +98,7 @@ test.describe('invitation, password reset and recovery (e-mail)', () => {
       await expect(dialog.getByRole('alert')).toContainText('no link can be made')
       await expect(dialog.getByRole('textbox', { name: 'Invitation link' })).toHaveCount(0)
     }
-    await dialog.getByRole('button', { name: 'Close' }).click()
+    await dialog.locator('.invite-done').getByRole('button', { name: 'Close' }).click()
     await expect(page.getByText(invitee.email)).toBeVisible()
 
     // Somebody signed in to nothing yet: the app's look at the session is refused.

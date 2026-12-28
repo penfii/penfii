@@ -5,9 +5,10 @@ import { newIdempotencyKey } from '@penfii/api-client'
 import { Button } from '../../design/ui'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { api } from '../../api'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
+import { workQueries } from './queries'
 
 /**
  * The Ticket detail's Mirrors: where the Ticket is also shown. The status above is the source's; each placement here
@@ -18,7 +19,7 @@ export function MirrorSection({ ticketId, workspaceId, sourceStatusName }: { tic
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState<string | null>(null)
-  const list = useQuery({ queryKey: queryKeys.ticketMirrors(ticketId), queryFn: () => api.listTicketMirrors(ticketId) })
+  const list = useQuery(workQueries.mirrors(ticketId))
   const remove = useMutation({
     mutationFn: ({ id }: { id: string; projectId: string }) => api.removeTicketMirror(ticketId, id, newIdempotencyKey()),
     onSuccess: async (_, { projectId }) => {

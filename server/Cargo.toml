@@ -1,6 +1,5 @@
 [workspace]
 resolver = "3"
-exclude = ["vendor/web-push-native"]
 members = [
     "apps/core-api",
     "apps/admin-cli",
@@ -45,10 +44,18 @@ futures-util = "0.3"
 base64 = "0.22"
 pulldown-cmark = { version = "0.13", default-features = false }
 jsonwebtoken = "9"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Test only: a certificate authority and a TLS server of our own, to see whom the HTTP clients trust.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+# One client builder, `penfii_core::net::http_client`: it brings its own rustls configuration with the bundled Mozilla
+# roots (webpki-roots, which keeps the names a root is limited to) instead of the system's, which 0.13 takes by default,
+# and HTTP/1.1, since object_store turns HTTP/2 on for every client.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "form"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
 rsa = "0.9"
 # Web Push: encryption (RFC 8291) comes from this crate, written on RustCrypto, so the build needs no OpenSSL.
-web-push-native = "0.5.0"
+web-push-native = { version = "0.6.0", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "pkcs8"] }
 tokio-tungstenite = "0.29"
 # Test only: the integration tests hold every JSON answer against openapi.json. No default features, which would
@@ -57,7 +64,3 @@ jsonschema = { version = "0.67", default-features = false }
 # SMTP for invitation and password-reset mail. rustls with the system roots only: no native-tls/openssl/boring backend,
 # and nothing that turns certificate or hostname checks off is enabled or used.
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "rustls-native-certs"] }
-
-# web-push-native with p256 0.14 (no crypto-bigint 0.5, RUSTSEC-2026-0387); see vendor/web-push-native/README.md.
-[patch.crates-io]
-web-push-native = { path = "vendor/web-push-native" }

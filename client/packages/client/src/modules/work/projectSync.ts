@@ -1,9 +1,10 @@
 import { partialMatchKey, type Query, type QueryClient } from '@tanstack/react-query'
+import type { ProjectFrame, ReceivedFrame } from '@penfii/contracts'
 import { refreshProject, refreshProjectTickets, refreshTicketChanges, ticketChangeKeys, type TicketChange } from './refresh'
-import { queryKeys } from '../../queryKeys'
-import { ownEcho } from './ownWrites'
+import { queryKeys } from '../../data/queryKeys'
+import { ownEcho } from '../../data/ownWrites'
 import { applyBoardChanges, changedCards } from './boardCards'
-import { readAgain } from '../../app/readAgain'
+import { readAgain } from '../../data/readAgain'
 
 /**
  * How a client keeps one Project's screens in step with the server.
@@ -85,15 +86,7 @@ export function dropChanges(state: SyncState): void {
   state.pending.clear()
 }
 
-type Frame = {
-  type?: unknown
-  projectId?: unknown
-  ticketId?: unknown
-  changeSeq?: unknown
-  headSeq?: unknown
-  changeKind?: unknown
-  writeId?: unknown
-}
+type Frame = ReceivedFrame<ProjectFrame>
 
 /** Applies one frame of a Project socket to the cache. Frames of another Project and malformed frames do nothing. */
 export function handleProjectFrame(queryClient: QueryClient, projectId: string, state: SyncState, data: unknown): void {

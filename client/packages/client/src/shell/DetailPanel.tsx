@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, type ReactNode } fr
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Space } from '@penfii/contracts'
-import { queryKeys } from '../queryKeys'
+import { queryKeys } from '../data/queryKeys'
 import type { Ticket } from '@penfii/contracts'
 import { isApiError } from '@penfii/api-client'
 import { useI18n } from '../i18n/I18nProvider'
@@ -15,10 +15,13 @@ import { announceTicket } from '../modules/work/fromChat'
 import { useLeaveOverlay } from './overlayTrail'
 import { RenderBoundary, RenderFailure } from '../ui/RenderBoundary'
 import { CREATE_KEYS, chatSourceFromParams, createContextFromParams, docSourceFromParams, isCreatePanel, ticketIdFromPanel } from '../modules/work/panelParam'
+import { withTexts } from '../i18n/withTexts'
 
 // The Ticket panels and everything they pull in (sections, dialogs, the editor) load when a panel is opened, not with the shell.
-const TicketPanel = lazy(async () => ({ default: (await import('../modules/work/TicketPanel')).TicketPanel }))
-const CreateTicketPanel = lazy(async () => ({ default: (await import('../modules/work/CreateTicketPanel')).CreateTicketPanel }))
+const loadTicketPanel = withTexts(() => import('../modules/work/TicketPanel'), 'TicketPanel')
+const loadCreateTicketPanel = withTexts(() => import('../modules/work/CreateTicketPanel'), 'CreateTicketPanel')
+const TicketPanel = lazy(async () => ({ default: (await loadTicketPanel()).TicketPanel }))
+const CreateTicketPanel = lazy(async () => ({ default: (await loadCreateTicketPanel()).CreateTicketPanel }))
 
 function PanelLoading() {
   const { t } = useI18n()

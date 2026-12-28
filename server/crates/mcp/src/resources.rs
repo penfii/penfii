@@ -240,8 +240,8 @@ fn answer(id: &Value, mut result: Value, era: Era) -> Reply {
     Reply::ok(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-fn limited(id: &Value) -> Reply {
-    Reply::rpc_error(429, id, -32000, "Too many requests", None).at("policy", None, "rate_limited")
+fn limited(id: &Value, wait: u64) -> Reply {
+    Reply::too_many(id, wait).at("policy", None, "rate_limited")
 }
 
 /// `resources/templates/list`: what a URI looks like. The same for everybody.
@@ -262,8 +262,8 @@ pub(crate) async fn rpc_list(
     id: &Value,
     params: &Map<String, Value>,
 ) -> Reply {
-    if !ctx.within_rate_limit(principal.grant_id) {
-        return limited(id);
+    if let Err(wait) = ctx.within_rate_limit(principal.grant_id) {
+        return limited(id, wait);
     }
     let cursor = params.get("cursor").and_then(Value::as_str);
     match list(ctx, principal, cursor).await {
@@ -304,9 +304,12 @@ pub(crate) async fn rpc_read(
             "uri_required",
         );
     };
-    if !ctx.within_rate_limit(principal.grant_id) {
-        return limited(id);
+    if let Err(wait) = ctx.within_rate_limit(principal.grant_id) {
+        return limited(id, wait);
     }
+    let Ok(_turn) = ctx.services.turns.enter(principal.user_id).await else {
+        return limited(id, 1);
+    };
     let call = Uuid::new_v4();
     let started = Instant::now();
     let found = match Resource::parse(uri) {

@@ -65,7 +65,16 @@ export function IconTeams() {
 export function IconSearch() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-      <path fill="currentColor" d="M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zm7.3 12.3 3 3-1.4 1.4-3-3z" />
+      <path fill="currentColor" fillRule="evenodd" d="M10 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14zm0 2.4a4.6 4.6 0 1 1 0 9.2 4.6 4.6 0 0 1 0-9.2zm5.5 8.5 5.4 5.4-1.7 1.7-5.4-5.4z" />
+    </svg>
+  )
+}
+
+/** Quick open jumps to a thing or runs a command: not the magnifier of Search, which stands beside it. */
+export function IconQuickOpen() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="currentColor" d="M13.5 2 4.5 13.5h6L9.5 22l10-12.5h-6.5z" />
     </svg>
   )
 }

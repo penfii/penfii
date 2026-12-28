@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ComponentProps, type SyntheticEvent } from 'react'
 import { Button, Dialog } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
-import { ShortLeaveGuard } from '../modules/markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from './ShortLeaveGuard'
 
 /** The boxes a person writes in. Choices (checkboxes, lists, searches, passwords, files) are not typed work. */
 const WRITTEN = 'textarea, [contenteditable="true"], input:not([type]), input[type="text"], input[type="email"], input[type="url"], input[type="number"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"]'

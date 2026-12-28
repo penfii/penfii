@@ -1,5 +1,5 @@
 import { focusFirstOver } from '../../ui/countedInput'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey, type TicketTemplateBody } from '@penfii/api-client'
@@ -10,13 +10,14 @@ import { MultiSelect } from '../../design/MultiSelect'
 import { Button, Dialog, Field, Select, useConfirm } from '../../design/ui'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { errorCode, errorDetails } from './ticketModel'
 import { ReadOnlyBadge } from './ReadOnlyBadge'
 import { mergeUnits, sameValue, useVersionedDraft, type Versioned } from '../../app/useVersionedDraft'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
+import { QueryError } from '../../ui/QueryError'
 
 const NAME_MAX = 80
 const SUMMARY_MAX = 200
@@ -142,7 +143,7 @@ function TicketTemplatesCardBody({ projectId, readOnly = false }: { projectId: s
       <p className="hint">{t('templates.lead')}</p>
       {error ? <p className="board-error" role="alert">{t(error)}</p> : null}
       {templates.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {templates.isError ? <p className="board-error" role="alert">{t('templates.loadError')}</p> : null}
+      {templates.isError ? <QueryError query={templates} message={t('templates.loadError')} compact /> : null}
       {templates.isSuccess && items.length === 0 ? <p className="hint">{t('templates.empty')}</p> : null}
       {items.length > 0 ? (
         <ul className="templates-list" aria-label={t('templates.title')}>
@@ -152,7 +153,7 @@ function TicketTemplatesCardBody({ projectId, readOnly = false }: { projectId: s
                 <strong>{template.name}</strong>
                 {template.isDefault ? <span className="state-chip">{t('templates.default')}</span> : null}
                 {template.summary ? <small className="hint">{template.summary}</small> : null}
-                {template.unavailable.length > 0 ? <small className="hint">{t('templates.unavailable', { count: String(template.unavailable.length) })}</small> : null}
+                {template.unavailable.length > 0 ? <small className="hint">{t('templates.unavailable', { count: template.unavailable.length })}</small> : null}
               </div>
               {readOnly ? null : <Button type="button" variant="secondary" onClick={() => setEditing({ template, draft: toDraft(template) })}>{t('templates.edit')}</Button>}
               {readOnly ? null : <ActionMenu
@@ -275,7 +276,7 @@ function TemplateDialog({
       {/* × and Esc ask by themselves (`close`); this is for Back and links. */}
       {dirty ? <ShortLeaveGuard active /> : null}
       <form
-        className="template-form"
+        className="template-form stack"
         onSubmit={(event) => {
           event.preventDefault()
           if (focusFirstOver(event.currentTarget)) return

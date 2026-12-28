@@ -228,6 +228,11 @@ async fn too_many_calls_are_a_policy_failure_with_their_tool(pool: PgPool) {
     assert_eq!(last.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(last.body["error"]["code"], -32000);
     assert_eq!(last.body["error"]["message"], "Too many requests");
+    let wait = last.body["error"]["data"]["retryAfterSeconds"]
+        .as_u64()
+        .unwrap();
+    assert!((1..=61).contains(&wait), "{wait}");
+    assert_eq!(last.header("retry-after"), Some(wait.to_string().as_str()));
     let line = captured
         .diag_line(&request_id(&last))
         .expect("a diagnostic line");

@@ -1,7 +1,11 @@
-//! One answer to "may the server connect to this address?", for the outgoing requests whose target a
-//! user chooses (a push subscription's endpoint, an OAuth client's metadata document).
+//! The server's outgoing connections: one answer to "may the server connect to this address?", for the requests whose
+//! target a user chooses (a push subscription's endpoint, an OAuth client's metadata document), and the HTTP client
+//! they all start from.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+
+use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
 
 /// Public means a routable unicast address: not loopback, private, link-local (which holds the cloud
 /// metadata address), unique-local, site-local, carrier-grade NAT, documentation, benchmarking,
@@ -68,6 +72,29 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || a >= 240)
 }
 
+/// The HTTP client every outgoing request starts from. It trusts the bundled Mozilla roots only, each for the names it
+/// is limited to, not what the system or the environment of the process names, and speaks HTTP/1.1.
+pub(crate) fn http_client() -> reqwest::ClientBuilder {
+    client_trusting(bundled_roots())
+}
+
+fn bundled_roots() -> RootCertStore {
+    webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect()
+}
+
+fn client_trusting(roots: RootCertStore) -> reqwest::ClientBuilder {
+    let mut tls = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("the provider supports the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    // reqwest leaves a configuration it is given as it is.
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .http1_only()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +152,73 @@ mod tests {
             "2a00:1450:4001::1",
         ] {
             assert!(is_public_address(open.parse().unwrap()), "{open}");
+        }
+    }
+
+    #[test]
+    fn the_bundled_roots_keep_the_names_they_are_limited_to() {
+        let limited = |anchors: &[rustls::pki_types::TrustAnchor<'_>]| {
+            anchors
+                .iter()
+                .filter(|anchor| anchor.name_constraints.is_some())
+                .count()
+        };
+        let store = bundled_roots();
+        assert_eq!(store.roots.len(), webpki_roots::TLS_SERVER_ROOTS.len());
+        assert!(limited(webpki_roots::TLS_SERVER_ROOTS) >= 1);
+        assert_eq!(
+            limited(&store.roots),
+            limited(webpki_roots::TLS_SERVER_ROOTS)
+        );
+    }
+
+    /// The library takes a TLS configuration of its own version of rustls only, and finds out when it builds.
+    #[test]
+    fn the_client_builds_with_the_configuration_it_is_given() {
+        http_client().build().expect("the configuration is taken");
+    }
+
+    #[tokio::test]
+    async fn a_certificate_is_refused_outside_its_roots_names_for_another_name_and_when_expired() {
+        let sends = |server: crate::test_tls::Server| async move {
+            let mut roots = RootCertStore::empty();
+            roots.add(server.ca_der.clone().into()).unwrap();
+            let client = client_trusting(roots)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let sent = client.get(&server.url).send().await;
+            sent.map(|response| response.status().as_u16())
+                .map_err(|error| format!("{error:?}"))
+        };
+        let limited_to = |name: &str| crate::test_tls::Shape {
+            roots_names: Some(name.to_owned()),
+            host: "localhost",
+            ..Default::default()
+        };
+        // Accepted, so that each refusal below is for the reason it names.
+        let inside = crate::test_tls::https_as(limited_to("localhost")).await;
+        assert_eq!(sends(inside).await, Ok(302));
+        for (shape, reason) in [
+            (limited_to("tr"), "NameConstraintViolation"),
+            (
+                crate::test_tls::Shape {
+                    certified: "other.invalid",
+                    ..Default::default()
+                },
+                "NotValidForName",
+            ),
+            (
+                crate::test_tls::Shape {
+                    expired: true,
+                    ..Default::default()
+                },
+                "Expired",
+            ),
+        ] {
+            let server = crate::test_tls::https_as(shape).await;
+            let error = sends(server).await.expect_err(reason);
+            assert!(error.contains(reason), "{reason}: {error}");
         }
     }
 }

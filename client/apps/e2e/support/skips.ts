@@ -25,6 +25,13 @@ const NO_KEY = 'the stack has no VAPID key (PENFII_VAPID_PRIVATE_KEY)'
 
 export const SKIPS: readonly SkipEntry[] = [
   {
+    reason: 'set E2E_FAULTS=1 (run.sh then stops and starts services of its stack)',
+    kind: 'environment',
+    coveredBy: 'a run of that spec alone: E2E_FAULTS=1 apps/e2e/run.sh pfi271-5-storage-down.spec.ts; server tests of the 503 and of doctor',
+    gap: 'a stopped object store and a restarted core-api under a browser are not checked in this run',
+    ticket: 'PFI-271',
+  },
+  {
     reason: 'it launches its own engines; it runs once, under the chromium project',
     kind: 'by-design',
     coveredBy: 'the chromium project, which drives Chromium, Firefox and WebKit people itself',
@@ -109,6 +116,13 @@ export const SKIPS: readonly SkipEntry[] = [
     coveredBy: 'the disposable stack of run.sh, which makes its own token',
     gap: 'MCP from the browser on a stack that is not disposable',
     ticket: 'PFI-114',
+  },
+  {
+    reason: 'needs E2E_MCP_TOKEN (consented by the first account) or the disposable stack of run.sh (E2E_MCP_OAUTH=1)',
+    kind: 'environment',
+    coveredBy: 'the disposable stack of run.sh, which makes its own token',
+    gap: 'an agent and a person at work together on a stack that is not disposable',
+    ticket: 'PFI-271',
   },
   {
     reason: 'needs E2E_MCP_TOKEN (consented by e2e-b) or the disposable stack of run.sh (E2E_MCP_OAUTH=1)',

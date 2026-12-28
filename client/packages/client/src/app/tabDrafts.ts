@@ -361,3 +361,13 @@ export async function dropDraft(base: string, of: string, raw: string): Promise<
   if (of === tabId()) removeFound()
   else await withAdoption(key, of, (closed) => { if (closed) removeFound() })
 }
+
+/** Removes one draft by its whole key, with the record of where it was copied from. For what is too old to be kept. */
+export function removeDraftKey(key: string): void {
+  try {
+    store()?.removeItem(key)
+    store()?.removeItem(SOURCE_PREFIX + key)
+  } catch {
+    // A refused storage holds nothing to remove.
+  }
+}

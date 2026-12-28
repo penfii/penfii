@@ -10,8 +10,8 @@ import { isWorkspaceManager } from '../modules/spaces/capabilities'
 import { departmentPath, distinctPeople } from '../modules/spaces/orgTree'
 import { activeTeams, isArchivedTeam } from '../modules/spaces/teamState'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
-import { queries } from '../queries'
-import { QueryError } from '../ui/QueryError'
+import { queries } from '../data/queries'
+import { QueryError, failedOf } from '../ui/QueryError'
 import { OpenCreate } from '../shell/WorkspaceShell'
 
 export type TeamScope = 'all' | 'mine' | 'unplaced'
@@ -111,8 +111,8 @@ export function AllTeams() {
         ) : null}
       </div>
       {loading ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {failed ? <QueryError query={failed} /> : space.isError || departments.isError ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
-      {failed ? null : !loading ? <p className="hint" role="status">{t('teams.all.count', { shown: String(shown.length), total: String(base.length) })}</p> : null}
+      {failed ? <QueryError query={failed} /> : failedOf(space, departments) ? <QueryError query={failedOf(space, departments)!} message={t('error.generic')} compact /> : null}
+      {failed ? null : !loading ? <p className="hint" role="status">{t('teams.all.count', { shown: shown.length, total: base.length })}</p> : null}
       {failed ? null : !loading && base.length === 0 ? (
         <EmptyState title={t('teams.all.empty')} body={t('teams.none')} />
       ) : !loading && shown.length === 0 ? (
@@ -139,7 +139,7 @@ export function AllTeams() {
                   {isArchivedTeam(team) ? <> <Badge>{t('teams.archivedTag')}</Badge></> : null}
                   <small className="hint all-team-path">{path.length > 0 ? path.join(' › ') : t('teams.unplacedTeam')}</small>
                 </div>
-                <small className="hint">{t('teams.all.members', { count: String(count) })}</small>
+                {people.data ? <small className="hint">{t('teams.all.members', { count: count })}</small> : null}
                 <Link className="all-team-org" to={`/w/${workspaceId}/directory?focus=team:${team.id}`} aria-label={t('teams.viewInOrgFor', { name: team.name })}>{t('teams.viewInOrg')}</Link>
               </li>
             )

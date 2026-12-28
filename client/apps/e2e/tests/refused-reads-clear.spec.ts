@@ -1,30 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { request as newRequest, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
+import { request as newRequest, type Page } from '@playwright/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { userSocketReady } from '../support/multiUser'
 import { expect, test } from '../support/test'
+import { heldSockets } from '../support/sockets'
 
 // PFI-241: rows that were read leave the screen when reading them again is refused. The user socket is cut, so no
 // notice says what changed: only the refusal of the read made on coming back to the tab can clear them.
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
-
-async function cuttable(context: BrowserContext) {
-  let cut = false
-  const open = new Set<{ close: () => Promise<void> }>()
-  await context.routeWebSocket(/\/v1\/ws\/user/, (socket) => {
-    if (cut) return void socket.close()
-    socket.connectToServer()
-    open.add(socket)
-  })
-  return async () => { cut = true; await Promise.all([...open].map((socket) => socket.close())); open.clear() }
-}
 
 /** Comes back to the tab long after its answers stopped being current. */
 async function comeBack(page: Page) {
@@ -57,7 +40,7 @@ test('the people of a private channel and the invitations table are emptied once
 
   const context = await browser.newContext({ baseURL: process.env.E2E_BASE_URL, locale: 'en-US', serviceWorkers: 'block' })
   try {
-    const cut = await cuttable(context)
+    const socket = await heldSockets(context, /\/v1\/ws\/user/)
     const open = async (url: string) => {
       const page = await context.newPage()
       await page.clock.install()
@@ -75,7 +58,7 @@ test('the people of a private channel and the invitations table are emptied once
     const invitations = await open(`/w/${workspaceId}/settings/admin/invitations`)
     await expect(invitations.getByText(invited).first()).toBeVisible()
 
-    await cut()
+    await socket.cut()
     await call(request, 'DELETE', `/v1/channels/${channel.id}/members/${adminId}`)
     await call(request, 'PATCH', `/v1/workspaces/${workspaceId}/members/${adminId}`, { role: 'MEMBER' })
 

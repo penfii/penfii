@@ -2,18 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { APIRequestContext, Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 // PFI-100 (Docs on Markdown): the switched flows in a real browser. Every page and template here is made for the test
 // (`e2e-pfi100-*`).
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T>(request: APIRequestContext, method: 'GET' | 'POST' | 'PATCH' | 'PUT', path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.ok(), `${method} ${path} -> ${response.status()}: ${text}`).toBe(true)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 type Doc = { id: string; revisionNo: number; contentMd: string }
 

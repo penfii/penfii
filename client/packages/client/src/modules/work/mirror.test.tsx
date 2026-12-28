@@ -69,6 +69,18 @@ describe('Mirror dialog', () => {
     expect(await dialog().findByText('It is already mirrored in that project.')).toBeTruthy()
     expect((dialog().getByLabelText('Target project') as HTMLSelectElement).value).toBe('p2')
   })
+
+  it.each([
+    [403, 'forbidden', 'You need edit rights in the target project.'],
+    [404, 'not_found', 'You need edit rights in the target project.'],
+    [500, 'internal', 'That did not work. Try again in a moment.'],
+  ])('words a refused mirror (%i %s)', async (status, code, text) => {
+    api.getProjectBoard.mockResolvedValue(board(true))
+    api.addTicketMirror.mockRejectedValue(new ApiError(status, code, 'x', {}))
+    await choose()
+    fireEvent.click(dialog().getByRole('button', { name: 'Add mirror' }))
+    expect((await dialog().findByRole('alert')).textContent).toBe(text)
+  })
 })
 
 describe('Mirror section and cards', () => {

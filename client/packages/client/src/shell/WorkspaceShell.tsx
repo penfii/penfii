@@ -1,7 +1,9 @@
+import { ConnectionPill } from '../ui/ConnectionPill'
 import { OPEN_PALETTE_EVENT } from '../modules/attention/paletteTrigger'
-import { IconSearch } from './icons'
+import { IconQuickOpen } from './icons'
 import { useEffect, useRef, useState } from 'react'
-import { NavLink, useLocation } from 'react-router'
+import { NavLink, useLocation, Link } from 'react-router'
+import { useNavMark } from '../app/screenLoads'
 import { Avatar, Button } from '../design/ui'
 import { useFloatingPanel, useOutsideDismiss } from '../design/useFloatingPanel'
 import type { FloatingOptions } from '../design/floatingPosition'
@@ -9,7 +11,7 @@ import { isFullScreenAddress } from './fullScreen'
 import { useI18n } from '../i18n/I18nProvider'
 import { LogoutButton, useSession } from '../modules/identity'
 import { ContextSidebar } from './ContextSidebar'
-import { STACKED_MAX_WIDTH, THREAD_DEFAULT, THREAD_MIN, THREAD_WIDTH_KEY, detailColumnWidth, readStoredWidth, shouldCollapseNav } from './paneWidth'
+import { STACKED_MAX_WIDTH, detailColumnWidth, shouldCollapseNav, storedThreadWidth } from './paneWidth'
 import { useLiveWidth, usePaneWidth } from './usePaneWidth'
 import { useCreate, type CreateKind } from './create'
 import { HostSlot, type ShellSlots } from './stableSlots'
@@ -62,7 +64,7 @@ export function WorkspaceShell({
     return () => window.removeEventListener('resize', apply)
   }, [])
   const liveThread = useLiveWidth('thread')
-  const threadColumn = threadOpen ? liveThread ?? readStoredWidth(THREAD_WIDTH_KEY, THREAD_DEFAULT, THREAD_MIN) : 0
+  const threadColumn = threadOpen ? liveThread ?? storedThreadWidth() : 0
   const sideWidth = threadColumn + detailColumnWidth(viewport, panel, ticketPane.width)
   const navCollapsed = shouldCollapseNav(viewport, navPane.width, sideWidth)
   useEffect(() => { if (!navCollapsed) setNavRevealed(false) }, [navCollapsed])
@@ -70,13 +72,14 @@ export function WorkspaceShell({
   const { workspaces, workspace } = useActiveWorkspace(workspaceId)
 
   const current = activeArea(section, location.pathname)
+  const { marked, ask } = useNavMark(current)
   // Settings sits at the foot of the rail; the other areas are its links.
   const rail = NAV_AREAS.filter((item) => item.id !== 'settings').map(({ id, path, label, Icon }) => ({
     id,
     href: `/w/${workspaceId}${path}`,
     label: t(label),
     icon: <Icon />,
-    active: current === id,
+    active: marked === id,
   }))
 
   return (
@@ -98,25 +101,27 @@ export function WorkspaceShell({
         <nav className="rail" aria-label={t('nav.workspace')}>
           <WorkspaceMark name={workspace?.name ?? t('loading')} workspaceId={workspaceId} workspaces={workspaces.data ?? []} />
           {rail.map((item) => (
-            <NavLink key={item.id} to={item.href} end={item.id === 'home'} className={item.active ? 'rail-link active' : 'rail-link'} aria-current={item.active ? 'page' : undefined}>
+            <Link key={item.id} to={item.href} onClick={(event) => ask(item.id, event)} className={item.active ? 'rail-link active' : 'rail-link'} aria-current={item.active ? 'page' : undefined}>
               {item.icon}
               {item.label}
               {item.id === 'inbox' && unread.count > 0 ? (
                 <span className="rail-badge" role="status" aria-label={t('inbox.unreadBadge', { count: unread.capped ? '99+' : String(unread.count) })}>{unread.capped ? '99+' : unread.count}</span>
               ) : null}
-            </NavLink>
+            </Link>
           ))}
           <button type="button" className="rail-link rail-quick" aria-label={t('palette.buttonLabel')} title={t('palette.buttonLabel')} onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}>
-            <IconSearch />
+            <IconQuickOpen />
             {t('palette.button')}
           </button>
           <div className="rail-spacer" />
+          <ConnectionPill />
           <UserMenu
             workspaceId={workspaceId}
             name={session.data?.displayName ?? ''}
             email={session.data?.email ?? ''}
             userId={session.data?.id}
             hasAvatar={session.data?.hasAvatar}
+            avatarRevision={session.data?.avatarRevision}
             statusEmoji={session.data?.statusEmoji ?? ''}
             statusText={session.data?.statusText ?? ''}
             statusClearAt={session.data?.statusClearAt ?? ''}
@@ -202,6 +207,7 @@ function UserMenu({
   email,
   userId,
   hasAvatar,
+  avatarRevision,
   statusEmoji,
   statusText,
   statusClearAt,
@@ -214,6 +220,7 @@ function UserMenu({
   email: string
   userId?: string
   hasAvatar?: boolean
+  avatarRevision?: number
   statusEmoji: string
   statusText: string
   statusClearAt: string
@@ -270,12 +277,12 @@ function UserMenu({
           setOpen(true)
         }}
       >
-        <Avatar asIcon name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} />
+        <Avatar asIcon name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} revision={avatarRevision} initial />
       </button>
       {open ? (
         <div ref={panel} className="popover-panel" style={style}>
           <div className="menu-identity">
-            <Avatar name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} />
+            <Avatar name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} revision={avatarRevision} initial />
             <span>
               <strong>{name}</strong>
               {email ? <small className="hint">{email}</small> : null}

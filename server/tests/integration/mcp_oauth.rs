@@ -1279,6 +1279,86 @@ async fn a_client_whose_last_tokens_are_revoked_is_no_longer_listed(pool: PgPool
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_refresh_token_is_revoked_with_its_grant_or_not_at_all(pool: PgPool) {
+    let env = setup(pool).await;
+    let (access, refresh) = token_pair(&env, ALL_SCOPE_TEXT, ALL_SCOPES).await;
+    let revoked = async || {
+        let tokens: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM penfii.oauth_tokens WHERE revoked_at IS NOT NULL",
+        )
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        let grants: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM penfii.oauth_grants WHERE revoked_at IS NOT NULL",
+        )
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        (tokens, grants)
+    };
+
+    let revoke = async |token: &str| form(&env.app, "/oauth/revoke", &[("token", token)]).await;
+    let run = async |statement: &'static str| {
+        sqlx::query(statement).execute(&env.pool).await.unwrap();
+    };
+    run(
+        "CREATE FUNCTION penfii.test_refuse() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$",
+    )
+    .await;
+
+    // The grant's write fails after the tokens' one: nothing is revoked, and the answer says so.
+    run(
+        "CREATE TRIGGER test_refuse BEFORE UPDATE OF revoked_at ON penfii.oauth_grants
+         FOR EACH ROW EXECUTE FUNCTION penfii.test_refuse()",
+    )
+    .await;
+    let failed = revoke(&refresh).await;
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(failed.body["error"], "temporarily_unavailable");
+    assert_eq!(revoke("pfr_unknown").await.status, StatusCode::OK);
+    assert_eq!(revoked().await, (0, 0));
+    run("DROP TRIGGER test_refuse ON penfii.oauth_grants").await;
+
+    // The same for an access token, whose revocation is one write.
+    run(
+        "CREATE TRIGGER test_refuse BEFORE UPDATE OF revoked_at ON penfii.oauth_tokens
+         FOR EACH ROW EXECUTE FUNCTION penfii.test_refuse()",
+    )
+    .await;
+    assert_eq!(
+        revoke(&access).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(revoke("pfa_unknown").await.status, StatusCode::OK);
+    assert_eq!(modern_list(&env.app, &access).await.status, StatusCode::OK);
+    run("DROP TRIGGER test_refuse ON penfii.oauth_tokens").await;
+
+    // The refresh token still works, and once the writes go through its revocation ends everything.
+    let refreshed = form(
+        &env.app,
+        "/oauth/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh),
+            ("client_id", CLIENT),
+        ],
+    )
+    .await;
+    assert_eq!(refreshed.status, StatusCode::OK, "{:?}", refreshed.body);
+    let next = refreshed.body["refresh_token"].as_str().unwrap().to_owned();
+    assert_eq!(revoke(&next).await.status, StatusCode::OK);
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.oauth_tokens WHERE revoked_at IS NULL AND kind = 'access'",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!((live, revoked().await.1), (0, 1));
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
 async fn users_and_grants_end_tokens_at_once(pool: PgPool) {
     let env = setup(pool).await;
     let (access, _) = token_pair(&env, ALL_SCOPE_TEXT, ALL_SCOPES).await;
@@ -1628,6 +1708,17 @@ async fn client_metadata_documents_are_validated_and_dcr_is_public_only(pool: Pg
     assert_eq!(bad_uri.status, StatusCode::BAD_REQUEST);
     let confidential = api(&env.app, "POST", "/oauth/register", None, Some(json!({"redirect_uris": ["https://a.example/cb"], "token_endpoint_auth_method": "client_secret_post"}))).await;
     assert_eq!(confidential.status, StatusCode::BAD_REQUEST);
+    // The limit of registrations an hour says when to come back (PFI-230).
+    sqlx::query(
+        "INSERT INTO penfii.oauth_clients (id, client_id, kind, client_name, redirect_uris)
+         SELECT gen_random_uuid(), 'pfi_fill' || n, 'dcr', 'Fill', '[]' FROM generate_series(1, 100) n",
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let full = api(&env.app, "POST", "/oauth/register", None, Some(json!({"redirect_uris": ["http://127.0.0.1:1234/cb"], "token_endpoint_auth_method": "none"}))).await;
+    assert_eq!(full.status, StatusCode::TOO_MANY_REQUESTS, "{}", full.body);
+    assert_eq!(full.header("retry-after"), Some("3600"));
     // A registered id works end to end.
     let id = reg.body["client_id"].as_str().unwrap();
     let start = get_plain(
@@ -3684,12 +3775,12 @@ async fn enabling_a_disabled_account_brings_back_no_session_token_or_grant(pool:
     let (token, refresh) = token_pair(&env, ALL_SCOPE_TEXT, ALL_SCOPES).await;
     assert!(web_alive(&env, &env.owner_cookie).await && mcp_alive(&env, &token).await);
     // The operator's switch (what `admin-cli user-disable` / `user-enable` do).
-    penfii_core::admin::operator_set_account_disabled(&env.pool, OWNER_EMAIL, true)
+    penfii_core::accounts::operator_set_account_disabled(&env.pool, OWNER_EMAIL, true)
         .await
         .unwrap();
     assert!(!web_alive(&env, &env.owner_cookie).await);
     assert!(!mcp_alive(&env, &token).await);
-    penfii_core::admin::operator_set_account_disabled(&env.pool, OWNER_EMAIL, false)
+    penfii_core::accounts::operator_set_account_disabled(&env.pool, OWNER_EMAIL, false)
         .await
         .unwrap();
     // Nothing from before comes back.

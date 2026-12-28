@@ -9,13 +9,15 @@ import { AddExistingChild } from './AddExistingChild'
 import { OpenChildrenNote } from './ParentNotices'
 import type { Ticket } from '@penfii/contracts'
 import { api } from '../../api'
-import { Avatar, Button } from '../../design/ui'
+import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import type { ProjectContext } from './projectContext'
 import { refreshTicket } from './refresh'
 import { childKind, eligibleParents, parentKind, progressPercent } from './ticketModel'
 import type { TicketPatch } from './useTicketEditor'
+import { PersonAvatar } from '../people/faces'
+import { QueryError } from '../../ui/QueryError'
 
 /**
  * Where this Ticket sits in EPIC → TASK → SUBTASK, and the direct children below it. Parent and
@@ -132,20 +134,20 @@ export function HierarchySection({
             <h4>{t(`work.children.title.${kind as 'EPIC' | 'TASK'}`)}</h4>
             {summary.total > 0 ? (
               <span className="children-progress" title={t('work.children.hiddenNote')}>
-                <span className="progress-bar" role="progressbar" aria-label={t('work.children.progress', { done: String(summary.done), total: String(summary.total) })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent(summary)}>
+                <span className="progress-bar" role="progressbar" aria-label={t('work.children.progress', { done: summary.done, total: summary.total })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent(summary)}>
                   <span style={{ width: `${String(progressPercent(summary))}%` }} />
                 </span>
-                {t('work.children.progress', { done: String(summary.done), total: String(summary.total) })}
-                {summary.canceled > 0 ? ` · ${t('work.children.canceled', { count: String(summary.canceled) })}` : ''}
+                {t('work.children.progress', { done: summary.done, total: summary.total })}
+                {summary.canceled > 0 ? ` · ${t('work.children.canceled', { count: summary.canceled })}` : ''}
               </span>
             ) : null}
           </div>
           {states.get(ticket.statusId)?.category === 'DONE' ? <OpenChildrenNote summary={summary} short /> : null}
           {toggleError ? <p className="board-error" role="alert">{t(toggleError)}</p> : null}
           {children.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-          {children.isError ? <p className="hint" role="alert">{t('work.children.error')}</p> : null}
-          {children.isSuccess && children.data.length === 0 ? <p className="hint">{t(`work.children.empty.${kind as 'EPIC' | 'TASK'}`)}</p> : null}
-          {children.isSuccess && children.data.length > 0 ? (
+          {children.isError ? <QueryError query={children} message={t('work.children.error')} compact /> : null}
+          {children.data?.length === 0 ? <p className="hint">{t(`work.children.empty.${kind as 'EPIC' | 'TASK'}`)}</p> : null}
+          {children.data && children.data.length > 0 ? (
             <div className="children-tools">
               <button type="button" className="more-button" aria-expanded={!collapsed} onClick={() => setCollapsed((value) => !value)}>
                 {collapsed ? t('work.children.expand') : t('work.children.collapse')}
@@ -157,7 +159,7 @@ export function HierarchySection({
               ) : null}
             </div>
           ) : null}
-          {collapsed ? null : children.isSuccess && children.data.length > 0 ? (
+          {collapsed ? null : children.data && children.data.length > 0 ? (
             <ul className="child-list">
               {(showAllChildren || children.data.slice(5).some((child) => child.id === addedId) ? children.data : children.data.slice(0, 5)).filter((child) => !hideDone || states.get(child.statusId)?.category !== 'DONE').map((child) => {
                 const state = states.get(child.statusId)
@@ -178,15 +180,15 @@ export function HierarchySection({
                       <span className={finished ? 'child-title done' : 'child-title'}>{child.title}</span>
                     </button>
                     <span className="state-chip">{state?.name ?? ''}</span>
-                    {child.assigneeName ? <span title={child.assigneeName}><Avatar name={child.assigneeName} /></span> : null}
+                    {child.assigneeName ? <span title={child.assigneeName}><PersonAvatar userId={child.assigneeId} name={child.assigneeName} initial /></span> : null}
                   </li>
                 )
               })}
             </ul>
           ) : null}
-          {!collapsed && children.isSuccess && children.data.length > 5 ? (
+          {!collapsed && children.data && children.data.length > 5 ? (
             <button type="button" className="more-button" aria-expanded={showAllChildren} onClick={() => setShowAllChildren((open) => !open)}>
-              {showAllChildren ? t('work.children.less') : t('work.children.more', { count: String(children.data.length - 5) })}
+              {showAllChildren ? t('work.children.less') : t('work.children.more', { count: children.data.length - 5 })}
             </button>
           ) : null}
           {canEdit ? (

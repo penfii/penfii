@@ -1,21 +1,21 @@
 import { ChosenSelect } from '../../design/ChosenSelect'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { CalendarInterval, CalendarWeekday, EstimateUnit, ProjectCalendar, ProjectCalendarView } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { errorCode } from './ticketModel'
 import { ReadOnlyBadge } from './ReadOnlyBadge'
 import { timeZones } from './zonedTime'
 import { CloseIcon } from '../../design/icons'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
 import { CountedInput } from '../../ui/countedInput'
 import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
-import { shortLength } from '../markdown-editor/shortCount'
+import { shortLength } from '../../ui/shortCount'
 import { useVersionedDraft, type Versioned, type VersionedDraft } from '../../app/useVersionedDraft'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
@@ -175,7 +175,7 @@ function CalendarForm({ projectId, readOnly }: { projectId: string; readOnly: bo
       <ReadOnlyBadge readOnly={readOnly} />
       <p>{t('projectSettings.calendar.help')}</p>
       {stored ? <small className="hint">{t('projectSettings.calendar.version', { version: String(stored.version) })}</small> : <p className="hint">{t('projectSettings.calendar.missing')}</p>}
-      <form onSubmit={save}>
+      <form className="stack" onSubmit={save}>
         {manage && form.dirty ? <ShortLeaveGuard active /> : null}
         <label className="calendar-zone">
           <span>{t('projectSettings.calendar.zone')}</span>

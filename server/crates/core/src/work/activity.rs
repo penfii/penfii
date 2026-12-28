@@ -14,7 +14,7 @@ use super::{PAGE_DEFAULT, PAGE_MAX, read_access};
 use crate::error::CoreError;
 use crate::paging;
 use crate::project_role::{channel_allowed, require_project_role};
-use crate::work_history::{self, RESTORABLE_FIELDS};
+use crate::work::work_history::{self, RESTORABLE_FIELDS};
 
 /// Normalized field views for the given revisions of one Ticket.
 async fn revision_views(
@@ -175,6 +175,27 @@ enum Earlier {
 /// Each row's command id and its earlier key, in the rows' order.
 type ClientKeys = Vec<(Uuid, Option<Earlier>)>;
 
+/// The name of the AI app behind each of these commands that was an MCP call, while its call is still logged: the
+/// command id of an event made inside a call is the call's id (`origin::command_id`).
+pub(crate) async fn client_names(
+    conn: &mut PgConnection,
+    commands: &[Uuid],
+) -> Result<HashMap<Uuid, String>, CoreError> {
+    if commands.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT l.id, c.client_name
+         FROM penfii.mcp_call_log l JOIN penfii.oauth_clients c ON c.id = l.client_pk
+         WHERE l.id = ANY($1)",
+    )
+    .bind(commands)
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect())
+}
+
 async fn mcp_clients(conn: &mut PgConnection, keys: &ClientKeys) -> Result<McpClients, CoreError> {
     let mut found = McpClients {
         by_call: HashMap::new(),
@@ -184,19 +205,7 @@ async fn mcp_clients(conn: &mut PgConnection, keys: &ClientKeys) -> Result<McpCl
         return Ok(found);
     }
     let commands: Vec<Uuid> = keys.iter().map(|(command, _)| *command).collect();
-    let rows = sqlx::query(
-        "SELECT l.id, c.client_name
-         FROM penfii.mcp_call_log l JOIN penfii.oauth_clients c ON c.id = l.client_pk
-         WHERE l.id = ANY($1)",
-    )
-    .bind(&commands)
-    .fetch_all(&mut *conn)
-    .await?;
-    for row in rows {
-        found
-            .by_call
-            .insert(row.try_get("id")?, row.try_get("client_name")?);
-    }
+    found.by_call = client_names(conn, &commands).await?;
     let (mut tickets, mut numbers, mut comments) = (Vec::new(), Vec::new(), Vec::new());
     for (command, earlier) in keys {
         match earlier {
@@ -285,7 +294,9 @@ pub async fn ticket_activity(
 ) -> Result<ActivityPage, CoreError> {
     let limit = paging::clamp_limit(limit, PAGE_DEFAULT, PAGE_MAX);
     let cursor = before.map(paging::decode_cursor).transpose()?;
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = read_access(&mut tx, actor_id, ticket_id).await?;
     let mut rows = sqlx::query(
         "SELECT a.id,a.ticket_id,a.ticket_revision_no,a.actor_user_id,u.display_name AS actor_name,a.activity_kind,a.data,a.command_id,a.occurred_at
@@ -365,7 +376,9 @@ pub async fn activity(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<Vec<TicketActivity>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let _ = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let rows=sqlx::query("SELECT a.id,a.ticket_id,a.origin_channel_id,a.ticket_revision_no,a.actor_user_id,u.display_name AS actor_name,a.activity_kind,a.data,a.command_id,a.occurred_at FROM penfii.activity_entries a JOIN penfii.tickets t ON t.id=a.ticket_id AND t.trashed_at IS NULL AND t.purged_at IS NULL LEFT JOIN penfii.users u ON u.id=a.actor_user_id WHERE a.origin_project_id=$1 AND (t.project_id=a.origin_project_id OR a.activity_kind='ticket.moved_out') ORDER BY a.occurred_at DESC,a.id DESC LIMIT 100").bind(project_id).fetch_all(&mut *tx).await?;
     let clients = mcp_clients(&mut tx, &activity_keys(&rows)?).await?;
@@ -406,7 +419,9 @@ pub async fn revisions(
     before: Option<i64>,
 ) -> Result<RevisionPage, CoreError> {
     let limit = paging::clamp_limit(limit, PAGE_DEFAULT, PAGE_MAX);
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = read_access(&mut tx, actor_id, ticket_id).await?;
     let mut rows = sqlx::query(
         "SELECT r.revision_no,r.actor_user_id,u.display_name AS actor_name,r.recorded_at,r.restore_source_revision_no,r.command_id
@@ -486,7 +501,9 @@ pub async fn revision_detail(
     ticket_id: Uuid,
     revision_no: i64,
 ) -> Result<RevisionDetail, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = read_access(&mut tx, actor_id, ticket_id).await?;
     let row = sqlx::query(
         "SELECT r.snapshot,r.actor_user_id,u.display_name AS actor_name,r.recorded_at,r.restore_source_revision_no

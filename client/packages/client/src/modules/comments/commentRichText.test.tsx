@@ -333,7 +333,9 @@ describe('an unsaved comment edit outlives a reload (C-5)', () => {
     second.unmount()
     ticket()
     fireEvent.click(await screen.findByRole('button', { name: 'Discard the unsaved edit' }))
-    expect(screen.queryByText(OFFER)).toBeNull()
+    // Asked first (PFI-255).
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByText(OFFER)).toBeNull())
   })
 
   it('Doc comment: offered, continued with its text, saved against the started version', async () => {
@@ -352,6 +354,45 @@ describe('an unsaved comment edit outlives a reload (C-5)', () => {
     expect((screen.getByRole('textbox', { name: 'Edit' }) as HTMLTextAreaElement).value).toBe('plain, half edited')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.editDocComment).toHaveBeenCalledWith('d', 'c1', 'plain, half edited', 2, []))
+  })
+
+  const keptTexts = () => Object.keys(localStorage).filter((key) => key.startsWith('penfii.keptEdit'))
+  const plainComment = { id: 'c1', version: 2, authorId: 'u1', authorName: 'Alice', createdAt: '2026-10-20T00:00:00Z', editedAt: null, bodyMd: 'plain', attachments: [] }
+  const plainDoc = () => {
+    api.getDocComments.mockResolvedValue({ items: [plainComment], nextCursor: null })
+    return renderWithProviders(<DocComments workspaceId="w" docId="d" userId="u1" canManage={false} refreshTick={0} />)
+  }
+
+  it('Doc comment: Discard on the offer removes the kept text and sends nothing', async () => {
+    const first = plainDoc()
+    await pickFromCommentMenu('Edit')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'abandoned' } })
+    first.unmount()
+    const second = plainDoc()
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard the unsaved edit' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByText(OFFER)).toBeNull())
+    expect(keptTexts()).toEqual([])
+    expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull()
+    expect(api.editDocComment).not.toHaveBeenCalled()
+    second.unmount()
+    plainDoc()
+    expect(await screen.findByRole('button', { name: /More actions for/ })).toBeTruthy()
+    expect(screen.queryByText(OFFER)).toBeNull()
+  })
+
+  it('Doc comment: the box takes no text while the save is on its way, and nothing is kept after it', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    api.editDocComment.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    plainDoc()
+    await pickFromCommentMenu('Edit')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'plain, saved' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect((screen.getByRole('textbox', { name: 'Edit' }) as HTMLTextAreaElement).disabled).toBe(true))
+    expect(keptTexts()).toHaveLength(1)
+    answer({})
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
+    expect(keptTexts()).toEqual([])
   })
 
   it('Doc comment: Cancel edit removes the kept text', async () => {

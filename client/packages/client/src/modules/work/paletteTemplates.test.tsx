@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TicketTemplate } from '@penfii/contracts'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { paletteExtensions, type PaletteContext } from '../attention/paletteExtensions'
 import { registerTemplateCommands, templateCommands } from './paletteTemplates'
 

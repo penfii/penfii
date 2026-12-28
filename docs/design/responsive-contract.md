@@ -14,7 +14,7 @@ set of representative states, not a pixel spec.
 | Area | Where | Behaviour to preserve |
 |---|---|---|
 | Tokens | `design/tokens.css` | gold/cream + dark theme, spacing 4–32, radius, `--rail 76px`, `--nav 248px`. Only additions. |
-| Desktop shell | `shell/shell.css`, `WorkspaceShell.tsx`, `paneWidth.ts`, `usePaneWidth.ts` | grid rail / nav / main / detail; nav resizable (160–, stored `penfii.contextNavWidth`), thread (`penfii.threadWidth`, default 420, closes below close-button floor), ticket panel (`penfii.ticketPanelWidth`, default 480). Stored wish is kept, shown width is clamped to the room, so shrinking/growing the window restores it. Nav auto-collapses when main < 720. Double press on a handle resets. Keyboard: arrows (Shift = larger). |
+| Desktop shell | `shell/shell.css`, `WorkspaceShell.tsx`, `paneWidth.ts`, `usePaneWidth.ts` | grid rail / nav / main / detail; nav resizable (160–, stored `penfii.contextNavWidth`), thread (`penfii.threadWidth`; see Chat and thread widths below; closes below close-button floor), ticket panel (`penfii.ticketPanelWidth`, default 480). Stored wish is kept, shown width is clamped to the room, so shrinking/growing the window restores it. Nav auto-collapses when main < 720. Double press on a handle resets. Keyboard: arrows (Shift = larger). |
 | Breakpoints (viewport) | `paneWidth.ts` | 640 phone (`useIsMobile`, `MobileShell`), 960 stacked shell, 1180 ticket panel becomes overlay. These three are shell-level facts (what chrome is shown); they stay. They are the *only* viewport breakpoints a screen may use. |
 | Ticket panel | `work.css` | `container: ticket-panel / inline-size`; layout follows the panel's own width (≤400, ≤420, 421–719, ≥720 two-column). This is the reference pattern for container-driven screens. |
 | Board | `work.css` | column width `clamp(300px, room/cols, 380px)`; board scrolls sideways in its own column, never squeezes columns. |
@@ -126,6 +126,14 @@ New or changed — listed for CONTRACTS.md "UI primitives". All under `client/pa
 - **PFI-091 Project / work / plan**: board/ticket-panel thresholds kept; project settings cards `fluid-grid` (replace `column-count` + 1100 break); plan/timeline/table scroll inside their container; record panel (docs DB) onto `ResizablePanel`; popovers use `dvh` and container-aware max sizes; low-height check for ticket head + tabs.
 - **PFI-092 Docs / settings / admin**: shell-level only for docs (knowledge agent owns doc home, info panel, tree); settings pages (profile/account/notifications/appearance/apps) move to `fluid-grid`/`form-grid` and become categories of the settings modal; admin tables `.table-scroll`; `WorkspaceAdmin` sections as modal categories where the registry says.
 - **New screens by other agents** (workflow editor, automation editor/list, doc home, ticket Copy/Move/Mirror dialogs, webhook guide): wide editors are full-area screens in the work region with sticky header/actions; dialogs use `Dialog size`; lists/cards use `fluid-grid`; panels use `ResizablePanel`; no new viewport breakpoints; Esc/IME/focus/return rules of §5 and page 10.
+
+## Chat and thread widths (PFI-280)
+
+- Message rows, date lines, bars, composer and header use the whole column (`--space-6` each side; phones keep their own spacing). Only running text in a message (paragraphs, lists, quotes, headings) stops at `--measure-chat` less the row's spacing and avatar.
+- From 961px, a thread with no stored width is `max(280, min(floor(W/2), W - 640))`, W being the window without the rail, the sidebar and the Ticket panel (`defaultThreadWidth`). Below W = 920 the thread stays 280 and the main column narrows; nothing scrolls sideways.
+- A width the person set wins, is shown at 280 at least (the stored value is kept) and keeps the main column at 640 by scrolling the conversation sideways. A stored 420 means "not set".
+- The sidebar steps aside as before; an unset thread counts as at most 420 (`countedThreadWidth`).
+- The handle takes Left/Right (Shift: larger step) and Home/End; a second press resets. At 960px and below the thread lies over the chat (640px and below: a screen of its own), as before.
 
 ## 9. Verification matrix
 

@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.7.2, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.8.0, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -10,6 +10,17 @@ Penfii is at v0.7.2, an early release: read [Known limitations](known-limitation
 - Memory: OpenSearch runs with a 512 MB Java heap. On a nearly empty instance its container used about 1.4 GiB, so plan for a host with 4 GiB or more for the whole stack. These are observations from a development instance, not a sizing guide.
 - On Linux hosts, OpenSearch's own documentation asks for `vm.max_map_count=262144` for production use.
 - Time for the first start: it compiles the server in release mode and builds the web app, which takes several minutes. Later starts reuse the Docker cache.
+
+## What is supported
+
+| Supported | Not supported |
+|---|---|
+| linux/amd64 with the Compose files of the release | arm64; other ways of running the services |
+| A new install | |
+| An upgrade from the **previous release** (from an older one: release by release) | Skipping releases |
+| [Restore or move](#restore-or-move-to-another-host) to another amd64 host, with the backup's release or a newer one | Going down to an older release, except by restoring its backup |
+| A [new address](#changing-the-address) | |
+| The bundled PostgreSQL, object store and OpenSearch | Your own PostgreSQL, S3 or OpenSearch; an upgrade without downtime |
 
 ## Install from the release zip
 
@@ -44,7 +55,7 @@ Use the corresponding image name and digest for `web` and `opensearch`. To verif
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.7.2      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.8.0      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -147,32 +158,61 @@ marker. Keep completed backups private.
 
 #### Schedule backups
 
-Run the command as an account that can use Docker, read the source's private `.env`, and write to the backup
-parent directory. Schedule a write pause during a quiet period and arrange for the scheduler to alert you
-on failure.
+`scripts/backup-run.sh PARENT_DIR` is the command for a timer. Each run
 
-Put this entry in the backup account's crontab and adapt the paths. The backslash protects the percent signs
-from cron.
+1. takes a `--pause` backup into `PARENT_DIR/<UTC time, 20261224T021500Z>`;
+2. reads every file of it again and checks `SHA256SUMS`, and that no file is missing from the list;
+3. with `BACKUP_AGE_RECIPIENT` (one or more [age](https://age-encryption.org) public keys, separated by spaces) and `BACKUP_OFFSITE_DIR`, writes `<time>.tar.age` and `<time>.tar.age.sha256` there. Set both or neither: it never writes a clear-text copy. `age` is needed only for this;
+4. writes `PARENT_DIR/erasures.jsonl`, the [list of what was erased for good](#how-long-to-keep-backups), and a copy of it into `BACKUP_OFFSITE_DIR`. The entries of the list already in either place stay;
+5. with `BACKUP_AFTER_COMMAND`, runs that shell command with the encrypted copy (without one, the backup directory) as `$1`. Upload or synchronise there ([what to take along](#send-the-copy-elsewhere));
+6. with `BACKUP_KEEP=N`, deletes backups and copies beyond the newest N. **Without it nothing is ever deleted.** Only directories and copies named like this script's runs are looked at, so backups you made by hand or before an upgrade are never counted or deleted; a damaged one is neither counted nor deleted, only reported; an unfinished or best-effort one is left alone. Nothing is deleted after a run in which anything failed. What `BACKUP_AFTER_COMMAND` sends elsewhere is kept or expired there.
 
-```cron
-15 2 * * * cd /srv/penfii && scripts/backup.sh --pause "/srv/penfii-backups/$(date -u +\%Y\%m\%dT\%H\%M\%SZ)"
+It exits with status 0 only when every step succeeded, and records the result for [`doctor`](operations.md#doctor), which warns when the last successful run is older than `PENFII_BACKUP_MAX_AGE_HOURS` (48) or its off-site step failed, and fails when the last run failed.
+
+```sh
+mkdir -m 700 -p /srv/penfii-backups /srv/penfii-offsite
+BACKUP_KEEP=14 BACKUP_AGE_RECIPIENT=age1yourpublickey BACKUP_OFFSITE_DIR=/srv/penfii-offsite \
+  scripts/backup-run.sh /srv/penfii-backups
 ```
 
-For systemd, create `penfii-backup.service` and `penfii-backup.timer` under `/etc/systemd/system/`.
-Set `User=` to the installer account if it owns the mode-600 `.env`, or give the chosen backup account
-read access through a file ACL. Then run `systemctl enable --now penfii-backup.timer`.
+##### Send the copy elsewhere
+
+`$1` is only the `.tar.age` file. The receiving side also needs `$1.sha256` (without it `--check` fails there) and `erasures.jsonl`, which lies next to them. For a mounted network drive:
+
+```sh
+BACKUP_AFTER_COMMAND='cp "$1" "$1.sha256" "$(dirname "$1")/erasures.jsonl" /mnt/nas/penfii/'
+```
+
+Put the value in single quotes, so that `$1` is read when the command runs and not before.
+
+Two more forms:
+
+- `scripts/backup-run.sh --check DIR --max-age-hours 26` prints one line and exits 0 only if the newest backup (or `.tar.age` copy) in `DIR` is younger than that and matches its checksum. It needs no Docker and no private key, so run it on the machine that receives the copies: it finds a transfer that stopped part of the way or damaged bytes. The checksum is not a signature, and only a rehearsal shows that a copy restores.
+- `scripts/backup-run.sh --rehearse DIR` runs the [restore rehearsal](#restore-rehearsal) (`restore`, `verify`, `down`) on the newest backup of `DIR` and records the result. Run it once a month.
+
+Run it as an account that can use Docker, read the source's private `.env` and write to the parent directory, at a quiet time (core-api is stopped during the backup). Have the scheduler tell you about a failure: cron mails the output when `MAILTO` is set, and systemd can start a unit with `OnFailure=`.
+
+```cron
+MAILTO=ops@example.com
+15 2 * * * cd /srv/penfii && BACKUP_KEEP=14 scripts/backup-run.sh /srv/penfii-backups >/dev/null
+30 3 1 * * cd /srv/penfii && scripts/backup-run.sh --rehearse /srv/penfii-backups >/dev/null
+```
+
+With systemd, create `penfii-backup.service` and `penfii-backup.timer` under `/etc/systemd/system/`, set `User=` to the installer account if it owns the mode-600 `.env` (or grant the backup account read access with a file ACL), and run `systemctl enable --now penfii-backup.timer`.
 
 ```ini
 # penfii-backup.service
 [Unit]
 Description=Back up Penfii
+OnFailure=your-alert@%n.service
 
 [Service]
 Type=oneshot
 User=penfii-backup
 WorkingDirectory=/srv/penfii
 UMask=0077
-ExecStart=/bin/bash -c 'exec scripts/backup.sh --pause "/srv/penfii-backups/$(date -u +%%Y%%m%%dT%%H%%M%%SZ)"'
+Environment=BACKUP_KEEP=14
+ExecStart=/srv/penfii/scripts/backup-run.sh /srv/penfii-backups
 ```
 
 ```ini
@@ -188,9 +228,24 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-Review job failures, choose a retention period that covers your recovery needs and available space, and
-regularly rehearse one of the encrypted copies you retain. Remove expired backups and incomplete attempts
-from the schedules you maintain. [Protecting backups and off-site copies](#protecting-backups-and-off-site-copies)
+A failure that stops the timer itself sends nothing; the age check of `doctor` and `--check` is what notices it.
+
+#### How long to keep backups
+
+A backup still holds what was deleted or erased after it was made, so keep none for longer than you need it. General advice for every installation:
+
+| Backup | Keep |
+|---|---|
+| Scheduled (`backup-run.sh`) | the newest `BACKUP_KEEP`, for example 14 |
+| Taken before an upgrade | 30 days after the upgrade was accepted |
+| Any other manual backup | 30 days |
+| Best-effort copies made around an upgrade | 7 days |
+
+- Longer only with a written reason and date, and 90 days at most.
+- Keep the newest verified manual backup until enough verified scheduled backups exist.
+- Deleting them is never automatic: `backup-run.sh` does not touch them. Note the date when you make one. Backups of an upgrade often sit one folder down.
+- Their off-site copies expire on the same day.
+- **After restoring any older backup, run `admin-cli erasures apply ... --apply` with the newest `erasures.jsonl` before opening the service** (without `--apply` it only counts; `restore.sh --erasures` does it for you), so that what was erased since is erased again. If it exits with status 1, something is held back: keep the service closed until it is resolved.
 
 Each upload attempt writes to its own object key. The database publishes the winning key with the file's state and type. The `storage` consumer checks attempts 15 minutes after their [size-based write budget](configuration.md#files) and removes their objects when no file owns the key. This also covers an upload that lost its connection after writing the object.
 
@@ -198,7 +253,47 @@ Rolling back to v0.5.3 or earlier before the cleanup check can leave an unclaime
 
 Upgrading from v0.5.3 while an upload is in flight can leave rare, harmless staging objects such as `…/g1.u<uuid>` in the bucket.
 
-### Restore
+### Restore or move to another host
+
+`scripts/restore.sh` puts a backup into an install directory for real: mail, Push, automations and MCP work as before.
+
+1. Stop the installation the backup came from (`docker compose down`) and keep it stopped. Two running copies send every mail and Push twice and run automations twice.
+2. On the target host, unpack the ZIP of the **same or a newer release** into a new directory. Do not write a `.env`: the backup's `source.env` becomes it. Copy the backup directory there.
+3. In the new directory:
+
+   ```sh
+   scripts/restore.sh --source-stopped --erasures /path/to/erasures.jsonl /path/to/backup
+   # under another address:
+   scripts/restore.sh --source-stopped --erasures /path/to/erasures.jsonl --public-url https://penfii.example.com /path/to/backup
+   # a move with nothing written since the backup, so that people stay signed in:
+   scripts/restore.sh --source-stopped --erasures /path/to/erasures.jsonl --keep-sessions /path/to/backup
+   ```
+
+`--erasures` is the newest [list of erasures](operations.md#keep-the-list-of-erasures): export it from the old installation before stopping it, or take `erasures.jsonl` that `backup-run.sh` keeps. What it names is erased again before the service starts; if something is held, the service is not started and the script says what to do. Say `--no-erasures` only when there is no list (a backup of v0.7.2 or earlier with nothing erased since).
+
+It refuses without `--source-stopped` or an answer about erasures, when `.env` exists, and when the Compose project (`penfii`, or `RESTORE_PROJECT`) has a container or volume, and changes nothing then. It restores the database and the files, starts everything (a newer release migrates here), compares row counts and file hashes with the backup and rebuilds the search index. If it fails, `docker compose down -v` in that directory removes what it made; then remove `.env` and try again. Settings that pin `PENFII_VERSION` in the backup's `.env` still pin it.
+
+**Sessions.** `restore.sh` ends every session (`admin-cli end-sessions`), so everybody signs in again. Web Push goes off with the sessions and does not come back by itself: each person turns it on again in each browser (Settings > Notifications). A tab left open over a restore would otherwise go on showing what the restore removed, and miss what is written afterwards. A tab that meets the ended session goes to the sign-in page and keeps what its person had typed for their next sign-in. A message that had failed to send, or was not answered yet, is shown again when they sign in again in that same tab, for them to send; a file the server no longer has is named, to be attached again. For a move to another host in which nothing was written after the backup, `--keep-sessions` leaves them.
+
+Sessions are not ended when the backup pins a release without `end-sessions` (v0.7.2 and earlier, as when you go back; the script says so at the end) or when you restore in another way. Then ask everyone to reload every open Penfii tab, and have people sign out their other devices: sessions ended since the backup work again.
+
+**What else comes back** with an older backup, in every case: revoked app connections, webhooks and invitations (until they expire) work again, removed members and disabled accounts are active again, and earlier passwords apply. Check what matters and take it away again.
+
+#### Changing the address
+
+Set `PENFII_PUBLIC_URL` (with `--public-url` above, or in `.env` followed by `docker compose up -d`). This changes the address only: if the new one reaches this host on another port, set `PENFII_HTTP_PORT` in `.env` as well and run `docker compose up -d`. "Checked" was tried or read in the code; "expected" is how browsers and the protocol behave and was not tried.
+
+| What | Effect | How we know |
+|---|---|---|
+| Sign-in | Everybody signs in again: the session cookie belongs to the old host name. | Checked (code) |
+| Files and attachments | Download as before: the app uses relative addresses. | Checked (restore under another address) |
+| Pending invitations | Their links carry the old address: **Re-issue link** for each. | Checked (code) |
+| MCP clients | Connect again: a token is bound to the old resource address. | Checked (code) |
+| External sign-in | Register `<new address>/v1/auth/<provider>/callback` as a redirect URI at the provider. | Checked (code) |
+| Web Push | Subscriptions belong to the old address in each browser: turn Push on again at the new one. | Expected |
+| Links written in Doc bodies | Absolute links to the old address stay as written and no longer count as links between Docs. | Checked (code) |
+
+### Database checks and restoring by hand
 
 Use the [restore rehearsal](#restore-rehearsal) to start the whole service on a copy. For a database-only
 check, `scripts/restore-check.sh` dumps and restores into a scratch database with the roles already present.
@@ -208,6 +303,8 @@ Use it on a scratch server. It refuses to replace a database it did not mark as 
 Roles are outside the PostgreSQL dump. To recover onto a fresh stack, provision the matching owner and
 runtime roles before loading the dump. Run provisioning again after loading it so grants and timeouts are
 applied, then run `ANALYZE` (a dump has no planner statistics; see [Checks before, during and after the upgrade](#checks-before-during-and-after-the-upgrade-of-a-large-installation)). The rehearsal does all three. Point-in-time recovery would require a separate WAL archiving setup.
+
+**Erase again before opening the service.** A backup holds what was erased for good after it was made. When you restore it for use, run `admin-cli erasures apply /dev/stdin --apply < erasures.jsonl` (without `--apply` nothing changes) with your newest erasure list after the database is loaded and before anyone can reach the service ([Operations: Deleted and erased content](operations.md#deleted-and-erased-content)).
 
 ### Restore rehearsal
 
@@ -270,7 +367,7 @@ Anyone who has the dump and `source.env` together has the data and the keys to r
 4. **If you set `PENFII_MFA_ENCRYPTION_KEY`, keep it apart from the dump** (so a stolen dump does not also carry it), and back it up separately. `source.env` copies it, so for an off-site copy either encrypt `source.env` under a different key from the dump's, or keep the off-site copy without `source.env` and store the secrets separately in a password manager.
 5. **Rotate after exposure.** If a backup, a `.env` or a log with secrets may have been seen by someone else, change the passwords in it (PostgreSQL roles, MinIO keys, SMTP, webhook key) and tell people to reset theirs if the dump leaked. A copy of the dump cannot be recalled.
 6. **Do not put secrets in version control, tickets, chat or CI logs.** Never commit `.env` or a backup directory (the script refuses a backup inside the repository). `git` history is forever; the repository's gitleaks check is a last net, not a plan.
-7. **Delete what you no longer need**, above all decrypted copies and the clear-text backup directory once an encrypted copy exists and has been tested.
+7. **Delete what you no longer need** ([how long to keep backups](#how-long-to-keep-backups)), above all decrypted copies and the clear-text backup directory once an encrypted copy exists and has been tested.
 
 **An example with age** (`age` for the key pair, `tar` keeps the 700/600 modes):
 
@@ -339,7 +436,7 @@ This is the browser's verdict about which APIs the page may use. It is **not** a
 
 ## The MCP gateway (optional)
 
-The MCP gateway lets AI clients work in Penfii as a signed-in person, after that person approves the client in the browser. It is off by default. To turn it on, set `PENFII_MCP_ENABLED=1` in `.env` and run `docker compose up -d` again. MCP clients then connect to `PENFII_PUBLIC_URL/mcp`. `PENFII_PUBLIC_URL` must be `https://` (or `http://localhost` / `http://127.0.0.1`), otherwise core-api refuses to start. Set `PENFII_MCP_DCR_ENABLED=1` as well for clients that register themselves. The other MCP settings are in [Configuration](configuration.md#mcp-gateway).
+The MCP gateway lets AI clients work in Penfii as a signed-in person, after that person approves the client in the browser. It is off by default. To turn it on, set `PENFII_MCP_ENABLED=1` in `.env` and run `docker compose up -d` again. MCP clients then connect to `PENFII_PUBLIC_URL/mcp`; a client can show fewer tools by [adding `?toolsets=`](mcp-tools.md#showing-fewer-tools). `PENFII_PUBLIC_URL` must be `https://` (or `http://localhost` / `http://127.0.0.1`), otherwise core-api refuses to start. Set `PENFII_MCP_DCR_ENABLED=1` as well for clients that register themselves. The other MCP settings are in [Configuration](configuration.md#mcp-gateway).
 
 Set `PENFII_MCP_SMALL_FILE_MAX_BYTES` in `.env` to change the inline file limit, then
 apply the Compose configuration. The default is 262144 bytes (256 KiB); explicit values
@@ -362,12 +459,94 @@ For a source install, take a consistent backup with `--pause`, then check out th
 
 ```sh
 git fetch --tags
-git checkout v0.7.2
+git checkout v0.8.0
 cd docker
 docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### When a migration fails
+
+`db-setup` exits with `migrate: while executing migration <n>: ...` and core-api does not start. Each migration runs in its own transaction: nothing of the failed one is applied, **the ones before it stay**. Keep the message and the `docker compose logs db-setup` output. If no earlier migration of this upgrade was applied and the database image did not change, start the previous release again (`docker compose up -d` in its directory). Otherwise, as in any doubt, restore the pre-upgrade backup into the previous release, as under "Going back" below.
+
+### From v0.7.2 to v0.8.0
+
+**v0.8.0 changes the system under the database** (`postgres:17.12-bookworm`, Debian 12, to `postgres:17.12-trixie`, Debian 13: same PostgreSQL version, same volume). Every installation that uses the bundled Compose files changes with this upgrade; there is no setting to stay. The first start rebuilds the database indexes ([Collation](operations.md#collation)) and takes longer.
+
+1. `scripts/backup.sh --pause` ([Backup](#backup)), and check that it completed.
+2. `docker compose down` (**without** `-v`) with the old files. The old core-api must not be running: writing through an index sorted by other rules can store duplicates.
+3. In the new ZIP's directory, with the same project name and `.env`: `docker compose pull`, then `docker compose up -d --wait --wait-timeout 900`.
+4. Before people use it: `docker compose logs db-setup` shows the three `collation:` lines, and `docker compose run --rm --no-deps admin-cli doctor` shows `collation` `OK`. Sign in, search, and look at a list sorted by name.
+
+- **Deleting a message now deletes its files** that nothing else uses, for good. Tell people before they use it; a tab opened under v0.7.2 does not warn about the files. Files of messages deleted before the upgrade stay ([Storage and retention](operations.md#storage-and-retention)).
+- **One database migration, `0012_after_v0_7_2.sql`,** runs in `db-setup`. It deletes no content.
+- **Copies of erased content that earlier releases left:** `docker compose run --rm admin-cli scrub-erased` counts them and `scrub-erased --apply` removes them ([Operations](operations.md#deleted-and-erased-content)).
+- **External sign-in:** see [what a provider has to send](configuration.md#confirming-again-through-a-provider) before people with a password rely on it to confirm sensitive actions.
+
+- **Push subscriptions now belong to a sign-in.** Ending a session (sign-out, **Signed-in devices**, a password or e-mail change, two-step verification) also removes the push subscriptions it registered. A subscription made before the upgrade belongs to none until the app is opened once in that browser, which registers it again. Until then, ending that one device does not remove it: use **Sign out all other devices**, or remove the device under **Settings > Notifications**.
+
+#### Automation rules that will act differently
+
+v0.7.2 judged some rule conditions on an empty Ticket, and never started the rules of three triggers. A condition such as *priority is High* never held, so the run ended *no match* and did nothing; a negative one (*is not*, *is none of*, *does not contain*, *is empty*, *not*) held for every Ticket, so the rule acted on Tickets it should have left alone, and an *otherwise* branch ran in place of the *if* branch or the other way round. v0.8.0 judges the Ticket, **from the first run after the upgrade, without a new approval**: some rules start to act and others stop acting on some Tickets. A scheduled rule whose condition stays true acts again at every occurrence, on up to 50 Tickets each time.
+
+This affects rules with:
+
+- a condition in a branch (*if*), when the rule runs on a schedule, on a due date, is started by hand, or is started by a comment, a mirror, archive, unarchive, restore from trash or copy;
+- a condition on the trigger of a rule started by one of those events;
+- a condition on the trigger of any event rule about something events do not record: description, level, Sprint, Milestones, requester, author, watchers, creation or update time, subtasks;
+- dates of creation, update or planned start compared by day: the day is now the one in the rule's time zone (UTC when it has none), no longer always the UTC day.
+
+**Rules that never ran start to run.** v0.7.2 offered the triggers *a ticket is assigned* and *a field changes*, and the API accepted *requester or watchers change* (`ticket.assigned`, `ticket.field_changed`, `ticket.stakeholders_changed`), but nothing started them. v0.8.0 does: every approved rule of these kinds begins to act on the first such change after the upgrade, without a new approval.
+
+**Look before you upgrade.** This lists, across all Workspaces, the rules that may be affected (it only reads; a rule whose conditions are all about other Tickets or are unaffected may be listed too). Run it in the installation's directory, before or after the upgrade:
+
+```sh
+docker compose exec -T postgres psql -U penfii -d penfii <<'SQL'
+SELECT w.name AS workspace, p.name AS project, r.name AS rule, r.state, r.trigger_kind, r.event_kind
+FROM penfii.automation_rules r
+JOIN penfii.automation_rule_versions v ON v.id = r.active_version_id
+JOIN penfii.workspaces w ON w.id = r.workspace_id
+LEFT JOIN penfii.projects p ON p.id = r.project_id
+WHERE r.state <> 'DELETED' AND (
+  (jsonb_path_exists(v.definition, '$.branches[*].when ? (@ != null)')
+     AND (r.trigger_kind <> 'EVENT' OR r.event_kind IN ('ticket.commented', 'ticket.mirror_added',
+       'ticket.mirror_removed', 'ticket.mirror_placed', 'ticket.archived', 'ticket.unarchived',
+       'ticket.restored_from_trash', 'ticket.copied')))
+  OR (r.trigger_kind = 'EVENT' AND jsonb_path_exists(v.definition, '$.trigger.filter ? (@ != null)')
+     AND r.event_kind IN ('ticket.commented', 'ticket.mirror_added', 'ticket.mirror_removed', 'ticket.mirror_placed',
+       'ticket.archived', 'ticket.unarchived', 'ticket.restored_from_trash', 'ticket.copied'))
+  OR jsonb_path_exists(v.definition, '$.trigger.filter.** ? (@.field == "description" || @.field == "hierarchyKind"
+       || @.field == "sprint" || @.field == "milestones" || @.field == "requester" || @.field == "author"
+       || @.field == "watchers" || @.field == "createdAt" || @.field == "updatedAt" || @.field == "openSubtasks"
+       || @.field == "childCount" || @.otherField == "createdAt" || @.otherField == "updatedAt")')
+  OR (r.trigger_kind = 'EVENT' AND r.event_kind IN ('ticket.assigned', 'ticket.field_changed',
+       'ticket.stakeholders_changed'))
+  OR jsonb_path_exists(v.definition, '$.** ? (@.field == "createdAt" || @.field == "updatedAt"
+       || @.field == "plannedStart" || @.otherField == "createdAt" || @.otherField == "updatedAt"
+       || @.otherField == "plannedStart")')
+)
+ORDER BY 1, 2, 3;
+SQL
+```
+
+Then, for each rule, open it under the Project's or Workspace's Automation screen and use **Preview** on a few Tickets: the preview already judged branch conditions on the Ticket in v0.7.2, so it shows what the branches will do after the upgrade. v0.7.2's preview does not apply a schedule's or due date's target filter (v0.8.0's does). To hold a rule back, turn it off before the upgrade and on again after you have checked it.
+
+#### Going back
+
+**Going back** means restoring the backup of step 1 into v0.7.2, on empty volumes. **Never start v0.7.2 on the upgraded volumes**: its core-api refuses a migrated database, and its database image would read indexes rebuilt for Debian 13. With the v0.8.0 scripts copied into a new v0.7.2 directory (without `.env`):
+
+```sh
+cp penfii-0.8.0/scripts/restore.sh penfii-0.8.0/scripts/restore-rehearsal.sh penfii-0.7.2/scripts/
+docker compose -p penfii down -v        # deletes the upgraded database and files: check the backup first
+penfii-0.7.2/scripts/restore.sh --source-stopped --no-erasures /path/to/backup
+```
+
+v0.7.2 cannot apply an erasure list: what was erased for good under v0.8.0 comes back with the old backup, and every open tab has to be reloaded ([Sessions](#restore-or-move-to-another-host)). Nothing is lost only until the first write by a person or a webhook, so decide to stay or go back while you are still at the keyboard.
+
+On an internal test installation (586 MB database with 181 MB of indexes, 100,000 messages, 10,500 tickets) the rebuild took 3 seconds, and 42 seconds passed from `docker compose down` to healthy, including one start that was stopped on purpose during the rebuild. The data directory did not grow measurably (1.6 GB before, 1.57 GB after). Larger installations take longer.
+
+For an installation whose outage has to be announced, rehearse both directions on a restored copy first, note the time and the disk used, announce twice that time and at least 10 minutes, keep free disk of at least twice the size of the indexes plus the database dump, and have the commands to go back written down.
 
 ### From v0.7.1 to v0.7.2
 
@@ -517,7 +696,7 @@ v0.5.2 adds `@` references to Tickets and Docs, links a Ticket made from chat to
 
 - **Database:** one migration, `0006_after_v0_5_1.sql`, is applied by `db-setup` on the first start, in one transaction. It only adds the table `ticket_origins` (where a Ticket made from chat came from); no existing row is changed, and Tickets made before it have no origin.
 - **Search:** core-api rebuilds the file index once in the background, so that files already placed in Doc pages and on Doc comments are found. Search keeps answering from the old file index until the new one is ready; OpenSearch needs room for both meanwhile. The other kinds are not rebuilt. `admin-cli search-status` shows when `file` is `READY` again.
-- **Settings:** `PENFII_DOC_COLLAB_ROOM_QUEUE_BYTES` and `PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES` are optional (8 MiB and 4 MiB; see [Configuration](configuration.md#docs-and-co-editing)). Both must be at least `PENFII_DOC_COLLAB_MAX_UPDATE_BYTES`; the Compose files pass none of the three, so only an installation that raised it above 4 MiB through its own override has to raise the queue sizes too, or core-api stops at start and names the setting.
+- **Settings:** `PENFII_DOC_COLLAB_ROOM_QUEUE_BYTES` and `PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES` are optional (8 MiB and 4 MiB; see [Configuration](configuration.md)). Both must be at least `PENFII_DOC_COLLAB_MAX_UPDATE_BYTES`; the Compose files pass none of the three, so only an installation that raised it above 4 MiB through its own override has to raise the queue sizes too, or core-api stops at start and names the setting.
 - **Going back:** there is no down migration. v0.5.1's `db-setup` stops on a database that holds migration 0006, so v0.5.1 does not start on it. The only way back is restoring the backup taken before the upgrade (PostgreSQL and the file store), which loses everything written since the upgrade; then run `docker compose run --rm admin-cli search-reindex` so that search matches the restored data.
 
 ### From v0.5.0 to v0.5.1

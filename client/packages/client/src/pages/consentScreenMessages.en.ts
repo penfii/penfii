@@ -18,7 +18,7 @@ export const consentScreenEn: Record<keyof typeof consentScreenKo, string> = {
   'consent.group.changes': 'Creating, editing and settings',
   'consent.group.all': 'All {count} selected',
   'consent.group.some': '{selected} of {count} selected',
-  'consent.group.details': '{count} details',
+  'consent.group.details': 'Details ({count})',
   'consent.group.readingSummary': 'See {items}',
   'consent.changesHint': 'Not selected by default.',
   'consent.changesTags': 'Besides editing, this includes {tags}.',

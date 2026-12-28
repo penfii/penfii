@@ -62,19 +62,36 @@ async fn position(pool: &PgPool) -> Result<(i64, i64), CoreError> {
 }
 
 pub async fn check(indexer: &Indexer) -> Result<IndexCheck, CoreError> {
+    count(indexer, true).await
+}
+
+/// The same comparison without asking the index to make recent writes visible first, which changes it: `admin-cli
+/// doctor` only reads. OpenSearch refreshes a searched index about every second by itself.
+pub async fn check_without_refresh(indexer: &Indexer) -> Result<IndexCheck, CoreError> {
+    count(indexer, false).await
+}
+
+async fn count(indexer: &Indexer, refresh: bool) -> Result<IndexCheck, CoreError> {
     let (pending_before, newest_before) = position(&indexer.pool).await?;
     let mut kinds = Vec::new();
+    // Read here: `Indexer::state` adds a missing row, and `admin-cli doctor` must not write.
+    let ready: Vec<String> = sqlx::query_scalar(
+        "SELECT kind FROM penfii.search_index_state WHERE phase = 'READY' AND live_index IS NOT NULL",
+    )
+    .fetch_all(&indexer.pool)
+    .await?;
     for kind in KINDS {
-        let state = indexer.state(kind).await?;
-        if state.phase != "READY" || state.live_index.is_none() {
+        if !ready.iter().any(|name| name == kind) {
             continue;
         }
         let alias = indexer.client.alias(kind);
-        indexer
-            .client
-            .admin(Method::POST, &format!("/{alias}/_refresh"), None)
-            .await
-            .map_err(map_os)?;
+        if refresh {
+            indexer
+                .client
+                .admin(Method::POST, &format!("/{alias}/_refresh"), None)
+                .await
+                .map_err(map_os)?;
+        }
         let (status, body) = indexer
             .client
             .admin(Method::GET, &format!("/{alias}/_count"), None)

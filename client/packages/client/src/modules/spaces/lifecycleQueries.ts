@@ -1,7 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 import { withSignal } from '@penfii/api-client'
 import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 
 /** Keys of the Workspace lists of the archive and the trash (PFI-194): the archive of Projects and channels, and the Tickets of both. */
 export const lifecycleKeys = {

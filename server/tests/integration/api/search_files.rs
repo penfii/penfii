@@ -680,3 +680,47 @@ async fn an_upgrade_rebuilds_the_file_index_alone_and_then_finds_doc_files_made_
             .is_none()
     );
 }
+
+/// UI-1-R-13: the message for a word in parentheses says to quote it; this is what quoting it then finds.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_word_in_parentheses_is_refused_and_found_once_quoted(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let owner = world.owner_cookie.clone();
+    let ws = workspace(world, &format!("sf-paren-{}", Uuid::new_v4())).await;
+    let page = make_doc_with(
+        world,
+        &owner,
+        ws,
+        "sfparen 회의록 (최종)",
+        json!([para("body")]),
+        json!({}),
+    )
+    .await;
+    let file = new_file(world, ws, "sfparen 보고서 (최종).txt").await;
+    attach_to_page(world, &page, file).await;
+    save_body(
+        world,
+        &page,
+        1,
+        json!([
+            para("sfparen 회의록 (최종)"),
+            file_block(file, "sfparen 보고서 (최종).txt")
+        ]),
+    )
+    .await;
+    index_now(&sw, ws).await;
+
+    let (s, b) = find(&sw, &owner, ws, "(최종)", "all").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("double quotes"), "{b}");
+
+    let (s, b) = find(&sw, &owner, ws, "\"(최종)\"", "doc").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(result_ids(&b), vec![page.clone()], "{b}");
+    let (s, b) = find(&sw, &owner, ws, "\"(최종)\"", "file").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(titles(&b), vec!["sfparen 보고서 (최종).txt"], "{b}");
+}

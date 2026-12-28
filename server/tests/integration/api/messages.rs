@@ -1663,11 +1663,10 @@ async fn unread_from_a_message_counts_that_message(pool: PgPool) {
     assert_eq!(row["unreadCount"], 2, "two and three: {row}");
 }
 
-/// PFI-209: what stays of a deleted message's file. The deleted message's history still names it, so the row and the
-/// stored bytes stay until the channel is deleted for good; nobody can download it meanwhile. A direct message has no
-/// permanent deletion, so its files stay.
+/// PFI-209, PFI-266: a deleted message's file is retired with it (in a channel and in a direct message) and nobody can
+/// download it; erasing the channel later queues nothing twice.
 #[sqlx::test(migrator = "crate::common::GUARD")]
-async fn a_deleted_messages_file_stays_unreadable_until_its_channel_is_erased(pool: PgPool) {
+async fn a_deleted_messages_file_is_retired_with_it(pool: PgPool) {
     let world = &World::with_objects(pool.clone()).await;
     let ws = world.workspace_id;
     let owner = &world.owner_cookie;
@@ -1752,7 +1751,8 @@ async fn a_deleted_messages_file_stays_unreadable_until_its_channel_is_erased(po
         }
     };
     for file in &posted {
-        assert_eq!(kept(*file).await, (true, 1, 0));
+        // Retired by the delete itself (PFI-266).
+        assert_eq!(kept(*file).await, (false, 0, 1));
     }
 
     for (path, body) in [
@@ -1765,7 +1765,7 @@ async fn a_deleted_messages_file_stays_unreadable_until_its_channel_is_erased(po
         let (status, reply, _) = call(&world.app, "POST", &path, Some(owner), None, body).await;
         assert!(status.is_success(), "{path}: {reply}");
     }
-    // The channel's file is retired and its object queued for deletion; the direct message's file is still there.
+    // Erasing the channel queues nothing again, and the direct message's file was gone already.
     assert_eq!(kept(posted[0]).await, (false, 0, 1));
-    assert_eq!(kept(posted[1]).await, (true, 1, 0));
+    assert_eq!(kept(posted[1]).await, (false, 0, 1));
 }

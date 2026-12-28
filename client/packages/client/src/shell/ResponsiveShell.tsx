@@ -23,6 +23,7 @@ import { WorkspaceShell, type ShellSection } from './WorkspaceShell'
 import { NAV_AREAS, activeArea } from './navAreas'
 import { useDocumentTitle } from './documentTitle'
 import { useI18n } from '../i18n/I18nProvider'
+import { FacesProvider } from '../modules/people/faces'
 
 /**
  * The application shell. It owns everything that must outlive the window being resized across the phone width: the
@@ -70,24 +71,26 @@ export function ResponsiveShell({
   return (
     <ShortcutHelpProvider>
       <RichTextEnvProvider workspaceId={workspaceId} space={space.data}>
-        <CreateProvider workspaceId={workspaceId} space={space.data}>
-          {/* The first Tab stop (X2-03): straight to the page's work, past the rail and the side list. Shown when focused. */}
-          <a href="#main" className="skip-link" onClick={(event) => { event.preventDefault(); focusMainRegion() }}>{t('shell.skipToMain')}</a>
-          {phone ? (
-            <MobileShell section={section} workspaceId={workspaceId} slots={slots} />
-          ) : (
-            <WorkspaceShell section={section} workspaceId={workspaceId} slots={slots} ticketPane={ticketPane} />
-          )}
-          {!phone || showsPageOnPhone(screen) ? createPortal(
-            <>
-              {phoneRoot ? <HomeShortcuts workspaceId={workspaceId} /> : null}
-              {phone && screen.vault ? <VaultScreen /> : children}
-            </>,
-            slots.page,
-          ) : null}
-          {createPortal(<DetailPanel ticketPane={phone ? undefined : ticketPane} bindClose={phone ? undefined : bindDetailClose} />, slots.detail)}
-          <QuickJump workspaceId={workspaceId} />
-        </CreateProvider>
+        <FacesProvider workspaceId={workspaceId}>
+          <CreateProvider workspaceId={workspaceId} space={space.data}>
+            {/* The first Tab stop (X2-03): straight to the page's work, past the rail and the side list. Shown when focused. */}
+            <a href="#main" className="skip-link" onClick={(event) => { event.preventDefault(); focusMainRegion() }}>{t('shell.skipToMain')}</a>
+            {phone ? (
+              <MobileShell section={section} workspaceId={workspaceId} slots={slots} />
+            ) : (
+              <WorkspaceShell section={section} workspaceId={workspaceId} slots={slots} ticketPane={ticketPane} />
+            )}
+            {!phone || showsPageOnPhone(screen) ? createPortal(
+              <>
+                {phoneRoot ? <HomeShortcuts workspaceId={workspaceId} /> : null}
+                {phone && screen.vault ? <VaultScreen /> : children}
+              </>,
+              slots.page,
+            ) : null}
+            {createPortal(<DetailPanel ticketPane={phone ? undefined : ticketPane} bindClose={phone ? undefined : bindDetailClose} />, slots.detail)}
+            <QuickJump workspaceId={workspaceId} />
+          </CreateProvider>
+        </FacesProvider>
       </RichTextEnvProvider>
     </ShortcutHelpProvider>
   )

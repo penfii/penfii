@@ -1,13 +1,15 @@
+import { clearSessionMemory } from './sessionMemory'
 import { onlineManager, type QueryClient } from '@tanstack/react-query'
-import { setNoticesUp } from './freshness'
+import { setNoticesUp } from '../data/freshness'
 import { forgetUnsent } from './unsent'
 import { endSession } from '@penfii/api-client'
 import { LOCALE_STORAGE_KEY } from '../i18n/messages'
 import { THEME_KEY } from '../design/theme'
 import { closeAllProjectLive } from '../modules/work/live'
 import { closeMediaViewer } from '../modules/files/mediaViewer'
+import { finishPendingLogout, PENDING_LOGOUT_KEY, pendingLogout, SESSION_ID_KEY } from '../data/pendingLogout'
 import { checkPushOwner, PUSH_RESTORE_PREFIX } from '../modules/push/pushDevice'
-import { mirrorOwner, onMeAnswered, ownerOf, ownerStamp, PUSH_OWNER_KEY, setOwner } from '../modules/push/pushOwner'
+import { mirrorOwner, onMeAnswered, ownerOf, ownerStamp, PUSH_OWNER_KEY, setOwner } from '../data/pushOwner'
 import { allowLiveSockets, closeAllLiveSockets } from '../realtime/liveSocket'
 import { NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY } from '../shell/paneWidth'
 import { LOGIN_EMAIL_KEY, LOGIN_KEEP_KEY, LOGIN_METHOD_KEY, LOGIN_PENDING_KEY } from '../modules/identity/loginMemory'
@@ -35,7 +37,28 @@ const DEVICE_KEYS = new Set([
   LOGIN_EMAIL_KEY, LOGIN_METHOD_KEY, LOGIN_KEEP_KEY, LOGIN_PENDING_KEY,
   // Who uses this browser, for the service worker: after a sign-out it says "nobody", and must go on saying so.
   PUSH_OWNER_KEY,
+  // A sign-out still to be finished outlives the person it signs out.
+  PENDING_LOGOUT_KEY,
+  // Of the browser's cookie, whoever's it is: the next answer of `me` writes it anew.
+  SESSION_ID_KEY,
 ])
+
+/** `<this><user>` in sessionStorage: the failed and unanswered sends of this tab (see `useOutboundMessage`). */
+export const KEPT_SENDS_PREFIX = 'penfii.outbox.v1:'
+
+/**
+ * Sends this tab kept for somebody else go when a person signs in, also when this browser already knows them as the last
+ * one: another tab may have signed them in, and that tab could not reach this one's storage.
+ */
+function dropOthersSends(userId: string): void {
+  try {
+    const others = Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index))
+      .filter((key): key is string => key !== null && key.startsWith(KEPT_SENDS_PREFIX) && key !== KEPT_SENDS_PREFIX + userId)
+    for (const key of others) sessionStorage.removeItem(key)
+  } catch {
+    // A blocked storage holds nothing.
+  }
+}
 
 export function lastUserId(): string | null {
   try {
@@ -74,7 +97,8 @@ let signOutAsked = false
  * Whether the person signed out (this tab asked, or was told by the tab that did) and nobody has signed in since. The sign-in page then shows its form without
  * asking the server whether a session exists: a sign-out the page gave up waiting for (PFI-021) may not have reached the
  * server yet, and a session that is still alive for that moment must not take the person back into the app they left
- * (whose reads would then be answered 401 once the server has ended it). A reload asks the server again, as always.
+ * (whose reads would then be answered 401 once the server has ended it). A reload finishes that sign-out before it asks who is
+ * signed in (PFI-254, `pendingLogout`).
  */
 export function signedOutHere(): boolean {
   return signOutAsked
@@ -146,6 +170,12 @@ export function holdUserReads(queryClient: QueryClient): void {
   onlineManager.setOnline(false)
 }
 
+/** A session of this tab has ended and nobody has signed in since: nothing kept is to be read back into memory. */
+let between = false
+export function betweenSessions(): boolean {
+  return between
+}
+
 /**
  * The session is over (signed out, expired). Requests of it are aborted and their answers refused, the caches go
  * (queries and highlighted code blocks), and with `forget` the person's saved state too. Cheap to call twice. A person whose session merely expired keeps
@@ -153,6 +183,9 @@ export function holdUserReads(queryClient: QueryClient): void {
  */
 export function endUserSession(queryClient: QueryClient, options: { forget: boolean; deferClear?: boolean }): void {
   tabUser = null
+  between = true
+  // Whoever signs in next in this tab, also the same person after an expiry, has their subscription looked at again.
+  checkedFor = null
   endSession()
   closeAllProjectLive()
   closeAllLiveSockets()
@@ -172,6 +205,7 @@ export function endUserSession(queryClient: QueryClient, options: { forget: bool
     allowLiveSockets()
   }
   clearHighlightCache()
+  clearSessionMemory()
   // The viewer is mounted outside the screens: left open, the image or file would stay over the sign-in page.
   closeMediaViewer()
   // Unsent text was held in memory only for an access-ended screen of this session.
@@ -213,7 +247,15 @@ export function startPushOwner(): () => void {
     // Read now, not from the event: someone may have signed in since.
     if (signedOutInThisBrowser() && ownerOf(ownerStamp()) !== null) noteSignedOut()
   }
-  const stop = onSignOutElsewhere(recordSignOut)
+  const stopElsewhere = onSignOutElsewhere(recordSignOut)
+  const finish = () => {
+    if (pendingLogout()) void finishPendingLogout()
+  }
+  window.addEventListener('online', finish)
+  const stop = () => {
+    stopElsewhere()
+    window.removeEventListener('online', finish)
+  }
   recordSignOut()
   void mirrorOwner()
   return stop
@@ -270,7 +312,10 @@ export function sessionRefusedAt(): number {
  */
 export function onUserChangedElsewhere(fn: () => void): () => void {
   const listener = (event: StorageEvent) => {
-    if (event.key === LAST_USER_KEY && event.newValue !== null && tabUser !== null && event.newValue !== tabUser) fn()
+    if (event.key !== LAST_USER_KEY || event.newValue === null) return
+    // What this tab kept for anyone else goes at once, not only when this tab next signs somebody in.
+    dropOthersSends(event.newValue)
+    if (tabUser !== null && event.newValue !== tabUser) fn()
   }
   window.addEventListener('storage', listener)
   return () => window.removeEventListener('storage', listener)
@@ -285,12 +330,19 @@ export function onSignOutElsewhere(fn: () => void): () => void {
   return () => window.removeEventListener('storage', listener)
 }
 
+/** Who this tab has adopted and whose session has not ended since. */
+export function adoptedUser(): string | null {
+  return tabUser
+}
+
 /**
  * A person is signed in. When they are not who was signed in before, the earlier person's saved state is dropped. Nor
  * is anything kept when nobody is known to have been signed in (after a sign-out): a tab that wrote a draft after the
  * sign-out had cleared storage must not hand it to whoever signs in next.
  */
 export function adoptUser(userId: string): boolean {
+  between = false
+  dropOthersSends(userId)
   signOutAsked = false
   refusedAt = 0
   tabUser = userId

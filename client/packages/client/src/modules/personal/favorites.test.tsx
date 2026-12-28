@@ -22,7 +22,7 @@ import { favoriteTarget } from '../search/resultHref'
 import { renderWithProviders } from '../../test/renderWithProviders'
 
 const fav = (kind: FavoriteItem['kind'], targetId: string, title: string | null, extra: Partial<FavoriteItem> = {}): FavoriteItem => ({
-  kind, targetId, available: true, title, subtitle: null, projectId: null, teamId: null, viewTarget: null, layout: null, position: 1024, createdAt: '', folderId: null, ...extra,
+  kind, targetId, available: true, title, subtitle: null, projectId: null, teamId: null, viewTarget: null, layout: null, conversationId: null, threadRootId: null, messageId: null, position: 1024, createdAt: '', folderId: null, ...extra,
 })
 
 function deferred<T>() {

@@ -10,8 +10,8 @@ import { createPortal } from 'react-dom'
 import { api } from '../api'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
-import { queryKeys } from '../queryKeys'
-import { queries } from '../queries'
+import { queryKeys } from '../data/queryKeys'
+import { queries } from '../data/queries'
 import { NotFoundState } from '../ui/NotFoundState'
 import { QueryError } from '../ui/QueryError'
 import { ConversationUnavailable } from '../modules/conversations/ConversationUnavailable'
@@ -108,7 +108,7 @@ export function ConversationFrame() {
   const title = channel ? `# ${channel.name}` : peerName || (dm ? t('dm.short') : t('loading'))
   const scopeText = channel ? channelScopeLabel(t, channel.visibility, project?.name, team?.name) : null
   const namesProject = channel?.visibility === 'PUBLIC' && team && project
-  const subtitle = [namesProject ? null : project?.name, scopeText, members ? t('conversation.memberCount', { count: String(members.length) }) : null]
+  const subtitle = [namesProject ? null : project?.name, scopeText, members ? t('conversation.memberCount', { count: members.length }) : null]
     .filter((item): item is string => Boolean(item))
     .join(' · ')
   // Threads stay in the part of the app the conversation was opened from (Chat or its Project).
@@ -171,6 +171,7 @@ export function ConversationFrame() {
       />
       {channel && searchParams.get('settings') === '1' ? createPortal(
         <ChannelSettingsPanel
+          key={channel.id}
           workspaceId={workspaceId}
           channel={channel}
           project={project}
@@ -198,6 +199,7 @@ function ChannelSettingsPanel({ workspaceId, channel, project, team, workspaceRo
   onClose: () => void
 }) {
   const { t } = useI18n()
+  const queryClient = useQueryClient()
   const panel = useRef<HTMLElement>(null)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
@@ -232,7 +234,7 @@ function ChannelSettingsPanel({ workspaceId, channel, project, team, workspaceRo
           <section>
             <h3>{t('shell.channel.description')}</h3>
             <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
-              <ChannelDescription channel={channel} canEdit={canManage} onChanged={onChanged} />
+              <ChannelDescription channel={channel} canEdit={canManage} onChanged={onChanged} reread={() => queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })} />
             </Suspense>
             <small className="field-hint">{t('channel.descriptionHint')}</small>
           </section>

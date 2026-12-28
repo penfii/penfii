@@ -9,9 +9,10 @@ import { UploadFailure, failureText } from './UploadFailure'
 import { formatSize } from './formatSize'
 
 export { formatSize }
-import { DownloadLink } from './DownloadLink'
+import { DownloadLink } from '../../ui/DownloadLink'
 import { fileKind, previewKind } from './kind'
 import type { UploadItem } from './useFileUploads'
+import { canRetryUpload } from './useFileUploads'
 import { CloseIcon, ExpandIcon, FileIcon, PlayIcon } from '../../design/icons'
 
 /** A card's second line (CA-13c): the size and a kind a person recognises, never a MIME type. */
@@ -239,11 +240,12 @@ export function UploadCards({
                 <span>{t('composer.uploading')} · {Math.round(item.progress * 100)}%</span>
               </>
             ) : null}
+            {item.removal === 'failed' ? <span className="inline-error" role="alert">{t('composer.removeNotDone')}</span> : null}
           </div>
           {item.phase === 'failed' ? (
-            <UploadFailure text={failureText(item.failure, item.limit, t)} filename={item.filename} canRetry={item.failure === 'transfer'} busy={busy} onRetry={() => onRetry(item)} onRemove={() => onRemove(item)} />
+            <UploadFailure text={failureText(item.failure, item.limit, t)} filename={item.filename} canRetry={canRetryUpload(item.failure)} busy={busy} onRetry={() => onRetry(item)} onRemove={() => onRemove(item)} />
           ) : (
-            <IconButton label={`${t(item.phase === 'uploading' ? 'composer.cancelUpload' : 'composer.removeFile')}: ${item.filename}`} className="attachment-action" disabled={busy} onClick={() => onRemove(item)}><CloseIcon /></IconButton>
+            <IconButton label={`${t(item.phase === 'uploading' ? 'composer.cancelUpload' : 'composer.removeFile')}: ${item.filename}`} className="attachment-action" disabled={busy || item.removal === 'asking'} onClick={() => onRemove(item)}><CloseIcon /></IconButton>
           )}
         </li>
       ))}

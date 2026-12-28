@@ -6,11 +6,12 @@
 //! `webhook_revoke` is the one deliberate exception (`web_only::EXCEPTIONS`): it returns no secret, only
 //! stops a credential, and is Destructive, so a Workspace administrator has to allow it.
 
+use penfii_core::audit;
 use penfii_core::oauth::{Principal, RiskClass};
-use penfii_core::{admin, conversation, docs, project_access, ticket_lifecycle, webhooks};
+use penfii_core::{conversation, docs, files, project_access, webhooks, work::ticket_lifecycle};
 use serde_json::{Value, json};
 
-use super::{Handled, cap_arrays, items_of};
+use super::{cap_arrays, items_of};
 use crate::McpContext;
 use crate::catalog::{
     Operation, Toolset, WorkspaceResolver, object_schema, uuid_property, workspace_id_property,
@@ -23,6 +24,13 @@ const CHANNEL: WorkspaceResolver = WorkspaceResolver::Query {
     arg: "channelId",
     sql: "SELECT workspace_id FROM penfii.conversations WHERE id = $1",
 };
+
+fn schema_storage() -> Value {
+    object_schema(
+        json!({"workspaceId": workspace_id_property()}),
+        &["workspaceId"],
+    )
+}
 
 fn schema_audit() -> Value {
     object_schema(
@@ -100,6 +108,17 @@ fn schema_ws() -> Value {
 }
 
 pub static OPS: &[Operation] = &[
+    Operation::new(
+        Toolset::Admin,
+        "workspace.storage",
+        "workspace_storage",
+        "Workspace file storage",
+        "How much a Workspace's files take, by where they are used, and the limits and clean-up settings. Only an owner or admin may read it (Core decides). Read-only.",
+        ADMIN_R,
+        RiskClass::Read,
+        ARG,
+        schema_storage,
+    ),
     Operation::new(
         Toolset::Admin,
         "audit.list",
@@ -195,8 +214,8 @@ pub(super) async fn run(
     principal: &Principal,
     op: &Operation,
     args: &Value,
-) -> Handled {
-    Some(run_admin(ctx, principal, op, args).await)
+) -> Result<Done, Failure> {
+    run_admin(ctx, principal, op, args).await
 }
 
 async fn run_admin(
@@ -207,9 +226,15 @@ async fn run_admin(
 ) -> Result<Done, Failure> {
     let (user, pool) = (principal.user_id, &ctx.pool);
     match op.id {
+        "workspace.storage" => {
+            let workspace = uuid_arg(args, "workspaceId")?;
+            let storage =
+                files::workspace_storage(pool, &ctx.services.limits, user, workspace).await?;
+            Ok(done(to_value(&storage)?))
+        }
         "audit.list" => {
             let workspace = uuid_arg(args, "workspaceId")?;
-            let page = admin::list_audit(
+            let page = audit::list_audit(
                 pool,
                 user,
                 workspace,
@@ -280,9 +305,6 @@ async fn run_admin(
                 json!({"items": to_value(&items)?, "recovery": "web-only (re-authentication required)"}),
             ))
         }
-        other => Err(Failure::new(
-            "internal_error",
-            format!("operation {other} has no handler"),
-        )),
+        other => Err(super::no_handler(other)),
     }
 }

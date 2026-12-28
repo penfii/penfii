@@ -54,7 +54,7 @@ describe('Docs and Teams behind a bar where the shell stacks', () => {
 
   it('opens on the Docs home and folds once a document is chosen, naming it on the bar', async () => {
     mount('/w/w/docs', 'docs')
-    const toggle = await screen.findByRole('button', { name: 'Documents: Docs home' })
+    const toggle = await screen.findByRole('button', { name: 'Documents: Doc home' })
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     cleanup()
     mount('/w/w/docs?doc=d1', 'docs')

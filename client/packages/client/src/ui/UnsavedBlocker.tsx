@@ -66,8 +66,10 @@ function Blocker({ active, onSave, copy = DOCS_COPY, leaves = changesPage, onLea
     <Dialog open={blocker.state === 'blocked'} title={t(copy.title)} onClose={() => blocker.reset?.()} closeWithBack={false}>
       <p>{t(copy.body)}</p>
       <div className="dialog-actions">
-        <Button variant="ghost" data-autofocus onClick={() => blocker.reset?.()}>{t(copy.keep)}</Button>
+        {/* Not submit buttons: a guard may sit inside the form it guards, and neither answer saves it. */}
+        <Button type="button" variant="ghost" data-autofocus onClick={() => blocker.reset?.()}>{t(copy.keep)}</Button>
         <Button
+          type="button"
           variant={onSave ? 'secondary' : leaveTone}
           onClick={() => {
             onLeave?.()
@@ -78,6 +80,7 @@ function Blocker({ active, onSave, copy = DOCS_COPY, leaves = changesPage, onLea
         </Button>
         {onSave ? (
           <Button
+            type="button"
             onClick={() => {
               // A failed save keeps the person here: the page shows the failure and Retry.
               void onSave().then((saved) => { if (saved) blocker.proceed?.(); else blocker.reset?.() })

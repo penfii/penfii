@@ -1,5 +1,182 @@
 # Changelog
 
+## 0.8.0
+
+Penfii 0.8.0 is about holding up as an installation grows and about running it: large views stay quick, one person's heavy use no longer slows everyone, a lost connection loses nothing, permanent deletion also erases the copies, and operators get a health check, verified backups and a restore script. The bundled database moves to Debian 13.
+
+### Upgrading from 0.7.2
+
+Follow [From v0.7.2 to v0.8.0](docs/self-hosting.md#from-v072-to-v080); this upgrade is **not** an ordinary one.
+
+- **Back up first** with `scripts/backup.sh --pause`, then **stop the old stack** (`docker compose down`, without `-v`) before the new one is started.
+- **PostgreSQL moves to Debian 13** (same PostgreSQL version, same volume). The first start rebuilds the database indexes and takes longer; `admin-cli doctor` must show `collation` `OK` before people use it.
+- **One database migration**, `0012_after_v0_7_2.sql`: push subscriptions belong to a sign-in, records for the operator checks, and indexes that make permanent deletion fast. It deletes no content.
+- **Some automation rules act differently from their first run**, without a new approval: conditions that 0.7.2 judged on an empty Ticket are now judged on the Ticket, and three triggers that never fired now do, so rules that did nothing start to act and some that acted stop. [Look before you upgrade](docs/self-hosting.md#automation-rules-that-will-act-differently).
+- **Deleting a message now deletes its files**, and this cannot be undone. Files of messages deleted before 0.8.0 stay as they were.
+- **No new setting is required.** Optional: `PENFII_HTTP_USER_CONCURRENCY` (default `8`) and `PENFII_BACKUP_MAX_AGE_HOURS` (default `48`). The Compose files open an operator port inside their network and do not publish it; do not publish or proxy it in your own files.
+- **Erase what earlier releases left behind:** `admin-cli scrub-erased` counts the copies of permanently deleted content, `scrub-erased --apply` removes them.
+- **A restore signs everybody out:** `scripts/restore.sh` ends every session (`admin-cli end-sessions`), so that no open tab goes on showing what the restore removed; `--keep-sessions` for a move with nothing lost. Web Push goes off with the sessions: each person turns it on again in each browser.
+- **Restores now ask about erasures:** keep a current `admin-cli erasures export` apart from the backups; `scripts/restore.sh` needs `--erasures FILE` or `--no-erasures`.
+- **External sign-in:** so that confirming through a provider keeps working for people who have a password, turn on *Session age claims* in the Google console or add the `auth_time` optional claim in Microsoft ([Configuration](docs/configuration.md#confirming-again-through-a-provider)). GitHub cannot be used for that.
+- **Ask people to reload every open Penfii tab.** A tab of 0.7.2 still overwrites settings that someone else changed, deletes a message's files without saying so, and a push subscription made before the upgrade belongs to its sign-in only after the app has been opened once in that browser.
+- **Going back is a restore, never a downgrade:** never start 0.7.2 on the upgraded volumes. What was permanently deleted under 0.8.0 comes back with the old backup.
+
+### Supported platforms and known limitations
+
+- Supported installations and upgrade paths are in [Self-hosting](docs/self-hosting.md#what-is-supported): `linux/amd64` with the bundled Compose files only.
+- The web app is tested with Chromium, Firefox and WebKit (Playwright) on desktop and phone sizes. Push delivery on real phones, Safari on an iPhone or iPad, Korean input with a real input method, screen readers and real Google, Microsoft or GitHub accounts were not tested for this release.
+- See [Known limitations](docs/known-limitations.md) for the full list.
+
+### Changed (API and MCP clients: read this)
+
+- **Requests of one person take turns** (PFI-230): 8 are served at once and the others wait. Every `429` says when to come back (`Retry-After`, and `retryAfterSeconds` in the MCP error data).
+- **Settings writes can refuse a stale value** (PFI-239): Workspace, Team, channel description, department and role writes take what the caller read (`expected`, `expectedRole`) and answer `409 version_conflict`. A caller that leaves it out overwrites as before.
+- A workflow state cannot take the name of another state of the Project: `409 state_name_taken` (PFI-284).
+- An invitation whose mail server has not answered within 2 seconds answers `PENDING`; the invitation list shows the result (PFI-238).
+- **Fewer tools on request** (PFI-229): `?toolsets=` on the MCP address limits `tools/list` to the `core` tools or named groups.
+- MCP agent work (a refused write, a version conflict, two agents, a lost answer, an instruction hidden in data) is tested on every build, and was run with Claude Code; Codex and OpenCode are not verified for it ([MCP tools](docs/mcp-tools.md#clients-and-how-far-each-was-checked)) (PFI-265).
+- The API description (`openapi.json`) now describes every successful answer with all the fields it may carry and marks those always sent as required; a later version may add fields or `enum` values, so a client has to tolerate them ([API](docs/api.md)). The server sends what it sent before (PFI-231).
+- An invitation's `emailStatus` can be `PENDING`, a new value of that list (PFI-238).
+- `oasdiff breaking` against 0.7.2 reports three errors, all of them that new `PENDING` value on the three invitation answers, and ten warnings, all of them answers whose schema is now composed of named schemas, which the tool reads as a changed type and once as a removed `contentMd` that is in fact still required (PFI-231).
+- **No room left is its own error:** `507 storage_full` when the object storage or the database is full, and an upload that the object storage does not answer is `503 storage_unavailable` instead of `500` (PFI-266).
+- **Deleting a message** (REST, MCP `message_delete`) also deletes the attached files that nothing else uses (PFI-266).
+
+### Added
+
+- `admin-cli doctor` checks an installation, and core-api has an operator port with `/status` and `/metrics` (PFI-268).
+- `scripts/backup-run.sh` makes verified, optionally encrypted and pruned backups and can rehearse a restore; `doctor` warns when backups or file checks are old (PFI-235).
+- `scripts/restore.sh` restores or moves an installation (PFI-270).
+- `admin-cli files-verify` reports files missing from object storage and objects nothing needs (PFI-233).
+- `admin-cli scrub-erased` and `erasures export|apply` (PFI-232).
+- Owners and admins see what their Workspace's files take, by use, and the limits: in Workspace settings, over `GET /v1/workspaces/{id}/storage` and the MCP tool `workspace_storage`. `admin-cli storage-report` shows the database and every Workspace; [what is kept and for how long](docs/operations.md#storage-and-retention) is written down. There is no quota (PFI-266).
+- Profile photos show in chat, Tickets, comments and lists (PFI-272).
+- Connected apps shows the address to connect an AI app and what each app may do in words (PFI-229).
+- Doc activity and Version history say which AI app a change was made through (PFI-281).
+
+### Changed
+
+- Large Boards, Lists, Tables and Doc lists open quickly: they draw the first entries and more on request. Changes of more than 100 Tickets work (PFI-228).
+- Chat and threads use the whole window; a thread opens at half of it and keeps the width you set (PFI-280).
+- My Work, the Home work list and the Doc tree update while open when someone else changes them (PFI-276).
+- The first screen downloads about 45 kB less (PFI-277).
+- The app says when it is offline or reconnecting (PFI-267).
+- The invitation form says that the invited address will be shown to the members of the Workspace. Who sees whose e-mail address is unchanged from 0.7.2 and now written down ([Known limitations](docs/known-limitations.md)) (PFI-234).
+- A failed upload says why: storage is full, storage is not responding, or the upload did not finish (PFI-266).
+- The bundled PostgreSQL image is `postgres:17.12-trixie` (PFI-257).
+- Operators: outgoing HTTPS (sign-in providers, push, search) uses a newer library that also offers a post-quantum key exchange. If such a connection fails only after the upgrade, check for an old firewall or proxy on the way.
+
+### Fixed
+
+- In an archived Project, an unsaved edit of a Doc or Ticket comment that the browser kept is shown to copy or discard; it was offered to be continued and the save was refused (PFI-255).
+- Comments of Tickets and Docs in an archived Project offer no Edit or Delete, which the server refused; a comment
+  being edited when the Project is archived keeps its text and says why it is not saved (PFI-255).
+- Choosing a second ticket template, or "No template", while the first was still being read is no longer undone when the
+  first arrives.
+- A title typed in a new Ticket before the Project's default template arrived is kept when the form is closed, as
+  other typed text is (also in 0.7.2).
+- The title of a new Ticket takes no typing while Create is on its way, so the next title typed on a slow connection is
+  no longer thrown away when the answer comes (also in 0.7.2).
+- A long word in a person's or a Team's name no longer pushes the last column of the Team members table out of its card,
+  and a long Team name no longer makes the organization and Members pages scroll sideways on a phone.
+- When overwriting a Doc is refused because the other text could not be kept as a Version, the question says so
+  (also in 0.7.2).
+- An application's request to revoke its token that failed was answered as done, and a refresh token could be revoked
+  while its application stayed listed as connected. The revocation is now all or nothing, and a failed one answers `503`
+  (also in 0.7.2).
+- The archive and trash lists no longer keep a row you just restored or deleted when the search typed before it was still
+  loading (also in 0.7.2).
+- An Automation run that continues after an interruption, or is retried, fills in who triggered it and what the
+  event changed (`{{actor.name}}`, `{{event.before.…}}`); such a step failed with a missing variable (also in 0.7.2).
+- An Automation run that was interrupted while its steps were being recorded, for example by a restart, does all of them;
+  it did only the recorded ones and was shown as succeeded. Runs that already ended that way are not repeated (also in
+  0.7.2).
+- An Automation run that was interrupted just after a step changed a Ticket, for example by a restart, continues with
+  the next step; it was recorded as failed although the change had been made (also in 0.7.2).
+- Enter in a Ticket's estimate sends it once; it was sent twice, as the field loses the focus while it is saved. Leaving
+  a title whose save had failed no longer sends it again by itself (also in 0.7.2).
+- What is typed while a Doc is being saved stays on the page and is saved next; before, it could be lost, for
+  example after *Ctrl+Enter* (also in 0.7.2).
+- The box that edits a message takes no typing while its save is on the way; text typed then was lost when the box
+  closed (also in 0.7.2).
+- Asking again to edit a message whose edit box is already open, with *↑* in the empty composer or *Edit* in the phone's
+  sheet, goes back into the box; it replaced what was typed with the saved text (also in 0.7.2).
+- What is open stays open when the server is away for a moment, for example during a restart: a page, list or comment
+  that was read is no longer replaced by an error, and what is being typed stays (also in 0.7.2). Access that has
+  ended still closes the page.
+- A page reloaded while the server is away says so and opens by itself when it is back, and failed reads say *The server
+  is not answering* instead of `HTTP 502`.
+- A side list says that it is empty only after it was read (also in 0.7.2).
+- Signing in again after a session ended by itself brings back what was kept for you on every screen.
+- Opening a Doc at the moment it is moved to the trash or restored no longer answers *not found* (also in 0.7.2).
+- Opening a file or picture of a Doc at the moment the Doc is restored from the trash no longer answers *not found* (also in 0.7.2).
+- When access ends while something is being saved or sent, the list of unsaved text shows only what really was not saved.
+- A ticket title, a Sprint goal and the description of a Milestone or channel that were typed and not saved are offered
+  again after a reload or a new sign-in, as ticket descriptions are (lost in 0.7.2).
+- When a save is refused because somebody else saved first, the explanation is brought into view; in a long text it was
+  above the screen.
+- With a conflict over a ticket's title shown, the first press of its buttons works (also in 0.7.2 it could be lost).
+- Reading a long page no longer jumps when somebody else saves it.
+- A page moved to the trash (or made read-only) while you were writing now says that your unsaved changes are kept.
+- Template manager by keyboard: editing a template starts at its name, and going back returns to its Edit button.
+- Signing out now asks first when messages that failed or are not answered yet would be lost, and says how many.
+- A message that failed to send, or was not answered yet, is no longer lost when the session ends by itself or the page
+  is reloaded (also lost in 0.7.2 when the session ended): the same tab shows it again, to be sent again once. Signing
+  out removes it. A file the server has removed since is named, and the message goes without it. Its text is
+  back in the box too; where the box holds other text, sending that asks before the unsent message is removed. Its files are back as
+  attachments of the box; a file that was still uploading or is no longer on the server is named, to be attached again.
+- A message that fails to send while the list stands at the first unread message is brought into view with its reason
+  and "Send again"; before, it was added below the screen.
+- In a very low window (a phone layout zoomed to 400%) the messages can be read: the two bars scroll away above the
+  conversation and an empty message box is one row.
+- "Send again" on a failed message sends that message as the row shows it. Before (also in 0.7.2), whatever had
+  been typed in the box meanwhile was posted instead, and the failed message was lost.
+- In a very low window a dialog's title and buttons scroll with its text instead of covering it.
+- In a low or zoomed window the Board and the Table can be scrolled into view again.
+- The archived Tickets panel is no longer squeezed out of sight under a full Board or Table.
+- An automation rule's validation problems and preview notes are shown in the person's language, naming the branch,
+  action and field instead of a JSON path. The API adds `textCode`/`textValues` and `noteCode`; the English
+  sentences and the present fields are unchanged.
+- A Ticket or Mirror card moved by drag, Alt+arrow keys, "Move to top" or an MCP client could land in another place
+  than the one chosen, on Boards with more than about nine cards. Cards already placed keep the order you see.
+- Saving settings no longer overwrites a change someone else made in the meantime, and answering *leave without saving?* no longer saves the form (PFI-239).
+- Chat no longer loses changes or stays broken after a failed read or a lost connection (PFI-267).
+- A chat message that could not be sent stays with the channel or thread it was written in. Before (also in 0.7.2), switching and then choosing *Send again* posted it where you had switched to, and attached files and a send still in progress went along too.
+- What you type and attach for a new direct message no longer stays for the next person you pick, and a slow send no longer takes you back to the first one (also in 0.7.2).
+- A message written offline, and a Doc or Ticket opened while a part of the app could not be fetched, stay usable; formatted text is drawn when the connection is back (PFI-267).
+- Unsaved edits left in a closed tab can be continued, and discarding one asks first (PFI-255).
+- A mention in a Doc comment opens the Doc at that comment (PFI-274).
+- One reminder that always failed no longer stops every other reminder (PFI-269).
+- A long app name stays inside the Doc activity card and the version list (PFI-281).
+- A scheduled, due-date or manually started automation rule now judges its branch conditions on the Ticket. Before
+  (also in 0.7.2) it judged them on an empty one: positive conditions never held and negative ones (*is not*, *is
+  empty*, *not*) always did, although the preview judged the Ticket.
+- The same held for rules started by a comment, a mirror, archive or copy, for their branch conditions and
+  their trigger conditions, and for trigger conditions about what events do not record, such as the creation time or
+  the description (also in 0.7.2).
+- Rules triggered by *a ticket is assigned*, *a field changes* and *requester or watchers change* now run; in 0.7.2
+  nothing started them.
+- The preview of a scheduled or due-date rule says when its target filter leaves the Ticket out.
+- The rule builder no longer offers *a ticket is trashed*, on which a rule cannot act, offers no conditions on Ticket
+  fields for a Sprint trigger, and names the trigger of a saved rule that it does not offer.
+- A rule's trigger condition is judged only for a Ticket its approver may read, in a Project the rule was approved
+  for, so that whether a run appears tells nothing about another Ticket (also in 0.7.2).
+- An automation rule counts days in its own time zone (UTC when it has none): a date filter on an event, and conditions
+  on when a Ticket was created, updated or is planned to start, no longer compare the UTC day (also in 0.7.2).
+- **Manual and event automation rules can be given a time zone**, and a rule made in the web app starts in yours. A saved rule without one still counts days in UTC, and the builder says so.
+- The database no longer stays busy after a burst of changes: with nothing left to deliver, the look for new events could
+  read every event ever recorded, twice a second, until the table statistics were renewed (also in 0.7.2).
+
+### Security
+
+- **What is read at the moment your access ends, or a Ticket moves, no longer includes what came after it** (also in 0.7.2).
+  Each of these answers from one state of the data now: messages, threads and a conversation's changes; Tickets with their
+  comments, history, sub-tickets and dependencies; Doc comments, templates and places that refer to a Doc; planning, Sprint
+  results and reports; automation rules and runs; the Inbox.
+- **Permanent deletion also erases the copies** kept in notifications, automation history, drafts and stored responses, and a restore can erase them again (PFI-232).
+- Signing out or ending a device's session also stops its push notifications, and a sign-out made offline is finished when the network returns (PFI-254).
+- **Confirming who you are through a provider** needs proof of a new sign-in for an account with a password; GitHub is not offered for it. A provider sign-in without that proof no longer counts as a recent one for such an account (PFI-282).
+- The web image no longer carries go-jose v3 (GHSA-mgcc-cww5-fp2q) (PFI-273).
+
 ## 0.7.2
 
 A stabilisation release: no new screens. Text you have not saved is protected when someone else saves first, when you use several tabs and when an item goes away; open screens follow changes of access more surely; and a stale sharing screen can no longer give access back.
@@ -481,7 +658,7 @@ Markdown release: everything people write (Ticket descriptions and comments, cha
 - **A rule's change shows on open pages** (PFI-073). What an automation step changed (State, fields, assignee, comment, new or copied Tickets, Sprint, dependencies, mirrors, a move, a channel message) reached the change feed but was never announced to open pages, so a Board, the Plan and the Project page showed the old State until they were reloaded. Every step now announces its change as the same change through the web app, the API or MCP does. The Project page's state counts also follow the live feed now.
 
 - **The Doc home on a large Workspace** (PFI-080, PFI-081). The activity feed read every Doc event of the last 90 days for each page of it (its index of migration 0008 was never used), and a feed narrowed to a Project or a kind read up to six batches and could end the list (`nextCursor: null`) with older rows still to come; "Continue working" read every Doc event to find the person's edits. Measured with 2 million events: the feed 180 ms → 3 ms, one Project or kind 1.1 s → 5-20 ms, "Continue working" 150-200 ms → 16-18 ms (`docs/design/doc-home.md`, "Measured"). A page that stops early because the reader may not see the rows read so far is now a short page with a `nextCursor`. Migration `0011_doc_home_event_indexes.sql` adds three partial indexes on `domain_events` (about one second per 2 million events at the upgrade).
-- **A Ticket read on a database that was just restored from a dump no longer runs into the statement timeout** (PFI-111). A dump carries no planner statistics, and the query that counts a Ticket's blockers (every Ticket read, board and list) was then planned as a nested loop over two full scans of `tickets`: 30 seconds and `500` at 20,000 Tickets until autovacuum or `ANALYZE` had run. The query now finds the dependency edges by their indexes first and fetches the Tickets at their ends by primary key, so its work is bounded by the Ticket's own dependencies whatever the estimates are. The answers are unchanged (same HTTP and MCP results). `scripts/restore-rehearsal.sh restore` now also runs `ANALYZE` on the restored database; run it yourself after loading a dump by hand ([Restore](docs/self-hosting.md#restore)).
+- **A Ticket read on a database that was just restored from a dump no longer runs into the statement timeout** (PFI-111). A dump carries no planner statistics, and the query that counts a Ticket's blockers (every Ticket read, board and list) was then planned as a nested loop over two full scans of `tickets`: 30 seconds and `500` at 20,000 Tickets until autovacuum or `ANALYZE` had run. The query now finds the dependency edges by their indexes first and fetches the Tickets at their ends by primary key, so its work is bounded by the Ticket's own dependencies whatever the estimates are. The answers are unchanged (same HTTP and MCP results). `scripts/restore-rehearsal.sh restore` now also runs `ANALYZE` on the restored database; run it yourself after loading a dump by hand ([Restore](docs/self-hosting.md#database-checks-and-restoring-by-hand)).
 
 ### Security
 

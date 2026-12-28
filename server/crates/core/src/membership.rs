@@ -29,7 +29,6 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::admin;
 use crate::error::CoreError;
 
 /// How a person comes into the Workspace; it only decides what the audit entry records.
@@ -286,7 +285,7 @@ pub async fn join_workspace(
     if let Some(revoked) = revoked.filter(RevokedAccess::any) {
         data["revoked"] = revoked.to_json();
     }
-    admin::audit(
+    crate::audit::audit(
         &mut *conn,
         workspace_id,
         actor,

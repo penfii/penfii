@@ -8,7 +8,7 @@ import { purgeUserStorage } from '../../app/userBoundary'
 import { fakeLocks } from '../../test/fakeLocks'
 import { fakePush, removeFakePush } from '../../test/fakePush'
 import { checkPushOwner, PUSH_RESTORE_PREFIX, signOutOfServer, subscribeThisDevice, withPushLock } from './pushDevice'
-import { mirrorOwner, ownerOf, ownerStamp, setOwner } from './pushOwner'
+import { mirrorOwner, ownerOf, ownerStamp, setOwner } from '../../data/pushOwner'
 
 beforeEach(() => {
   localStorage.clear()

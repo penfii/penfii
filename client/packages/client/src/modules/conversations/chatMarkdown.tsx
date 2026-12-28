@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { MessageAttachment } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useRichTextEnv } from '../../markdown/env'
@@ -7,9 +7,11 @@ import { previewKind } from '../files/kind'
 import type { DisplayNames } from '../../markdown/env'
 import type { Candidate, MentionProvider } from '../markdown-editor/types'
 import { useQuery } from '@tanstack/react-query'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { objectRows, withWriter } from '../references/mentionRows'
 import type { MentionCandidate } from './useMentionSearch'
+import { LazyMarkdownView, loadMarkdownView } from '../../markdown/LazyMarkdownView'
+import { plainFallback } from '../../markdown/plainFallback'
 
 /** The size the server limits: the UTF-8 bytes of the stored text (CONTRACT 5.1). */
 export function markdownBytes(text: string): number {
@@ -19,21 +21,10 @@ export function markdownBytes(text: string): number {
 /** A blank body (only white space) is not a message; a message with files may be blank (CONTRACT 5.2). */
 export const isBlankMarkdown = (text: string): boolean => text.trim().length === 0
 
-// The renderer (Markdown parser, highlighter) is a chunk of its own: the first screen does not carry it (the bundle budget).
-const MarkdownView = lazy(() => import('../../markdown/MarkdownView').then((module) => ({ default: module.MarkdownView })))
-
-/**
- * The text shown before the renderer's chunk has arrived: link syntax is reduced to its label and nothing with `penfii:` (an id or a
- * token) is shown. Not a parser: the chunk replaces it within moments, so it only has to be calm and safe.
- */
-export function plainFallback(source: string): string {
-  return source
-    .replace(/^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*\S.*$/gm, '') // link reference definitions
-    .replace(/!?\[([^\]]*)\]\([^)\n]*\)/g, '$1') // [label](dest) and ![alt](dest)
-    .replace(/!?\[([^\]]*)\]\[[^\]]*\]/g, '$1') // [label][ref]
-    .replace(/<(https?:[^>\s]*)>/gi, '$1') // a web address stays readable (a plain webhook post stores it as <…>)
-    .replace(/<[a-z][a-z0-9+.-]*:[^>\s]*>/gi, '') // other autolinks
-    .replace(/penfii:[^\s)>\]]+/g, '') // anything left that names an object
+/** Fetches the renderer and the excerpt rules while there is a connection, so what is written without one can be shown. */
+export function preloadChatMarkdown(): void {
+  void loadMarkdownView()
+  void import('../../markdown/excerpt').catch(() => undefined)
 }
 
 /**
@@ -50,9 +41,7 @@ export function ChatBody({ source, names, attachments }: { source: string; names
     return { state: 'ok', kind: kind === 'csv' ? 'file' : kind, name: found.filename, url: `/v1/attachments/${found.id}/content`, mime: found.mime ?? undefined, size: found.byteSize }
   }, [attachments])
   return (
-    <Suspense fallback={<div className="md-body md-pending" data-context="conversation">{plainFallback(source)}</div>}>
-      <MarkdownView source={source} context="conversation" names={names} resolveFile={resolveFile} />
-    </Suspense>
+    <LazyMarkdownView source={source} context="conversation" names={names} resolveFile={resolveFile} />
   )
 }
 
@@ -64,7 +53,7 @@ export function useMarkdownExcerpt(source: string | null | undefined, max: numbe
     let live = true
     void import('../../markdown/excerpt').then((module) => {
       if (live) setExcerpt({ source, max, text: module.markdownExcerpt(source, max, label) })
-    })
+    }, () => undefined)
     return () => { live = false }
   }, [source, max, label])
   if (source == null) return ''

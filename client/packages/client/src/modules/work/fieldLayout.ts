@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 
 /** The layout used until the Workspace's own is read, and when it cannot be: every field, in the built-in order. */
 const DEFAULT_ORDER = ['status', 'type', 'priority', 'labels', 'creator', 'requester', 'assignee', 'watchers', 'dueOn', 'estimate', 'schedule', 'sprint', 'milestones', 'createdAt', 'updatedAt']

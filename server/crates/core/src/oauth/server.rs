@@ -45,6 +45,11 @@ impl OAuthError {
         Self::new(400, "invalid_request", description)
     }
 
+    /// The request was not carried out and can be sent again.
+    pub fn unavailable() -> Self {
+        Self::new(503, "temporarily_unavailable", "try again later")
+    }
+
     pub fn body(&self) -> Value {
         json!({"error": self.error, "error_description": self.description})
     }
@@ -902,8 +907,9 @@ pub async fn revoke_token(pool: &PgPool, token: &str) -> Result<(), CoreError> {
         let kind: String = row.try_get("kind")?;
         if kind == "refresh" {
             let family: Uuid = row.try_get("family_id")?;
-            let mut conn = pool.acquire().await?;
-            revoke_family(&mut conn, family).await?;
+            let mut tx = pool.begin().await?;
+            revoke_family(&mut tx, family).await?;
+            tx.commit().await?;
         } else {
             let id: Uuid = row.try_get("id")?;
             sqlx::query("UPDATE penfii.oauth_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")

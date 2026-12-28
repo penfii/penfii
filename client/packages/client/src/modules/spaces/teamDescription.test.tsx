@@ -34,7 +34,7 @@ describe('Team description as the short Markdown field (PFI-106)', () => {
     expect((box as HTMLTextAreaElement).value).toBe('Plain **text** stays')
     fireEvent.input(box, { target: { value: 'We build *the* platform\n\n- one\n- two' } })
     fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
-    await waitFor(() => expect(api.updateTeam).toHaveBeenCalledWith('w', 't1', { name: 'Platform', description: 'We build *the* platform\n\n- one\n- two' }))
+    await waitFor(() => expect(api.updateTeam).toHaveBeenCalledWith('w', 't1', { description: 'We build *the* platform\n\n- one\n- two', expected: { description: 'Plain **text** stays' } }))
   })
 
   it('clears an empty description to null', async () => {
@@ -42,7 +42,7 @@ describe('Team description as the short Markdown field (PFI-106)', () => {
     const box = await editor()
     fireEvent.input(box, { target: { value: '   ' } })
     fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
-    await waitFor(() => expect(api.updateTeam).toHaveBeenCalledWith('w', 't1', { name: 'Platform', description: null }))
+    await waitFor(() => expect(api.updateTeam).toHaveBeenCalledWith('w', 't1', { description: null, expected: { description: 'old' } }))
   })
 
   it('says it is over the 2000-character limit and does not save', async () => {
@@ -50,7 +50,7 @@ describe('Team description as the short Markdown field (PFI-106)', () => {
     const box = await editor()
     expect(document.querySelector('.short-count'), 'a technical guard: no count while within it').toBeNull()
     fireEvent.input(box, { target: { value: '가'.repeat(2001) } })
-    expect(document.querySelector('.short-count')?.textContent).toBe('2001 of 2000 characters · 1 over the limit, so it cannot be saved. Shorten it by 1.')
+    expect(document.querySelector('.short-count')?.textContent).toBe('2,001 of 2,000 characters · 1 over the limit, so it cannot be saved. Shorten it by 1.')
     expect((screen.getByRole('button', { name: /^Save/ }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.input(box, { target: { value: '가'.repeat(2000) } })
     await waitFor(() => expect((screen.getByRole('button', { name: /^Save/ }) as HTMLButtonElement).disabled).toBe(false))

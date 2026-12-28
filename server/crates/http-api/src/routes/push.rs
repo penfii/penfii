@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{Actor, Body};
+use crate::extract::{Actor, Body, Session};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -60,7 +60,7 @@ struct SubscribeBody {
 
 async fn subscribe(
     State(state): State<AppState>,
-    Actor(user_id): Actor,
+    Session(session): Session,
     Body(body): Body<SubscribeBody>,
 ) -> Result<Response, ApiError> {
     if state.push.is_none() {
@@ -72,7 +72,8 @@ async fn subscribe(
     }
     let saved = penfii_core::push::subscribe(
         &state.pool,
-        user_id,
+        session.user.id,
+        session.id,
         penfii_core::push::NewSubscription {
             endpoint: &body.endpoint,
             p256dh: &body.keys.p256dh,

@@ -417,7 +417,9 @@ impl FromRequestParts<AppState> for Actor {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        Ok(Self(current_user(state, &parts.headers).await?.id))
+        let user = current_user(state, &parts.headers).await?.id;
+        crate::turns::enter(parts, user).await?;
+        Ok(Self(user))
     }
 }
 
@@ -451,17 +453,6 @@ impl FromRequestParts<AppState> for SocketActor {
     }
 }
 
-/// The signed-in person's profile.
-pub struct CurrentUser(pub User);
-
-impl FromRequestParts<AppState> for CurrentUser {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        Ok(Self(current_user(state, &parts.headers).await?))
-    }
-}
-
 /// The signed-in session itself, for routes that look at how or when it signed in.
 pub struct Session(pub identity::AuthSession);
 
@@ -469,7 +460,9 @@ impl FromRequestParts<AppState> for Session {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        Ok(Self(current_session(state, &parts.headers).await?))
+        let session = current_session(state, &parts.headers).await?;
+        crate::turns::enter(parts, session.user.id).await?;
+        Ok(Self(session))
     }
 }
 
@@ -490,7 +483,10 @@ impl OptionalFromRequestParts<AppState> for Session {
             identity::authenticate_session(&state.pool, &token).await
         };
         match found {
-            Ok(session) => Ok(Some(Self(session))),
+            Ok(session) => {
+                crate::turns::enter(parts, session.user.id).await?;
+                Ok(Some(Self(session)))
+            }
             Err(CoreError::Unauthenticated) => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -507,6 +503,7 @@ impl FromRequestParts<AppState> for RecentActor {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let session = current_session(state, &parts.headers).await?;
         identity::require_recent_authentication(&state.pool, &session).await?;
+        crate::turns::enter(parts, session.user.id).await?;
         Ok(Self(session.user.id))
     }
 }

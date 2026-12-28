@@ -110,11 +110,14 @@ async fn authorization_server_metadata(Mcp(ctx): Mcp) -> Response {
 fn oauth_error(error: oauth::OAuthError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST);
     let code = error.error;
-    failed(
-        no_store((status, Json(error.body())).into_response()),
-        Stage::Auth,
-        code,
-    )
+    let mut response = (status, Json(error.body())).into_response();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        // Registrations are counted over an hour.
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(3600));
+    }
+    failed(no_store(response), Stage::Auth, code)
 }
 
 fn error_page(message: &str) -> Response {
@@ -321,9 +324,13 @@ pub struct RevokeForm {
 }
 
 async fn revoke(State(state): State<AppState>, _: Mcp, Form(form): Form<RevokeForm>) -> Response {
-    if let Some(token) = form.token.as_deref() {
-        // RFC 7009: the answer never says whether the token existed.
-        let _ = oauth::server::revoke_token(&state.pool, token).await;
+    // RFC 7009: the answer never says whether the token existed. A revocation that failed is not answered as done
+    // (§2.2.1): the client keeps the token and asks again.
+    if let Some(token) = form.token.as_deref()
+        && let Err(error) = oauth::server::revoke_token(&state.pool, token).await
+    {
+        tracing::error!(?error, "oauth revocation failed");
+        return oauth_error(oauth::OAuthError::unavailable());
     }
     no_store(StatusCode::OK.into_response())
 }
@@ -463,6 +470,8 @@ async fn mcp_post(
     Mcp(ctx): Mcp,
     request_id: Option<Extension<RequestId>>,
     headers: HeaderMap,
+    // Of the address only `toolsets` is read; a token in it is never looked at.
+    crate::extract::Q(address): crate::extract::Q<Vec<(String, String)>>,
     RawBytes(body): RawBytes,
 ) -> Response {
     // The id the server made for this request; the layer that makes it is outside every route.
@@ -544,6 +553,10 @@ async fn mcp_post(
         protocol_version: header_text(&headers, "mcp-protocol-version"),
         method: header_text(&headers, "mcp-method"),
         name: header_text(&headers, "mcp-name"),
+        toolsets: address
+            .into_iter()
+            .filter_map(|(key, value)| (key == "toolsets").then_some(value))
+            .collect(),
     };
     let trace = penfii_mcp::Trace {
         request_id: request_id.to_string(),
@@ -570,10 +583,20 @@ async fn mcp_post(
             Some(_) => {}
         }
     }
+    let wait = (status == StatusCode::TOO_MANY_REQUESTS).then(|| {
+        body.as_ref()
+            .and_then(|body| body["error"]["data"]["retryAfterSeconds"].as_u64())
+            .unwrap_or(1)
+    });
     let mut response = match body {
         Some(body) => (status, Json(body)).into_response(),
         None => status.into_response(),
     };
+    if let Some(seconds) = wait {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    }
     if let Some(challenge) = reply.challenge
         && let Ok(value) = HeaderValue::from_str(&challenge)
     {

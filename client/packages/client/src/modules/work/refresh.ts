@@ -1,7 +1,7 @@
 import type { Query, QueryClient } from '@tanstack/react-query'
 import type { Ticket } from '@penfii/contracts'
-import { queryKeys } from '../../queryKeys'
-import { invalidateNoted } from './ownWrites'
+import { queryKeys } from '../../data/queryKeys'
+import { invalidateNoted } from '../../data/ownWrites'
 
 /** What the feed says kind of change a Ticket had. Comments and files change what a Ticket's tabs show, not the Ticket. */
 const COMMENT_KINDS = new Set(['ticket.commented', 'ticket.comment_edited', 'ticket.comment_deleted'])

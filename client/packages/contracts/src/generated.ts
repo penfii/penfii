@@ -111,7 +111,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke the session cookie */
+        /**
+         * Revoke the session cookie
+         * @description Ends the session of the cookie and the Web Push subscription of its browser, and clears the cookie. With `sessionId` it does so only when the cookie is that session, still live or already revoked: a sign-out that could not reach the server is finished later without touching a session made since. For any other session it answers 204 and leaves the cookie alone (no `Set-Cookie`).
+         */
         post: {
             parameters: {
                 query?: never;
@@ -122,10 +125,24 @@ export interface paths {
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        sessionId?: string;
+                    };
+                };
+            };
             responses: {
                 /** @description cleared */
                 204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description the body is not the optional `{sessionId}` object */
+                400: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -385,8 +402,13 @@ export interface paths {
         /** Profile photo of a person who shares a workspace with the caller */
         get: {
             parameters: {
-                query?: never;
-                header?: never;
+                query?: {
+                    /** @description The person's avatarRevision. When it is the current one the answer may be cached for a day (immutable). */
+                    v?: number;
+                };
+                header?: {
+                    "If-None-Match"?: string;
+                };
                 path: {
                     id: string;
                 };
@@ -397,9 +419,30 @@ export interface paths {
                 /** @description image bytes */
                 200: {
                     headers: {
+                        /** @description "a{avatarRevision}" */
+                        ETag?: string;
+                        "Cache-Control"?: string;
+                        /** @description Cookie */
+                        Vary?: string;
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description The caller has this version already (If-None-Match). */
+                304: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description A query parameter that is not known or not a number. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
                 };
                 /** @description Not available: no photo, or a person who shares no Workspace with the caller. */
                 404: {
@@ -949,7 +992,7 @@ export interface paths {
         };
         options?: never;
         head?: never;
-        /** Rename a department or move it under another. Workspace owner or admin only. */
+        /** Rename a department or move it under another. Workspace owner or admin only. Leaving `parentId` out moves the department to the top level, as null does. */
         patch: {
             parameters: {
                 query?: never;
@@ -963,6 +1006,12 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /** @description The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before. */
+                        expected?: {
+                            name?: string;
+                            /** Format: uuid */
+                            parentId?: string | null;
+                        };
                         name: string;
                         /** Format: uuid */
                         parentId?: string | null;
@@ -977,6 +1026,15 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Department"];
+                    };
+                };
+                /** @description version_conflict: a value named in `expected` was changed since it was read */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
                     };
                 };
                 503: components["responses"]["DbUnavailable"];
@@ -1142,6 +1200,11 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /** @description The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before. */
+                        expected?: {
+                            name?: string;
+                            timeZone?: string;
+                        };
                         name?: string;
                         timeZone?: string;
                     };
@@ -1170,6 +1233,15 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description version_conflict: a value named in `expected` was changed since it was read */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
                 };
                 503: components["responses"]["DbUnavailable"];
             };
@@ -1206,6 +1278,11 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /** @description The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before. */
+                        expected?: {
+                            name?: string;
+                            description?: string | null;
+                        };
                         name?: string;
                         description?: string | null;
                     };
@@ -1241,6 +1318,15 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description version_conflict: a value named in `expected` was changed since it was read */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
                 };
                 503: components["responses"]["DbUnavailable"];
             };
@@ -6152,6 +6238,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -6254,6 +6341,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -6325,6 +6413,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -6407,6 +6496,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -6563,6 +6653,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -6707,6 +6798,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -6812,6 +6904,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -6907,6 +7000,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -6996,6 +7090,7 @@ export interface paths {
                 /** @description rate_limited */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content: {
@@ -8071,6 +8166,7 @@ export interface paths {
                 /** @description rate limited, or too many open subscription streams for this grant */
                 429: {
                     headers: {
+                        "Retry-After": components["headers"]["RetryAfter"];
                         [name: string]: unknown;
                     };
                     content?: never;
@@ -8872,6 +8968,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{id}/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the Workspace's files take
+         * @description Owners and admins only (403 for anyone else). Finished uploads and removed files whose object is not deleted yet, each counted once: used in a Doc before a Ticket before a message, then those nothing uses. Sizes are the uploaded bytes; the database and the disks are the server operator's (`admin-cli storage-report`).
+         */
+        get: operations["getWorkspaceStorage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{id}/ticket-trash": {
         parameters: {
             query?: never;
@@ -9228,6 +9344,1049 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        PrefixCheck: {
+            suggestion: string | null;
+            prefix: components["schemas"]["PrefixStatus"] | null;
+        };
+        PrefixStatus: {
+            value: string;
+            valid: boolean;
+            available: boolean;
+        };
+        DraftItem: {
+            /** Format: uuid */
+            id: string;
+            contextKind: string;
+            /** Format: uuid */
+            contextId: string;
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: uuid */
+            threadRootId: string | null;
+            title: string | null;
+            /** Format: uuid */
+            projectId: string | null;
+            preview: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        FavoriteItem: components["schemas"]["SavedRef"] & {
+            /** Format: int64 */
+            position: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: uuid */
+            folderId: string | null;
+        };
+        SavedRef: {
+            kind: string;
+            /** Format: uuid */
+            targetId: string;
+            available: boolean;
+            title: string | null;
+            subtitle: string | null;
+            /** Format: uuid */
+            projectId: string | null;
+            /** Format: uuid */
+            teamId: string | null;
+            viewTarget: string | null;
+            layout: string | null;
+            /** Format: uuid */
+            conversationId: string | null;
+            /** Format: uuid */
+            threadRootId: string | null;
+            /** Format: uuid */
+            messageId: string | null;
+            place?: components["schemas"]["MessagePlace"];
+        };
+        MessagePlace: {
+            kind: string;
+            name: string | null;
+            thread: boolean;
+        };
+        LaterItem: components["schemas"]["SavedRef"] & {
+            /** Format: uuid */
+            id: string;
+            note: string | null;
+            state: string;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            reminder: components["schemas"]["ReminderInfo"] | null;
+        };
+        ReminderInfo: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            dueAt: string;
+            timeZone: string;
+            state: string;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            firedAt: string | null;
+        };
+        OrganizationDirectory: {
+            organization: components["schemas"]["DirectoryOrganization"];
+            members: components["schemas"]["DirectoryPerson"][];
+        };
+        DirectoryOrganization: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            timeZone: string;
+            /** Format: int64 */
+            memberCount: number;
+        };
+        DirectoryPerson: {
+            /** Format: uuid */
+            id: string;
+            displayName: string;
+            username: string | null;
+            email: string;
+            /** Format: uuid */
+            organizationId: string;
+            organizationName: string;
+            affiliation: string[];
+        };
+        FileObject: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            generation: number;
+            filename: string;
+            /** Format: int64 */
+            byteSize: number;
+            mime: string | null;
+            state: string;
+        };
+        FavoriteFolder: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            position: number;
+        };
+        PushSubscription: {
+            /** Format: uuid */
+            id: string;
+            endpoint: string;
+            label: string | null;
+            userAgent: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            lastSuccessAt: string | null;
+            /** Format: date-time */
+            lastFailureAt: string | null;
+        };
+        WatchSubscription: {
+            targetKind: string;
+            /** Format: uuid */
+            targetId: string;
+            mode: string;
+            watching: boolean;
+            /** Format: int64 */
+            version: number;
+        };
+        InboxPage: {
+            items: components["schemas"]["InboxItem"][];
+            nextCursor: string | null;
+            /** Format: int64 */
+            unreadCount: number;
+            unreadCapped: boolean;
+        };
+        InboxItem: {
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            state: string;
+            /** Format: date-time */
+            snoozedUntil: string | null;
+            /** Format: date-time */
+            archivedAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: int64 */
+            version: number;
+            /** @description Who did it, as the kind of the item has it. */
+            actor: Record<string, never> | null;
+            /** @description What the item is about; its fields depend on `kind`. */
+            subject: Record<string, never>;
+            /** @description The values of the item's sentence; its fields depend on `kind`. */
+            params: Record<string, never>;
+            /** @description Where the item leads; its fields depend on `kind`. */
+            link: Record<string, never>;
+            place?: components["schemas"]["MessagePlace"];
+        };
+        NotificationPreferences: components["schemas"]["NotificationSettings"] & {
+            /** Format: int64 */
+            version: number;
+            dndActive: boolean;
+        };
+        NotificationSettings: {
+            level: string;
+            dnd: components["schemas"]["DoNotDisturb"];
+            /** @description Stored settings for senders outside the service, as they were saved. */
+            external: Record<string, never>;
+        };
+        DoNotDisturb: {
+            enabled: boolean;
+            schedule: components["schemas"]["DoNotDisturbSchedule"] | null;
+            /** Format: date-time */
+            snoozeUntil: string | null;
+        };
+        DoNotDisturbSchedule: {
+            days: number[];
+            start: string;
+            end: string;
+            timeZone: string;
+        };
+        ProjectPermissionMember: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            role: string;
+            /** @enum {string} */
+            source: "DIRECT";
+            canWaiveDependencies: boolean;
+            canManagePins: boolean;
+            designatable: boolean;
+        };
+        ProjectPermissions: {
+            members: components["schemas"]["ProjectPermissionMember"][];
+            viaGroups: {
+                /** Format: uuid */
+                groupId: string;
+                name: string;
+                role: string;
+                /** Format: int64 */
+                memberCount: number;
+            }[];
+            teams: {
+                /** Format: uuid */
+                teamId: string;
+                name: string;
+                role: string | null;
+                /** Format: int64 */
+                memberCount: number;
+                /** Format: date-time */
+                archivedAt: string | null;
+            }[];
+            capabilities: string[];
+            recentChanges: {
+                /** Format: date-time */
+                at: string;
+                actorName: string | null;
+                userName: string | null;
+                /** @description As recorded with the change. */
+                userId: unknown;
+                /** @description As recorded with the change. */
+                before: unknown;
+                /** @description As recorded with the change. */
+                after: unknown;
+            }[];
+        };
+        ProjectDesignation: {
+            /** Format: uuid */
+            userId: string;
+            canWaiveDependencies: boolean;
+            canManagePins: boolean;
+        };
+        InboxCommandResult: {
+            /** Format: uuid */
+            id: string;
+            state: string;
+            /** Format: date-time */
+            snoozedUntil: string | null;
+            /** Format: date-time */
+            archivedAt: string | null;
+            /** Format: int64 */
+            version: number;
+        };
+        ChangedCount: {
+            /** Format: int64 */
+            changed: number;
+        };
+        VapidPublicKey: {
+            configured: boolean;
+            publicKey: string | null;
+        };
+        PushSubscriptionList: {
+            items: components["schemas"]["PushSubscription"][];
+        };
+        WatchSubscriptionList: {
+            items: components["schemas"]["WatchSubscription"][];
+        };
+        MutedChannels: {
+            channelIds: string[];
+        };
+        ChannelMute: {
+            /** Format: uuid */
+            channelId: string;
+            muted: boolean;
+        };
+        FavoriteFolderList: {
+            items: components["schemas"]["FavoriteFolder"][];
+        };
+        FavoriteFolderDeleted: {
+            /** Format: int64 */
+            movedToTopLevel: number;
+        };
+        ProjectView: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            projectId: string | null;
+            targetKind: string;
+            /** Format: uuid */
+            teamId: string | null;
+            name: string;
+            layout: string;
+            scope: string;
+            /** Format: uuid */
+            ownerId: string;
+            /** @description The saved View definition as stored: filter, group, sort and display. An older version of it is still read. */
+            definition: Record<string, never>;
+            /** Format: uuid */
+            missingLabelGroupId?: string;
+            missingPlanningIds?: string[];
+            /** Format: int64 */
+            version: number;
+            canEdit: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        SprintClosePreview: {
+            /** Format: uuid */
+            sprintId: string;
+            /** Format: int64 */
+            sprintVersion: number;
+            done: components["schemas"]["TicketRef"][];
+            canceled: components["schemas"]["TicketRef"][];
+            unfinished: components["schemas"]["TicketRef"][];
+            targets: components["schemas"]["SprintTarget"][];
+            /** Format: uuid */
+            defaultTargetId: string | null;
+        };
+        SprintTarget: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            state: string;
+            /** Format: date */
+            startsOn: string;
+        };
+        SprintResults: {
+            sprint: components["schemas"]["Sprint"];
+            /** Format: int64 */
+            baselineCount: number | null;
+            /** Format: date-time */
+            baselineRecordedAt: string | null;
+            results: components["schemas"]["SprintResult"][];
+        };
+        SprintResult: {
+            ticket: components["schemas"]["TicketRef"];
+            outcome: string | null;
+            carriedTo: components["schemas"]["SprintTarget"] | null;
+            carriedFrom: components["schemas"]["SprintTarget"] | null;
+            needsNextAssignment: boolean;
+            inBaseline: boolean;
+            /** Format: date-time */
+            assignedAt: string;
+            /** Format: date-time */
+            endedAt: string | null;
+        };
+        ProjectPins: {
+            canManage: boolean;
+            pins: components["schemas"]["PinItem"][];
+        };
+        PinItem: {
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            title: string;
+            url: string | null;
+            ticket: components["schemas"]["TicketRef"] | null;
+            doc: components["schemas"]["DocRef"] | null;
+            /** Format: int64 */
+            position: number;
+            /** Format: uuid */
+            pinnedBy: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        DocRef: {
+            /** Format: uuid */
+            id: string;
+            title: string;
+        };
+        TicketDependencies: {
+            /** Format: uuid */
+            ticketId: string;
+            blockedBy: components["schemas"]["DependencyEdge"][];
+            blocks: components["schemas"]["DependencyEdge"][];
+            related: components["schemas"]["DependencyEdge"][];
+            canEdit: boolean;
+            canWaive: boolean;
+        };
+        DependencyEdge: {
+            /** Format: uuid */
+            id: string;
+            ticket: components["schemas"]["TicketRef"];
+            stateName: string;
+            stateCategory: string;
+            satisfied: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            kind: string;
+            waived: boolean;
+            waiveReason: string | null;
+            predecessorCanceled: boolean;
+            needsReview: boolean;
+        };
+        DocPage: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            workspaceId: string;
+            /** Format: uuid */
+            projectId: string | null;
+            /** Format: uuid */
+            parentId: string | null;
+            title: string;
+            /** @enum {string} */
+            visibility: "WORKSPACE" | "PROJECT" | "RESTRICTED";
+            /** Format: uuid */
+            scopeProjectId: string | null;
+            /** Format: uuid */
+            scopeTeamId: string | null;
+            position: number;
+            contentMd: string;
+            /** Format: int64 */
+            revisionNo: number;
+            /** Format: int64 */
+            createdRevisionNo?: number;
+            fullWidth: boolean;
+            latestVersionNo: number | null;
+            hasUnversionedChanges: boolean;
+            /** Format: date-time */
+            materializedAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: uuid */
+            updatedBy: string | null;
+            /** Format: uuid */
+            createdBy: string;
+            /** @enum {string|null} */
+            myRole: "MANAGER" | "EDITOR" | "VIEWER" | null;
+            rights: {
+                edit: boolean;
+                manage: boolean;
+            };
+            trash?: components["schemas"]["DocTrash"];
+        };
+        DocTrash: {
+            /** Format: date-time */
+            trashedAt: string | null;
+            trashedBy: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+            } | null;
+            canRestore: boolean;
+            canPurge: boolean;
+            /** @enum {string|null} */
+            restoreBlocked: "project_archived" | null;
+            /** Format: int64 */
+            restorePages: number;
+            restoreTo: {
+                /** Format: uuid */
+                parentId: string | null;
+                title: string | null;
+            } | null;
+            needsPlace: boolean;
+            purgeAt: null;
+        };
+        DocNode: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            parentId: string | null;
+            title: string;
+            position: number;
+            /** @enum {string} */
+            visibility: "WORKSPACE" | "PROJECT" | "RESTRICTED";
+            /** Format: uuid */
+            projectId: string | null;
+            /** Format: date-time */
+            updatedAt: string;
+            rights: {
+                edit: boolean;
+                manage: boolean;
+            };
+        };
+        DocTree: {
+            nodes: components["schemas"]["DocNode"][];
+        };
+        DocMovePlan: {
+            /** Format: int64 */
+            pages: number;
+            /** Format: uuid */
+            fromProjectId: string | null;
+            /** Format: uuid */
+            toProjectId: string | null;
+            changesProject: boolean;
+            /** Format: uuid */
+            newParentId: string | null;
+        };
+        DocMovePreview: {
+            ok: boolean;
+            plan?: components["schemas"]["DocMovePlan"];
+            code?: string;
+            message?: string;
+        };
+        DocMoved: {
+            ok: boolean;
+            plan: components["schemas"]["DocMovePlan"];
+        };
+        DocOk: {
+            ok: boolean;
+        };
+        DocParticipant: {
+            /** Format: uuid */
+            userId: string;
+            name: string;
+            /** @enum {string} */
+            role: "MANAGER" | "EDITOR" | "VIEWER";
+        };
+        DocComment: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            pageId: string;
+            /** Format: uuid */
+            authorId: string;
+            authorName: string;
+            bodyMd: string;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            editedAt: string | null;
+            attachments?: components["schemas"]["MessageAttachment"][];
+        };
+        DocCommentPage: {
+            items: components["schemas"]["DocComment"][];
+            nextCursor: string | null;
+        };
+        DocTemplate: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            createdBy: string;
+            /** Format: int64 */
+            version: number;
+        };
+        TicketReference: {
+            /** @enum {string} */
+            sourceKind: "DOC";
+            /** Format: uuid */
+            sourceId: string;
+            title: string;
+            context: {
+                /** Format: uuid */
+                projectId: string | null;
+                parentTitlePath?: string[];
+            };
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        TicketReferencePage: {
+            items: components["schemas"]["TicketReference"][];
+            nextCursor: string | null;
+        };
+        DocBackrefItem: {
+            /** @enum {string} */
+            sourceKind: "DOC" | "TICKET";
+            key?: string;
+            /** Format: uuid */
+            sourceId: string;
+            title: string;
+            context: {
+                /** Format: uuid */
+                projectId: string | null;
+                parentTitlePath?: string[];
+            };
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        DocBackrefPage: {
+            items: components["schemas"]["DocBackrefItem"][];
+            nextCursor: string | null;
+            /** Format: int64 */
+            count: number;
+        };
+        DocRecentItem: {
+            /** Format: uuid */
+            docId: string;
+            title: string;
+            /** Format: uuid */
+            projectId: string | null;
+            projectName: string | null;
+            path: {
+                /** Format: uuid */
+                id: string;
+                title: string;
+            }[];
+            pathTruncated: boolean;
+            /** Format: date-time */
+            lastAt: string;
+            kinds: {
+                /** @enum {string} */
+                kind: "VIEWED" | "EDITED" | "COMMENTED";
+                /** Format: date-time */
+                at: string;
+            }[];
+        };
+        DocRecentPage: {
+            items: components["schemas"]["DocRecentItem"][];
+            nextCursor: string | null;
+            recording: boolean;
+        };
+        DocHomeProject: {
+            /** Format: uuid */
+            projectId: string;
+            name: string;
+            /** Format: int64 */
+            docCount: number;
+            latest: {
+                /** Format: uuid */
+                docId: string;
+                title: string;
+                /** Format: date-time */
+                at: string;
+            } | null;
+            keyDocs: {
+                /** Format: uuid */
+                pinId: string;
+                /** Format: uuid */
+                docId: string;
+                title: string;
+            }[];
+        };
+        DocHome: {
+            projects: components["schemas"]["DocHomeProject"][];
+            unassigned: {
+                /** Format: int64 */
+                docCount: number;
+                latest: {
+                    /** Format: uuid */
+                    docId: string;
+                    title: string;
+                    /** Format: date-time */
+                    at: string;
+                } | null;
+            } | null;
+        };
+        WorkflowDefinition: {
+            /** Format: uuid */
+            projectId: string;
+            /** Format: int64 */
+            version: number;
+            /** @enum {string} */
+            mode: "FLEXIBLE" | "CONTROLLED";
+            states: components["schemas"]["WorkflowState"][];
+            transitions: components["schemas"]["WorkflowTransition"][];
+            canManage: boolean;
+            draft: components["schemas"]["WorkflowDraft"] | null;
+        };
+        WorkflowTransition: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            fromStatusId: string | null;
+            /** Format: uuid */
+            toStatusId: string;
+            typeIds: string[] | null;
+            hierarchyKinds: string[] | null;
+            rules: components["schemas"]["WorkflowRule"][];
+            position: number;
+        };
+        WorkflowDraft: {
+            /** Format: int64 */
+            baseVersion: number;
+            body: components["schemas"]["WorkflowDraftBody"];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        WorkflowDraftBody: {
+            /** @enum {string} */
+            mode: "FLEXIBLE" | "CONTROLLED";
+            transitions: components["schemas"]["WorkflowDraftTransition"][];
+        };
+        WorkflowDraftTransition: {
+            /** Format: uuid */
+            id: string | null;
+            name: string;
+            /** Format: uuid */
+            fromStatusId: string | null;
+            /** Format: uuid */
+            toStatusId: string;
+            typeIds: string[] | null;
+            hierarchyKinds: string[] | null;
+            rules: components["schemas"]["WorkflowRule"][];
+        };
+        WorkflowValidation: {
+            /** Format: int64 */
+            version: number;
+            valid: boolean;
+            errors: components["schemas"]["WorkflowIssue"][];
+            warnings: components["schemas"]["WorkflowWarning"][];
+            impact: components["schemas"]["WorkflowImpact"];
+        };
+        WorkflowIssue: {
+            code: string;
+            message: string;
+            /** Format: int64 */
+            transitionIndex: number | null;
+            /** Format: int64 */
+            ruleIndex: number | null;
+        };
+        WorkflowWarning: {
+            code: string;
+            message: string;
+            /** @description What the warning is about; its fields depend on `code`. */
+            details: Record<string, never>;
+        };
+        WorkflowImpact: {
+            /** Format: int64 */
+            added: number;
+            /** Format: int64 */
+            removed: number;
+            /** Format: int64 */
+            changed: number;
+            states: components["schemas"]["WorkflowStateImpact"][];
+        };
+        WorkflowStateImpact: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            tickets: number;
+            /** Format: int64 */
+            pathsOutBefore: number;
+            /** Format: int64 */
+            pathsOutAfter: number;
+        };
+        /** @description One rule of a transition, as read. */
+        WorkflowRule: {
+            /** @enum {string} */
+            kind: "ROLE";
+            atLeast: string;
+        } | {
+            /** @enum {string} */
+            kind: "USERS";
+            userIds: string[];
+        } | {
+            /** @enum {string} */
+            kind: "ASSIGNEE";
+        } | {
+            /** @enum {string} */
+            kind: "CREATOR";
+        } | {
+            /** @enum {string} */
+            kind: "REQUESTER";
+        } | {
+            /** @enum {string} */
+            kind: "INPUT";
+            fields: string[];
+            reason: boolean;
+            comment: boolean;
+        } | {
+            /** @enum {string} */
+            kind: "FIELD";
+            field: string;
+            op: string;
+            value: unknown;
+        } | {
+            /** @enum {string} */
+            kind: "WAS_IN_STATE";
+            /** Format: uuid */
+            statusId: string;
+            negate: boolean;
+        } | {
+            /** @enum {string} */
+            kind: "CHILDREN_FINISHED";
+        } | {
+            /** @enum {string} */
+            kind: "NO_OPEN_BLOCKERS";
+        };
+        WorkflowStateChanged: {
+            /** Format: int64 */
+            version: number;
+            state: components["schemas"]["WorkflowState"];
+        };
+        WorkflowVersion: {
+            /** Format: int64 */
+            version: number;
+        };
+        TicketComment: {
+            /** Format: int64 */
+            version: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            ticketId: string;
+            /** Format: uuid */
+            authorId: string;
+            authorName: string | null;
+            bodyMd: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            editedAt: string | null;
+            attachments: components["schemas"]["TicketAttachment"][];
+            canEdit: boolean;
+            canDelete: boolean;
+        };
+        FieldChange: {
+            field: string;
+            /** @description The value before, as a person reads it: a string, a list of strings, or null. */
+            from: unknown;
+            /** @description The value after, in the same form as `from`. */
+            to: unknown;
+        };
+        TicketActivity: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            ticketId: string;
+            /** Format: int64 */
+            revisionNo: number | null;
+            activityKind: string;
+            /** Format: uuid */
+            actorUserId: string | null;
+            actorName: string | null;
+            /** @description What the entry is about; its fields depend on `activityKind`. */
+            data: Record<string, never>;
+            /** @description The AI app that did it for the person; absent without one. */
+            via?: string;
+            changes: components["schemas"]["FieldChange"][];
+            /** Format: date-time */
+            occurredAt: string;
+        };
+        ActivityPage: {
+            items: components["schemas"]["TicketActivity"][];
+            nextCursor: string | null;
+        };
+        RevisionSummary: {
+            /** Format: int64 */
+            revisionNo: number;
+            /** Format: uuid */
+            actorUserId: string | null;
+            actorName: string | null;
+            /** Format: date-time */
+            recordedAt: string;
+            changedFields: string[];
+            /** Format: int64 */
+            restoreSourceRevisionNo: number | null;
+            /** @description The AI app that did it for the person; absent without one. */
+            via?: string;
+        };
+        RevisionPage: {
+            items: components["schemas"]["RevisionSummary"][];
+            /** Format: int64 */
+            nextBefore: number | null;
+        };
+        RestorableField: {
+            field: string;
+            applicable: boolean;
+            reason: string | null;
+        };
+        RevisionDetail: {
+            /** Format: int64 */
+            revisionNo: number;
+            /** Format: int64 */
+            currentRevisionNo: number;
+            /** Format: uuid */
+            actorUserId: string | null;
+            actorName: string | null;
+            /** Format: date-time */
+            recordedAt: string;
+            /** Format: int64 */
+            restoreSourceRevisionNo: number | null;
+            changesFromPrevious: components["schemas"]["FieldChange"][];
+            changesToCurrent: components["schemas"]["FieldChange"][];
+            restorable: components["schemas"]["RestorableField"][];
+        };
+        TransitionBlocked: {
+            code: string;
+            message: string;
+        };
+        TransitionInputState: {
+            field: string;
+            hasValue: boolean;
+            /** @description The value now, when the field has one that can be shown. */
+            current: unknown;
+        };
+        TransitionOption: {
+            /** Format: uuid */
+            transitionId: string | null;
+            name: string | null;
+            /** Format: uuid */
+            toStatusId: string;
+            allowed: boolean;
+            blocked: components["schemas"]["TransitionBlocked"] | null;
+            inputs: components["schemas"]["TransitionInputState"][];
+            reasonRequired: boolean;
+            commentRequired: boolean;
+        };
+        TransitionOptions: {
+            /** Format: uuid */
+            fromStatusId: string;
+            /** @enum {string} */
+            mode: "FLEXIBLE" | "CONTROLLED";
+            /** Format: int64 */
+            workflowVersion: number;
+            /** Format: int64 */
+            ticketRevisionNo: number;
+            options: components["schemas"]["TransitionOption"][];
+        };
+        ProjectMember: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+        };
+        ScopeProject: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            canEdit: boolean;
+        };
+        ScopedTicket: components["schemas"]["Ticket"] & {
+            projectName: string;
+            channelName: string | null;
+            stateName: string;
+            /** @enum {string} */
+            stateCategory: "NOT_STARTED" | "IN_PROGRESS" | "DONE" | "CANCELED";
+            watching: boolean;
+        };
+        ScopeDataset: {
+            projects: components["schemas"]["ScopeProject"][];
+            tickets: components["schemas"]["ScopedTicket"][];
+            truncated: boolean;
+        };
+        BulkItemResult: {
+            /** Format: uuid */
+            ticketId: string;
+            key: string | null;
+            ok: boolean;
+            code: string | null;
+            message: string | null;
+        };
+        BulkResult: {
+            /** Format: int64 */
+            total: number;
+            /** Format: int64 */
+            succeeded: number;
+            /** Format: int64 */
+            failed: number;
+            items: components["schemas"]["BulkItemResult"][];
+        };
+        MoveOption: {
+            /** Format: uuid */
+            id: string | null;
+            name: string;
+        };
+        MoveNeed: {
+            kind: string;
+            /** Format: uuid */
+            sourceId: string | null;
+            name: string;
+            options: components["schemas"]["MoveOption"][];
+            /** Format: uuid */
+            suggested: string | null;
+            ticketKeys: string[];
+        };
+        MoveLoss: {
+            kind: string;
+            ticketKey: string;
+            name: string | null;
+        };
+        MovedRef: {
+            /** Format: uuid */
+            id: string;
+            oldKey: string;
+            newKey: string;
+            title: string;
+        };
+        MoveTicketResult: {
+            dryRun: boolean;
+            /** Format: uuid */
+            sourceProjectId: string;
+            /** Format: uuid */
+            targetProjectId: string;
+            tickets: components["schemas"]["MovedRef"][];
+            needs: components["schemas"]["MoveNeed"][];
+            loss: components["schemas"]["MoveLoss"][];
+            notes: string[];
+            ticket: components["schemas"]["Ticket"] | null;
+        };
+        DocActivityItem: {
+            /** @enum {string} */
+            kind: "CREATED" | "EDITED" | "COMMENTED" | "VERSION";
+            /** Format: uuid */
+            docId: string;
+            title: string;
+            /** Format: uuid */
+            projectId: string | null;
+            projectName: string | null;
+            /** Format: uuid */
+            actorId: string | null;
+            actorName: string | null;
+            /** Format: date-time */
+            at: string;
+            /** Format: date-time */
+            firstAt: string;
+            count: number;
+            detail: {
+                /** Format: uuid */
+                commentId?: string;
+                versionNo?: number;
+            };
+            /** @description The AI app it was done through; null without one, and once the call is no longer logged (365 days by default). */
+            via: string | null;
+        };
+        DocActivity: {
+            items: components["schemas"]["DocActivityItem"][];
+            nextCursor: string | null;
+        };
+        DocVersionSummary: {
+            versionNo: number;
+            title: string;
+            sourceRevisionNo: number;
+            /** Format: uuid */
+            createdBy: string;
+            createdByName: string;
+            /** Format: date-time */
+            createdAt: string;
+            isCurrent: boolean;
+            /** @description The AI app it was done through; null without one, and once the call is no longer logged (365 days by default). */
+            via: string | null;
+        };
+        DocVersionList: {
+            items: components["schemas"]["DocVersionSummary"][];
+            nextBefore: number | null;
+        };
         PlanningDeletePreview: {
             /** Format: int64 */
             version: number;
@@ -9313,7 +10472,9 @@ export interface components {
             actionKind: string;
             state: string;
             errorCode: string | null;
+            /** @description The action's parameters as the rule wrote them: their shape depends on the action. */
             paramsResolved: unknown;
+            /** @description What the action reports it made: the shape depends on the action. */
             resultRefs: unknown;
             /** @description The step names a ticket or channel the viewer may not read: paramsResolved is null and resultRefs is empty. */
             masked?: boolean;
@@ -9321,6 +10482,7 @@ export interface components {
         AutomationRunDetail: {
             run: components["schemas"]["AutomationRunSummary"];
             steps: components["schemas"]["AutomationRunStep"][];
+            /** @description The rule's own condition tree with what each part found. */
             conditionResult: unknown;
             canRetry: boolean;
         };
@@ -9334,13 +10496,16 @@ export interface components {
         };
         AutomationExampleEvent: {
             field: string;
+            /** @description The values the example event changes, by the field's name. */
             before?: unknown;
+            /** @description The values the example event changes, by the field's name. */
             after?: unknown;
         };
         AutomationPreviewAction: {
             branch: number;
             stepNo: number;
             kind: string;
+            /** @description The action's parameters: their shape depends on the action. */
             params: unknown;
             problem: string | null;
         };
@@ -9351,6 +10516,8 @@ export interface components {
             branches: unknown[];
             actions: components["schemas"]["AutomationPreviewAction"][];
             note: string | null;
+            /** @description Which sentence `note` is; absent without a note or for one with no code. */
+            noteCode?: string;
         };
         AutomationManualRule: {
             /** Format: uuid */
@@ -9476,6 +10643,12 @@ export interface components {
             pointer: string;
             code: string;
             message: string;
+            /** @description Which sentence `message` is. A client shows its own text for a code it knows and `message` for one it does not. */
+            textCode?: string;
+            /** @description The values in the sentence, by name. */
+            textValues?: {
+                [key: string]: string;
+            };
         };
         AutomationValidation: {
             valid: boolean;
@@ -9809,10 +10982,11 @@ export interface components {
             /** Format: uuid */
             projectId: string;
             name: string;
-            category: string;
+            /** @enum {string} */
+            category: "NOT_STARTED" | "IN_PROGRESS" | "DONE" | "CANCELED";
             position: number;
             isInitial: boolean;
-            wipLimit?: number | null;
+            wipLimit: number | null;
         };
         ProjectPlanning: {
             canManage: boolean;
@@ -9826,19 +11000,20 @@ export interface components {
             projectId: string;
             name: string;
             /** @description The Sprint goal: Markdown, at most 500 characters (markup counts). */
-            goal?: string | null;
+            goal: string | null;
             state: string;
             /** Format: date */
             startsOn: string;
             /** Format: date */
             endsOn: string;
+            /** Format: int64 */
             version: number;
             /** Format: date-time */
-            startedAt?: string | null;
+            startedAt: string | null;
             /** Format: date-time */
-            endedAt?: string | null;
-            timeZone?: string;
-            estimateUnit?: string;
+            endedAt: string | null;
+            timeZone: string;
+            estimateUnit: string;
         };
         Milestone: {
             /** Format: uuid */
@@ -9867,6 +11042,32 @@ export interface components {
         /** @description What `GET /v1/me` returns: the person (every field of `User`) and `accessVersion`, the version of what they may read. It is a digest of the access counters of every Workspace the person belongs to, opaque and only to be compared for equality. The user socket's `user.ready` frame carries the version at the time the socket opened (`accessVersion`); the same value means nothing that decides what the person may read or write changed between the two, so what a client read after this response is still right. A frame without it means the version could not be read: read what depends on access again. */
         Me: components["schemas"]["User"] & {
             accessVersion: string;
+            /**
+             * Format: uuid
+             * @description The web session that asked. Present only in an answer to a session cookie.
+             */
+            sessionId?: string;
+        };
+        WorkspaceStorage: {
+            /** Format: date-time */
+            measuredAt: string;
+            files: {
+                totalCount: number;
+                totalBytes: number;
+                byUse: {
+                    /** @enum {string} */
+                    use: "MESSAGE" | "TICKET" | "DOC" | "UNBOUND" | "REMOVED_PENDING";
+                    count: number;
+                    bytes: number;
+                }[];
+            };
+            limits: {
+                fileMaxBytes: number | null;
+                messageFileMaxCount: number | null;
+                messageFileMaxBytes: number | null;
+                ticketTrashDays: number | null;
+                spaceCleanupDays: number | null;
+            };
         };
         User: {
             /** Format: uuid */
@@ -9883,6 +11084,8 @@ export interface components {
             /** Format: date-time */
             statusClearAt?: string | null;
             hasAvatar?: boolean;
+            /** Format: int64 */
+            avatarRevision?: number;
         };
         WorkspacePerson: {
             /** Format: uuid */
@@ -9898,6 +11101,11 @@ export interface components {
             /** Format: date-time */
             statusClearAt?: string | null;
             hasAvatar: boolean;
+            /**
+             * Format: int64
+             * @description Version of the profile photo; grows with every upload and removal.
+             */
+            avatarRevision?: number;
             teams: {
                 /** Format: uuid */
                 id: string;
@@ -9907,6 +11115,8 @@ export interface components {
         ServerInfo: {
             /** @constant */
             apiVersion: "penfii.chat.v1";
+            /** @description The address an AI app connects to; present only when the MCP gateway is on. */
+            mcpUrl?: string;
             features: string[];
             limits: {
                 messageBodyMaxBytes?: number | null;
@@ -9916,12 +11126,12 @@ export interface components {
         };
         Workspace: {
             /** Format: uuid */
-            id?: string;
-            name?: string;
-            timeZone?: string;
-            role?: string;
+            id: string;
+            name: string;
+            timeZone: string;
+            role: string;
             /** Format: date-time */
-            createdAt?: string;
+            createdAt: string;
         };
         Invitation: {
             /** Format: uuid */
@@ -9949,10 +11159,10 @@ export interface components {
             /** @description True when this answer is for a re-issued invitation: a new link and expiry for an open one, and the previous link stopped working. Inviting an address that already has a valid open invitation is refused (409 `invitation_open`) instead. */
             reissued: boolean;
             /**
-             * @description The e-mail delivery of the link, separate from the invitation itself. NOT_CONFIGURED: the server sends no e-mail (copy the link). FAILED never means the invitation failed; the link works.
+             * @description The e-mail delivery of the link, separate from the invitation itself. NOT_CONFIGURED: the server sends no e-mail (copy the link). PENDING: the mail server has not answered yet; the send goes on and the invitation list shows the result. FAILED never means the invitation failed; the link works.
              * @enum {string}
              */
-            emailStatus: "NOT_CONFIGURED" | "SENT" | "FAILED";
+            emailStatus: "NOT_CONFIGURED" | "SENT" | "FAILED" | "PENDING";
             /** @description A fixed short phrase saying why a FAILED delivery failed. Present only with FAILED. */
             emailError?: string;
         };
@@ -9983,24 +11193,24 @@ export interface components {
             mySources: ("DIRECT" | "GROUP" | "TEAM")[];
         };
         AcceptInvitation: {
-            user?: components["schemas"]["User"];
+            user: components["schemas"]["User"];
             /** Format: uuid */
-            workspaceId?: string;
+            workspaceId: string;
             /** @description Present when the invitation named a Team: JOINED, or ARCHIVED / GONE / ALREADY_MEMBER / SELF_PROMOTION (Workspace only). */
             team?: components["schemas"]["InvitationTeamOutcome"];
         };
         Team: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            workspaceId?: string;
-            name?: string;
+            workspaceId: string;
+            name: string;
             /** Format: date-time */
-            archivedAt?: string | null;
+            archivedAt: string | null;
             /** @description Optional Markdown; empty is null. The server refuses more than 2000 characters (markup counts). Markdown (the write contract of `mdbody`: no NUL, well-formed `penfii:` links); stored as sent. Text typed before this release was escaped once by `admin-cli migrate` so it still shows as typed. */
-            description?: string | null;
+            description: string | null;
             /** Format: uuid */
-            departmentId?: string | null;
+            departmentId: string | null;
         };
         Department: {
             /** Format: uuid */
@@ -10014,154 +11224,154 @@ export interface components {
         };
         Project: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            workspaceId?: string;
+            workspaceId: string;
             /** @description Fixed Ticket Key prefix, upper case, for example PFI. */
-            ticketPrefix?: string;
-            name?: string;
-            estimateUnit?: string;
+            ticketPrefix: string;
+            name: string;
+            estimateUnit: string;
             /** Format: date-time */
-            archivedAt?: string | null;
+            archivedAt: string | null;
             /**
              * Format: uuid
              * @description Who archived it (a Workspace member's id; read the name from the member list). Null when it is not archived.
              */
-            archivedBy?: string | null;
+            archivedBy: string | null;
             /** Format: date-time */
-            createdAt?: string;
-            teamIds?: string[];
+            createdAt: string;
+            teamIds: string[];
             /** @description Whether the person asking takes part in the Project (a Project grant or a linked Team). Every Workspace member sees the Project in the list; only participants can open it. */
-            participating?: boolean;
+            participating: boolean;
             /** @description Whether the person asking manages the Project (is a Project admin): settings, workflow, trash, channels. */
-            canManage?: boolean;
+            canManage: boolean;
             /** @description Whether the person asking may create and edit Tickets in the Project (Project editor or admin of a Project that is not archived). A viewer takes part and reads only; nobody edits an archived Project. */
-            canEdit?: boolean;
+            canEdit: boolean;
             /** @description For a Project the person does not take part in and that has any: up to three contactable Project admins to ask (display name and avatar only), so a list row needs no request of its own. Absent otherwise. */
             joinContacts?: components["schemas"]["ProjectJoinContacts"];
         };
         Channel: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            workspaceId?: string;
-            name?: string;
-            description?: string | null;
-            topic?: string | null;
+            workspaceId: string;
+            name: string;
+            description: string | null;
+            topic: string | null;
             /** @enum {string} */
-            visibility?: "PUBLIC" | "PRIVATE";
+            visibility: "PUBLIC" | "PRIVATE";
             /** Format: uuid */
-            teamId?: string | null;
+            teamId: string | null;
             /** Format: uuid */
-            projectId?: string | null;
-            allowMemberInvites?: boolean;
+            projectId: string | null;
+            allowMemberInvites: boolean;
             /** Format: date-time */
-            archivedAt?: string | null;
+            archivedAt: string | null;
             /**
              * Format: uuid
              * @description Who archived it (a Workspace member's id; read the name from the member list). Null when it is not archived.
              */
-            archivedBy?: string | null;
-            role?: string | null;
+            archivedBy: string | null;
+            role: string | null;
             /** Format: int64 */
-            unreadCount?: number;
+            unreadCount: number;
         };
         DirectMessage: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            workspaceId?: string;
-            userIds?: string[];
+            workspaceId: string;
+            userIds: string[];
             /** Format: date-time */
-            createdAt?: string;
-            lastMessageSeq?: number;
-            lastChangeSeq?: number;
+            createdAt: string;
+            lastMessageSeq: number;
+            lastChangeSeq: number;
             /** @description Other members, for the sidebar. Empty on a create response; the space query fills it. */
-            peers?: components["schemas"]["ConversationPeer"][];
-            lastMessagePreview?: string | null;
+            peers: components["schemas"]["ConversationPeer"][];
+            lastMessagePreview: string | null;
             /** Format: date-time */
-            lastMessageAt?: string | null;
+            lastMessageAt: string | null;
             /** Format: int64 */
-            unreadCount?: number;
+            unreadCount: number;
         };
         Space: {
-            teams?: components["schemas"]["Team"][];
-            projects?: components["schemas"]["Project"][];
-            channels?: components["schemas"]["Channel"][];
-            dms?: components["schemas"]["DirectMessage"][];
+            teams: components["schemas"]["Team"][];
+            projects: components["schemas"]["Project"][];
+            channels: components["schemas"]["Channel"][];
+            dms: components["schemas"]["DirectMessage"][];
         };
         ReadState: {
-            generation?: number;
-            readThroughSeq?: number;
-            manualUnreadFromSeq?: number | null;
+            generation: number;
+            readThroughSeq: number;
+            manualUnreadFromSeq: number | null;
         };
         Conversation: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            workspaceId?: string;
+            workspaceId: string;
             /** @enum {string} */
-            kind?: "CHANNEL" | "DM";
-            lastMessageSeq?: number;
-            lastChangeSeq?: number;
-            replayFloorSeq?: number;
+            kind: "CHANNEL" | "DM";
+            lastMessageSeq: number;
+            lastChangeSeq: number;
+            replayFloorSeq: number;
             /** Format: date-time */
-            createdAt?: string;
-            channel?: components["schemas"]["Channel"] | null;
-            memberIds?: string[];
-            read?: components["schemas"]["ReadState"];
+            createdAt: string;
+            channel: components["schemas"]["Channel"] | null;
+            memberIds: string[];
+            read: components["schemas"]["ReadState"];
         };
         Reaction: {
-            emoji?: string;
-            userIds?: string[];
+            emoji: string;
+            userIds: string[];
         };
         Message: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            conversationId?: string;
-            streamSeq?: number;
+            conversationId: string;
+            streamSeq: number;
             /** Format: uuid */
-            authorId?: string;
-            authorDisplayName?: string;
+            authorId: string;
+            authorDisplayName: string;
             /**
              * @description HUMAN for a person, INTEGRATION for an incoming-webhook actor.
              * @enum {string}
              */
-            authorKind?: "HUMAN" | "INTEGRATION";
+            authorKind: "HUMAN" | "INTEGRATION";
             /** Format: uuid */
-            threadRootId?: string | null;
+            threadRootId: string | null;
             /** Format: uuid */
-            replyToId?: string | null;
-            version?: number;
+            replyToId: string | null;
+            version: number;
             /** @description Markdown text of the message; null when deleted (see docs/api.md#markdown). */
-            bodyMd?: string | null;
-            deleted?: boolean;
+            bodyMd: string | null;
+            deleted: boolean;
             /** Format: date-time */
-            createdAt?: string;
+            createdAt: string;
             /** Format: date-time */
-            editedAt?: string | null;
+            editedAt: string | null;
             /**
              * Format: int64
              * @description Replies whose thread root is this message. Zero on replies themselves.
              */
-            replyCount?: number;
+            replyCount: number;
             /**
              * Format: date-time
              * @description When the newest of those replies was written; null when there is none.
              */
-            lastReplyAt?: string | null;
-            reactions?: components["schemas"]["Reaction"][];
-            attachments?: components["schemas"]["MessageAttachment"][];
+            lastReplyAt: string | null;
+            reactions: components["schemas"]["Reaction"][];
+            attachments: components["schemas"]["MessageAttachment"][];
         };
         MessageVersion: {
-            version?: number;
+            version: number;
             /** @description Markdown text of this version; empty only for a deleted tombstone. */
-            bodyMd?: string;
+            bodyMd: string;
             /** Format: uuid */
-            changedBy?: string;
+            changedBy: string;
             /** Format: date-time */
-            recordedAt?: string;
+            recordedAt: string;
         };
         ChildCandidateParent: {
             /** Format: uuid */
@@ -10233,40 +11443,41 @@ export interface components {
         };
         MessageHistory: {
             /** Format: uuid */
-            messageId?: string;
-            versions?: components["schemas"]["MessageVersion"][];
+            messageId: string;
+            versions: components["schemas"]["MessageVersion"][];
         };
         ReactionState: {
             /** Format: uuid */
-            messageId?: string;
-            emoji?: string;
-            userIds?: string[];
+            messageId: string;
+            emoji: string;
+            userIds: string[];
         };
         ConversationChange: {
             /** Format: uuid */
-            conversationId?: string;
-            changeSeq?: number;
+            conversationId: string;
+            changeSeq: number;
             /** Format: uuid */
-            messageId?: string;
-            messageVersion?: number | null;
-            changeKind?: string;
+            messageId: string;
+            messageVersion: number | null;
+            changeKind: string;
             /** Format: date-time */
-            occurredAt?: string;
+            occurredAt: string;
         };
         Draft: {
             /** Format: uuid */
-            id?: string;
-            contextKind?: string;
+            id: string;
+            contextKind: string;
             /** Format: uuid */
-            contextId?: string;
+            contextId: string;
             /** Format: uuid */
-            generation?: string;
-            version?: number;
-            consumedVersion?: number;
-            state?: string;
-            payload?: Record<string, never>;
+            generation: string;
+            version: number;
+            consumedVersion: number;
+            state: string;
+            /** @description Whatever the client keeps of an unsent text: the server does not read it. */
+            payload: Record<string, never>;
             /** Format: date-time */
-            updatedAt?: string;
+            updatedAt: string;
         };
         PublicProfileRequest: {
             displayName: string;
@@ -10337,12 +11548,12 @@ export interface components {
         };
         ChannelMember: {
             /** Format: uuid */
-            userId?: string;
-            displayName?: string;
+            userId: string;
+            displayName: string;
             /** @enum {string} */
-            role?: "MANAGER" | "MEMBER";
+            role: "MANAGER" | "MEMBER";
             /** Format: date-time */
-            joinedAt?: string;
+            joinedAt: string;
         };
         SendMessage: {
             /** @description Markdown text. Limits are UTF-8 bytes (limits.message_body_max_bytes); blank is body_empty unless files are attached. */
@@ -10737,6 +11948,11 @@ export interface components {
              */
             role?: "OWNER" | "ADMIN";
             hasAvatar: boolean;
+            /**
+             * Format: int64
+             * @description Version of the profile photo; grows with every upload and removal.
+             */
+            avatarRevision?: number;
         };
         /** @description The contactable Project admins a Space list carries for a Project the person does not take part in (at most three, directly granted admins first, then by name). */
         ProjectJoinContacts: {
@@ -11036,10 +12252,10 @@ export interface components {
              */
             teamStatus?: "ACTIVE" | "ARCHIVED" | "GONE" | null;
             /**
-             * @description The last e-mail delivery of the link; null when none was recorded (an invitation from before e-mail delivery existed). It never changes status.
+             * @description The last e-mail delivery of the link; PENDING while it is being sent; a send whose result was never recorded reads as FAILED after 150 s; null when none was recorded (an invitation from before e-mail delivery existed). It never changes status.
              * @enum {string|null}
              */
-            emailStatus?: "NOT_CONFIGURED" | "SENT" | "FAILED" | null;
+            emailStatus?: "NOT_CONFIGURED" | "SENT" | "FAILED" | "PENDING" | null;
             /** Format: date-time */
             emailAttemptedAt?: string | null;
             /** @description A fixed short phrase saying why a FAILED delivery failed. */
@@ -11067,6 +12283,7 @@ export interface components {
             targetKind?: string | null;
             /** Format: uuid */
             targetId?: string | null;
+            /** @description What one action records about itself: the keys differ by action code. */
             data: {
                 [key: string]: unknown;
             };
@@ -11166,6 +12383,19 @@ export interface components {
             projectName?: string | null;
         };
         Readiness: {
+            /** @description The event receipts behind `checks.workers`; absent when the process keeps no reading. */
+            receipts?: {
+                /** @description Null when nothing is waiting. */
+                oldestWaitingSeconds: number | null;
+                /** @description Receipts a consumer gave up on. */
+                dead: number;
+                /** Format: date-time */
+                takenAt: string;
+                consumers: {
+                    consumer: string;
+                    oldestWaitingSeconds: number;
+                }[];
+            };
             /** @description The last comparison of the document counts of the search index with PostgreSQL, made every 10 minutes; absent when there is none. It does not change `status`. */
             searchIndex?: {
                 /** Format: date-time */
@@ -11190,6 +12420,11 @@ export interface components {
                  * @enum {string}
                  */
                 storage?: "ok" | "unavailable" | "disabled";
+                /**
+                 * @description How far the event consumers are behind; absent when the process keeps no reading. `degraded` marks the instance degraded.
+                 * @enum {string}
+                 */
+                workers?: "ok" | "degraded" | "unknown";
             };
         };
         /** @description A file attached to a Ticket's body (commentId null) or to one of its comments. Readable by whoever can open the live Ticket; download through /v1/attachments/{id}/content. */
@@ -11252,12 +12487,22 @@ export interface components {
             role: "MANAGER" | "MEMBER";
         };
         TeamMemberRole: {
+            /**
+             * @description The role the client had read; null: none (PFI-239). A role changed since is refused with 409 version_conflict. Absent compares nothing.
+             * @enum {string|null}
+             */
+            expectedRole?: "MANAGER" | "MEMBER" | null;
             /** @enum {string} */
             role: "MANAGER" | "MEMBER";
         };
         /** @enum {string} */
         ProjectRole: "ADMIN" | "EDITOR" | "VIEWER";
         ProjectRoleBody: {
+            /**
+             * @description The role the client had read; null: none (PFI-239). A role changed since is refused with 409 version_conflict. Absent compares nothing.
+             * @enum {string|null}
+             */
+            expectedRole?: "ADMIN" | "EDITOR" | "VIEWER" | null;
             role: components["schemas"]["ProjectRole"];
         };
         ProjectTeamRoleBody: {
@@ -11273,19 +12518,19 @@ export interface components {
         };
         Webhook: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            channelId?: string;
-            name?: string;
-            authMode?: string;
+            channelId: string;
+            name: string;
+            authMode: string;
             /** Format: uuid */
-            actorId?: string;
-            actorDisplayName?: string;
-            revoked?: boolean;
+            actorId: string;
+            actorDisplayName: string;
+            revoked: boolean;
             /** Format: date-time */
-            createdAt?: string;
+            createdAt: string;
             /** Format: date-time */
-            rotatedAt?: string | null;
+            rotatedAt: string | null;
         };
         WebhookCreated: {
             webhook: components["schemas"]["Webhook"];
@@ -11377,7 +12622,10 @@ export interface components {
         Client: "1";
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description Seconds to wait before asking again, at least 1. */
+        RetryAfter: number;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -11585,6 +12833,7 @@ export interface operations {
             /** @description rate_limited */
             429: {
                 headers: {
+                    "Retry-After": components["headers"]["RetryAfter"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -11655,9 +12904,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["User"];
                 };
             };
             /** @description Invalid */
@@ -12630,9 +13877,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkflowDefinition"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -12665,9 +13910,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkflowDraft"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -12719,9 +13962,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkflowValidation"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -12755,9 +13996,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkflowDefinition"];
                 };
             };
             /** @description workflow_version_conflict (with the current definition) or workflow_warnings_unacknowledged */
@@ -12814,12 +14053,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkflowStateChanged"];
                 };
             };
-            /** @description Workflow version conflict */
+            /** @description Workflow version conflict, or the name is another live State's (409 state_name_taken; case and surrounding spaces ignored) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12853,9 +14090,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkflowVersion"];
                 };
             };
             /** @description validation (`expectedWorkflowVersion` is missing or not a number) */
@@ -12916,12 +14151,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkflowStateChanged"];
                 };
             };
-            /** @description Workflow version conflict */
+            /** @description Workflow version conflict, or the name is another live State's (409 state_name_taken; case and surrounding spaces ignored) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13010,9 +14243,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["Ticket"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -13127,9 +14358,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["TicketActivity"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -13310,9 +14539,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RevisionPage"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -13335,9 +14562,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["TicketComment"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -13369,12 +14594,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        bodyMd: string;
-                        version: number;
-                    } & {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TicketComment"];
                 };
             };
             /** @description A file is already attached (file_attached) */
@@ -13555,9 +14775,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["TicketLabel"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -13587,9 +14805,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TicketLabel"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14174,9 +15390,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RevisionDetail"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14202,9 +15416,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ActivityPage"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14229,9 +15441,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TransitionOptions"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14774,9 +15984,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["Ticket"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14799,9 +16007,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ProjectMember"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14824,9 +16030,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["TicketType"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14885,9 +16089,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PrefixCheck"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14994,9 +16196,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ProjectView"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -15038,9 +16238,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ProjectView"];
                 };
             };
             /** @description Invalid definition */
@@ -15152,9 +16350,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ProjectView"];
                 };
             };
             /** @description Not allowed */
@@ -15210,9 +16406,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TicketDependencies"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -15250,9 +16444,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TicketDependencies"];
                 };
             };
             /** @description Same-project, hierarchy or visibility rule */
@@ -15974,9 +17166,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TicketDependencies"];
                 };
             };
             /** @description A reason is required */
@@ -16040,9 +17230,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TicketDependencies"];
                 };
             };
             /** @description A Project admin, or an editor designated with canWaiveDependencies, of the successor's Project */
@@ -16090,9 +17278,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ProjectView"][];
                 };
             };
             /** @description validation: targetKind is required; teamId goes with TEAM. */
@@ -16141,9 +17327,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ProjectView"];
                 };
             };
             /** @description Invalid definition: Board, State group, or Project-bound ids in a wide scope */
@@ -16205,9 +17389,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ScopeDataset"];
                 };
             };
             /** @description Invalid scope or lens */
@@ -16296,9 +17478,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["BulkResult"];
                 };
             };
             /** @description No Tickets, more than 100, or an unknown change type */
@@ -16343,9 +17523,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SprintClosePreview"];
                 };
             };
             /** @description Project admin required */
@@ -16390,9 +17568,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SprintResults"];
                 };
             };
             /** @description Not found */
@@ -16426,9 +17602,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["FavoriteItem"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -16463,9 +17637,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FavoriteItem"];
                 };
             };
             /** @description Unknown kind */
@@ -16534,9 +17706,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["FavoriteItem"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -16561,9 +17731,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["LaterItem"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -16596,9 +17764,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["LaterItem"];
                 };
             };
             /** @description Unknown kind */
@@ -16685,9 +17851,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["LaterItem"];
                 };
             };
             /** @description version_conflict or later_exists */
@@ -16721,9 +17885,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ProjectPins"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -16757,9 +17919,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ProjectPins"];
                 };
             };
             /** @description Exactly one of ticketId, docId (a key doc: a page in this Project that the caller may read) or an http(s) url */
@@ -16923,9 +18083,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["DraftItem"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -16956,9 +18114,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ProjectDesignation"];
                 };
             };
             /** @description The member is not directly an editor of the Project */
@@ -17082,9 +18238,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["InboxPage"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17116,9 +18270,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["InboxCommandResult"];
                 };
             };
             /** @description Not the caller's item */
@@ -17165,9 +18317,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ChangedCount"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17190,9 +18340,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17215,9 +18363,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             /** @description Not visible to the caller */
@@ -17249,9 +18395,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             /** @description Not visible to the caller */
@@ -17283,9 +18427,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17308,9 +18450,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             /** @description Not visible to the caller */
@@ -17342,9 +18482,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             /** @description Not visible to the caller */
@@ -17376,9 +18514,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17401,9 +18537,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             /** @description Not visible to the caller */
@@ -17435,9 +18569,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscription"];
                 };
             };
             /** @description Not visible to the caller */
@@ -17471,9 +18603,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WatchSubscriptionList"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17494,9 +18624,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["NotificationPreferences"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17537,9 +18665,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["NotificationPreferences"];
                 };
             };
             /** @description version_conflict */
@@ -17569,9 +18695,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MutedChannels"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17592,9 +18716,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["VapidPublicKey"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17615,9 +18737,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PushSubscriptionList"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17652,9 +18772,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PushSubscription"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -17971,9 +19089,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ChannelMute"];
                 };
             };
             /** @description Not visible */
@@ -18005,9 +19121,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ChannelMute"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -18038,9 +19152,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReminderInfo"];
                 };
             };
             /** @description Past time, more than a year ahead, or unknown time zone */
@@ -18120,9 +19232,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ProjectPermissions"];
                 };
             };
             /** @description Not a Project admin */
@@ -18163,9 +19273,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FavoriteFolderList"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -18194,9 +19302,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FavoriteFolder"];
                 };
             };
             /** @description Bad name */
@@ -18264,9 +19370,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FavoriteFolderDeleted"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -18295,9 +19399,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FavoriteFolder"];
                 };
             };
             /** @description folder_name_taken */
@@ -18444,9 +19546,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FileObject"];
                 };
             };
             /** @description The size does not match what the upload was started with, or is outside the limit */
@@ -18557,9 +19657,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FileObject"];
                 };
             };
             /** @description Invalid */
@@ -18725,9 +19823,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["OrganizationDirectory"];
                 };
             };
             /** @description Not found */
@@ -18754,6 +19850,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before. */
+                    expected?: {
+                        description?: string | null;
+                    };
                     /** @enum {string} */
                     visibility?: "PUBLIC" | "PRIVATE";
                     description?: string;
@@ -18768,9 +19868,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["Channel"];
                 };
             };
             /** @description Channel manager required */
@@ -18784,6 +19882,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description version_conflict: a value named in `expected` was changed since it was read */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18818,9 +19925,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FileObject"];
                 };
             };
             /** @description Invalid */
@@ -18854,9 +19959,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocTree"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -18965,11 +20068,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        contentMd: string;
-                    } & {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocPage"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19041,9 +20140,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocPage"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19460,9 +20557,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocMovePreview"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19517,9 +20612,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocMoved"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19681,9 +20774,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocPage"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19733,9 +20824,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["DocParticipant"][];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19785,9 +20874,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["DocParticipant"][];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19840,9 +20927,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocCommentPage"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19883,12 +20968,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        bodyMd: string;
-                        version: number;
-                    } & {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocComment"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -20007,9 +21087,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocOk"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -20041,9 +21119,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["DocTemplate"][];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -20074,9 +21150,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocTemplate"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -20315,6 +21389,7 @@ export interface operations {
             /** @description Rate limited */
             429: {
                 headers: {
+                    "Retry-After": components["headers"]["RetryAfter"];
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -20443,9 +21518,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocBackrefPage"];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -20471,9 +21544,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TicketReferencePage"];
                 };
             };
             /** @description The Ticket is not available to the caller */
@@ -20831,9 +21902,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocVersionList"];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -20872,9 +21941,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocVersionSummary"];
                 };
             };
             /** @description No edit right */
@@ -20934,10 +22001,8 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
+                    "application/json": components["schemas"]["DocVersionSummary"] & {
                         contentMd: string;
-                    } & {
-                        [key: string]: unknown;
                     };
                 };
             };
@@ -21180,6 +22245,7 @@ export interface operations {
             /** @description rate_limited */
             429: {
                 headers: {
+                    "Retry-After": components["headers"]["RetryAfter"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -21251,6 +22317,7 @@ export interface operations {
             /** @description rate_limited */
             429: {
                 headers: {
+                    "Retry-After": components["headers"]["RetryAfter"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -21327,6 +22394,7 @@ export interface operations {
             /** @description rate_limited */
             429: {
                 headers: {
+                    "Retry-After": components["headers"]["RetryAfter"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -22210,9 +23278,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocHome"];
                 };
             };
             /** @description unauthenticated */
@@ -22258,9 +23324,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocRecentPage"];
                 };
             };
             /** @description unauthenticated */
@@ -22306,9 +23370,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocActivity"];
                 };
             };
             /** @description unauthenticated */
@@ -22867,9 +23929,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ProjectPins"];
                 };
             };
             /** @description unauthenticated */
@@ -22971,9 +24031,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DocOk"];
                 };
             };
             /** @description unauthenticated */
@@ -24150,6 +25208,50 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    getWorkspaceStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description measured now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceStorage"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an owner or admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not a member of this Workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     listWorkspaceTicketTrash: {
         parameters: {
             query?: {
@@ -25236,9 +26338,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ProjectMember"][];
                 };
             };
             /** @description unauthenticated */
@@ -25528,6 +26628,7 @@ export interface operations {
             /** @description rate_limited: more than 60 posts a minute for this webhook, or repeated authentication failures from one address; the body carries retryAfterSeconds */
             429: {
                 headers: {
+                    "Retry-After": components["headers"]["RetryAfter"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -25584,9 +26685,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MoveTicketResult"];
                 };
             };
             /** @description same_project, version_conflict, channel_restricted */

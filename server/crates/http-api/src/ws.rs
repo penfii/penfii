@@ -1,5 +1,6 @@
 //! Live conversation changes. Read cursors are not published on this stream.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::extract::Path;
@@ -8,10 +9,10 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use futures_util::{SinkExt, StreamExt};
+use penfii_contracts::ServerFrame;
 use penfii_core::platform::{ChangeNotice, WriteId};
 use penfii_core::{CoreError, conversation, identity, work};
 use serde::Deserialize;
-use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
@@ -101,11 +102,8 @@ impl SessionWatch {
         S: SinkExt<Message> + Unpin,
     {
         self.check(sink).await?;
-        send_json(
-            sink,
-            &json!({"v":1,"type":"heartbeat","heartbeatSec":self.heartbeat_sec}),
-        )
-        .await
+        let heartbeat_sec = self.heartbeat_sec;
+        send_frame(sink, &ServerFrame::Heartbeat { heartbeat_sec }).await
     }
 
     /// Whether the session is over.
@@ -190,6 +188,22 @@ struct Hello {
     after_change_seq: i64,
 }
 
+/// Holds one open socket in the count until the handler ends, however it ends.
+struct OpenSocket(std::sync::Arc<AtomicUsize>);
+
+impl OpenSocket {
+    fn count(open: &std::sync::Arc<AtomicUsize>) -> Self {
+        open.fetch_add(1, Ordering::Relaxed);
+        Self(open.clone())
+    }
+}
+
+impl Drop for OpenSocket {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// What a client may send on an event socket: a hello naming what it wants (a conversation id, a change
 /// number) and pings. A few hundred bytes; the library default is 64 MiB per message.
 const EVENT_SOCKET_MAX_MESSAGE: usize = 8 * 1024;
@@ -204,12 +218,14 @@ pub(crate) async fn ws(
 ) -> Result<axum::response::Response, ApiError> {
     // A conversation this person may not open is answered inside the socket (4404), not with an HTTP 404: a browser shows
     // a refused handshake as an error and cannot read its status, so it would retry and ask again with a failed request.
-    let gone = match conversation::readable_head(&state.pool, user_id, query.conversation_id).await
-    {
-        Ok(_) => false,
-        Err(CoreError::NotFound | CoreError::Forbidden(_)) => true,
-        Err(error) => return Err(error.into()),
-    };
+    let gone =
+        match conversation::queries::readable_head(&state.pool, user_id, query.conversation_id)
+            .await
+        {
+            Ok(_) => false,
+            Err(CoreError::NotFound | CoreError::Forbidden(_)) => true,
+            Err(error) => return Err(error.into()),
+        };
     let watch = SessionWatch::new(&state, &headers).await;
     let upgrade = upgrade
         .max_message_size(EVENT_SOCKET_MAX_MESSAGE)
@@ -251,6 +267,7 @@ async fn handle_project(
     user_id: Uuid,
     project_id: Uuid,
 ) {
+    let _open = OpenSocket::count(&state.open_sockets);
     let (mut sink, mut stream) = socket.split();
     let mut rx = state.changes.subscribe();
     let hello = match tokio::time::timeout(Duration::from_secs(30), next_text(&mut stream)).await {
@@ -290,9 +307,13 @@ async fn handle_project(
     // the Project again when it cannot (a position the feed does not know, or too far behind).
     if after > 0 {
         if after > head || after < feed.floor || feed.truncated {
-            if send_json(
+            if send_frame(
                 &mut sink,
-                &json!({"v":1,"type":"project.resync_required","projectId":project_id}),
+                &ServerFrame::ProjectResyncRequired {
+                    project_id,
+                    change_seq: None,
+                    write_id: None,
+                },
             )
             .await
             .is_err()
@@ -328,18 +349,26 @@ async fn handle_project(
                 if !seen {
                     continue;
                 }
-                let frame = json!({"v":1,"type":"project.ticket.change","projectId":project_id,"ticketId":change.ticket_id,"ticketRevisionNo":change.ticket_revision_no,"changeKind":change.change_kind,"changeSeq":change.change_seq});
-                if send_json(&mut sink, &frame).await.is_err() {
+                let frame = ServerFrame::ProjectTicketChange {
+                    project_id,
+                    ticket_id: change.ticket_id,
+                    ticket_revision_no: change.ticket_revision_no,
+                    change_kind: change.change_kind.clone(),
+                    change_seq: change.change_seq,
+                    write_id: None,
+                };
+                if send_frame(&mut sink, &frame).await.is_err() {
                     return;
                 }
             }
         }
     }
-    let _ = send_json(
-        &mut sink,
-        &json!({"v":1,"type":"project.ready","projectId":project_id,"headSeq":head,"heartbeatSec":watch.heartbeat_sec}),
-    )
-    .await;
+    let ready = ServerFrame::ProjectReady {
+        project_id,
+        head_seq: head,
+        heartbeat_sec: watch.heartbeat_sec,
+    };
+    let _ = send_frame(&mut sink, &ready).await;
     loop {
         tokio::select! {
             incoming=stream.next()=>match incoming {Some(Ok(Message::Ping(payload)))=>{if sink.send(Message::Pong(payload)).await.is_err(){return;}},Some(Ok(Message::Close(_)))|None=>return,Some(Err(_))=>return,_=>{}},
@@ -348,7 +377,8 @@ async fn handle_project(
                 let event = match event {
                     Ok(event) => event,
                     Err(RecvError::Lagged(_)) => {
-                        let _ = send_json(&mut sink, &json!({"v":1,"type":"project.resync_required","projectId":project_id})).await;
+                        let frame = ServerFrame::ProjectResyncRequired { project_id, change_seq: None, write_id: None };
+                        let _ = send_frame(&mut sink, &frame).await;
                         return;
                     }
                     Err(RecvError::Closed) => return,
@@ -365,8 +395,8 @@ async fn handle_project(
                         Err(CoreError::NotFound | CoreError::Forbidden(_)) => { close_gone(&mut sink).await; return; }
                         Err(_) => return,
                     }
-                    let frame = json!({"v":1,"type":"project.resync_required","projectId":project_id});
-                    if send_json(&mut sink, &frame).await.is_err() { return; }
+                    let frame = ServerFrame::ProjectResyncRequired { project_id, change_seq: None, write_id: None };
+                    if send_frame(&mut sink, &frame).await.is_err() { return; }
                     continue;
                 }
                 match event {
@@ -375,8 +405,8 @@ async fn handle_project(
                             // A Ticket of another Project that this Board shows as a Mirror card: the card reads the
                             // source, so the Board is read again (only for a viewer who may see that card).
                             if work::mirror::shown_on_board(&state.pool, project_id, ticket_id, user_id).await.unwrap_or(false) {
-                                let frame = json!({"v":1,"type":"project.resync_required","projectId":project_id});
-                                if send_json(&mut sink, &frame).await.is_err() { return; }
+                                let frame = ServerFrame::ProjectResyncRequired { project_id, change_seq: None, write_id: None };
+                                if send_frame(&mut sink, &frame).await.is_err() { return; }
                             }
                             continue;
                         }
@@ -388,9 +418,8 @@ async fn handle_project(
                             Ok(false) => continue,
                             Err(_) => return,
                         }
-                        let mut frame = json!({"v":1,"type":"project.ticket.change","projectId":project_id,"ticketId":ticket_id,"ticketRevisionNo":ticket_revision_no,"changeKind":change_kind,"changeSeq":change_seq});
-                        with_write_id(&mut frame, write_id.as_ref(), &watch.token);
-                        if send_json(&mut sink, &frame).await.is_err() { return; }
+                        let frame = ServerFrame::ProjectTicketChange { project_id, ticket_id, ticket_revision_no, change_kind, change_seq, write_id: shown_to(write_id.as_ref(), &watch.token) };
+                        if send_frame(&mut sink, &frame).await.is_err() { return; }
                     }
                     // Many tickets changed at once: the client reads the Board again.
                     ChangeNotice::Project { project_id: event_project, change_seq, write_id } => {
@@ -400,12 +429,10 @@ async fn handle_project(
                             Err(CoreError::NotFound | CoreError::Forbidden(_)) => { close_gone(&mut sink).await; return; }
                             Err(_) => return,
                         }
-                        let mut frame = json!({"v":1,"type":"project.resync_required","projectId":project_id});
                         // A change that took a number in the Project's feed (a Mirror placement) names it, so the client can
                         // move its position past it when it reads the Project again.
-                        if let Some(seq) = change_seq { frame["changeSeq"] = json!(seq); }
-                        with_write_id(&mut frame, write_id.as_ref(), &watch.token);
-                        if send_json(&mut sink, &frame).await.is_err() { return; }
+                        let frame = ServerFrame::ProjectResyncRequired { project_id, change_seq, write_id: shown_to(write_id.as_ref(), &watch.token) };
+                        if send_frame(&mut sink, &frame).await.is_err() { return; }
                     }
                     _ => continue,
                 }
@@ -421,6 +448,7 @@ async fn handle(
     user_id: Uuid,
     conversation_id: Uuid,
 ) {
+    let _open = OpenSocket::count(&state.open_sockets);
     let (mut sink, mut stream) = socket.split();
     let mut rx = state.changes.subscribe();
     let hello = match tokio::time::timeout(Duration::from_secs(30), next_text(&mut stream)).await {
@@ -433,16 +461,17 @@ async fn handle(
     if hello.v != 1 || hello.kind != "hello" {
         return;
     }
-    let head = match conversation::readable_head(&state.pool, user_id, conversation_id).await {
-        Ok(head) => head,
-        Err(CoreError::NotFound | CoreError::Forbidden(_)) => {
-            close_gone(&mut sink).await;
-            return;
-        }
-        Err(_) => return,
-    };
+    let head =
+        match conversation::queries::readable_head(&state.pool, user_id, conversation_id).await {
+            Ok(head) => head,
+            Err(CoreError::NotFound | CoreError::Forbidden(_)) => {
+                close_gone(&mut sink).await;
+                return;
+            }
+            Err(_) => return,
+        };
     if hello.after_change_seq < head.replay_floor_seq {
-        let _ = send_json(&mut sink, &json!({"v": 1, "type": "resync_required"})).await;
+        let _ = send_frame(&mut sink, &ServerFrame::ResyncRequired).await;
         return;
     }
     let Ok(mut after) = replay(
@@ -479,7 +508,7 @@ async fn handle(
                 let event = match event {
                     Ok(event) => event,
                     Err(RecvError::Lagged(_)) => {
-                        let _ = send_json(&mut sink, &json!({"v": 1, "type": "resync_required"})).await;
+                        let _ = send_frame(&mut sink, &ServerFrame::ResyncRequired).await;
                         return;
                     }
                     Err(RecvError::Closed) => return,
@@ -500,7 +529,7 @@ async fn handle(
                 if !access_changed && conversation_change.is_none() {
                     continue;
                 }
-                match conversation::readable_head(&state.pool, user_id, conversation_id).await {
+                match conversation::queries::readable_head(&state.pool, user_id, conversation_id).await {
                     Ok(_) => {}
                     Err(CoreError::NotFound | CoreError::Forbidden(_)) => {
                         close_gone(&mut sink).await;
@@ -522,19 +551,17 @@ async fn handle(
                     if change_seq <= after {
                         continue;
                     }
-                    let _ = send_json(&mut sink, &json!({"v": 1, "type": "resync_required"})).await;
+                    let _ = send_frame(&mut sink, &ServerFrame::ResyncRequired).await;
                     return;
                 }
-                let frame = json!({
-                    "v": 1,
-                    "type": "conversation.change",
-                    "conversationId": event_conversation,
-                    "changeSeq": change_seq,
-                    "messageId": message_id,
-                    "messageVersion": message_version,
-                    "changeKind": change_kind,
-                });
-                if send_json(&mut sink, &frame).await.is_err() {
+                let frame = ServerFrame::ConversationChange {
+                    conversation_id: event_conversation,
+                    change_seq,
+                    message_id,
+                    message_version: Some(message_version),
+                    change_kind,
+                };
+                if send_frame(&mut sink, &frame).await.is_err() {
                     return;
                 }
                 after = change_seq;
@@ -556,7 +583,7 @@ where
     S: SinkExt<Message> + Unpin,
 {
     loop {
-        let page = conversation::list_changes(
+        let page = conversation::queries::list_changes(
             &state.pool,
             user_id,
             conversation_id,
@@ -569,7 +596,7 @@ where
             break;
         }
         for change in &page {
-            send_json(sink, &change_frame(change)).await?;
+            send_frame(sink, &change_frame(change)).await?;
             after = change.change_seq;
         }
         if page.len() < 100 {
@@ -579,16 +606,14 @@ where
     Ok(after)
 }
 
-fn change_frame(change: &penfii_contracts::ConversationChange) -> Value {
-    json!({
-        "v": 1,
-        "type": "conversation.change",
-        "conversationId": change.conversation_id,
-        "changeSeq": change.change_seq,
-        "messageId": change.message_id,
-        "messageVersion": change.message_version,
-        "changeKind": change.change_kind,
-    })
+fn change_frame(change: &penfii_contracts::ConversationChange) -> ServerFrame {
+    ServerFrame::ConversationChange {
+        conversation_id: change.conversation_id,
+        change_seq: change.change_seq,
+        message_id: change.message_id,
+        message_version: change.message_version,
+        change_kind: change.change_kind.clone(),
+    }
 }
 
 async fn next_text<S>(stream: &mut S) -> Option<String>
@@ -606,17 +631,18 @@ where
     None
 }
 
-async fn send_json<S>(sink: &mut S, value: &Value) -> Result<(), ()>
+async fn send_frame<S>(sink: &mut S, frame: &ServerFrame) -> Result<(), ()>
 where
     S: SinkExt<Message> + Unpin,
 {
-    let text = serde_json::to_string(value).map_err(|_| ())?;
+    let text = frame.to_wire().map_err(|_| ())?;
     sink.send(Message::Text(text.into())).await.map_err(|_| ())
 }
 
-/// One socket per signed-in session. It carries "your Inbox changed", "your channels changed" and "unread messages
-/// changed" (with the ids of conversations the person may read) and nothing else; the client then asks the API what
-/// changed, so no content travels on the socket.
+/// One socket per signed-in session. It carries "your Inbox changed", "your channels changed", "unread messages
+/// changed" (with the ids of conversations the person may read), "your work lists changed" and "the Doc tree changed"
+/// (with the Workspace only) and nothing else; the client then asks the API what changed, so no content travels on the
+/// socket.
 pub(crate) async fn user_ws(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -633,42 +659,48 @@ pub(crate) async fn user_ws(
 }
 
 async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch, user_id: Uuid) {
+    let _open = OpenSocket::count(&state.open_sockets);
     let (mut sink, mut stream) = socket.split();
     let mut rx = state.changes.subscribe();
     // The version is read after the subscription: a change that commits after this read is announced on `rx` (an access
     // change ends this socket) or is in the version the next connection reads, and one that committed before it is in this one.
     // When it cannot be read the frame has none, and the client reads everything that depends on access again.
-    let mut ready = json!({"v":1,"type":"user.ready","heartbeatSec":watch.heartbeat_sec});
-    if let Ok(version) = penfii_core::platform::access_version(&state.pool, user_id).await {
-        ready["accessVersion"] = json!(version);
-    }
-    let _ = send_json(&mut sink, &ready).await;
+    let ready = ServerFrame::UserReady {
+        heartbeat_sec: watch.heartbeat_sec,
+        access_version: penfii_core::platform::access_version(&state.pool, user_id)
+            .await
+            .ok(),
+    };
+    let _ = send_frame(&mut sink, &ready).await;
     // Conversations that changed since the last "unread.changed": looked at together, at most once per window, so a busy
     // channel costs one membership check and one frame a Workspace a second. A frame names a Workspace and its changed
     // conversations the person counts and may read at that moment, and no other; when that cannot be said, one frame
     // names neither.
     let mut window = UnreadWindow::default();
+    // Work lists and the Doc tree share the window: one frame of each kind for each Workspace.
+    let mut lists = ListWindow::default();
     let mut workspaces = WorkspaceSet::load(&state.pool, user_id).await;
     let mut flush_at: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
             _ = async { match flush_at { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
                 flush_at = None;
-                let frames = match window.take() {
+                let mut frames = match window.take() {
                     Flush::Nothing => Vec::new(),
                     // Too many to keep: it can no longer be said which changed, so the screen counts everything again.
-                    Flush::Tell => vec![json!({"v":1,"type":"unread.changed"})],
+                    Flush::Tell => vec![UNREAD_ANYWHERE],
                     Flush::Ask(noted) => {
                         let ids: Vec<Uuid> = noted.iter().map(|(id, _)| *id).collect();
-                        match conversation::counted_unread_for(&state.pool, user_id, &ids).await {
+                        match conversation::queries::counted_unread_for(&state.pool, user_id, &ids).await {
                             Ok(counted) => unread_frames(&noted, &counted),
                             // Not knowing is told as a change of anything.
-                            Err(_) => vec![json!({"v":1,"type":"unread.changed"})],
+                            Err(_) => vec![UNREAD_ANYWHERE],
                         }
                     }
                 };
+                frames.extend(list_frames(&state.pool, user_id, lists.take()).await);
                 for frame in frames {
-                    if send_json(&mut sink, &frame).await.is_err() { return; }
+                    if send_frame(&mut sink, &frame).await.is_err() { return; }
                 }
             },
             incoming = stream.next() => match incoming {
@@ -678,12 +710,13 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
             },
             _ = watch.due() => {
                 let Ok(by) = watch.check(&mut sink).await else { return; };
-                let mut beat = json!({"v":1,"type":"user.heartbeat","heartbeatSec":watch.heartbeat_sec});
                 // Without a version when it cannot be read in time: the client learns nothing from this one.
-                if let Ok(Ok(version)) = tokio::time::timeout_at(by, penfii_core::platform::access_version(&state.pool, user_id)).await {
-                    beat["accessVersion"] = json!(version);
-                }
-                if send_json(&mut sink, &beat).await.is_err() { return; }
+                let access_version = tokio::time::timeout_at(by, penfii_core::platform::access_version(&state.pool, user_id))
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                let beat = ServerFrame::UserHeartbeat { heartbeat_sec: watch.heartbeat_sec, access_version };
+                if send_frame(&mut sink, &beat).await.is_err() { return; }
                 // A Workspace joined since (an invitation) is learned here at the latest.
                 if let Ok(loaded) = tokio::time::timeout_at(by, WorkspaceSet::load(&state.pool, user_id)).await {
                     workspaces = loaded;
@@ -691,11 +724,11 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
             },
             event = rx.recv() => match event {
                 Ok(ChangeNotice::Inbox { user_id: target }) if target == user_id => {
-                    if send_json(&mut sink, &json!({"v":1,"type":"inbox.changed"})).await.is_err() { return; }
+                    if send_frame(&mut sink, &ServerFrame::InboxChanged).await.is_err() { return; }
                 }
                 Ok(ChangeNotice::Space { user_id: target }) if target == user_id => {
                     workspaces = WorkspaceSet::load(&state.pool, user_id).await;
-                    if send_json(&mut sink, &json!({"v":1,"type":"space.changed"})).await.is_err() { return; }
+                    if send_frame(&mut sink, &ServerFrame::SpaceChanged).await.is_err() { return; }
                 }
                 Ok(ref event @ ChangeNotice::Session { .. }) if watch.ended_by(event, user_id).await => {
                     close_session(&mut sink).await;
@@ -711,12 +744,27 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
                         flush_at.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(800));
                     }
                 }
+                Ok(ChangeNotice::Work { workspace_id, user_ids }) if user_ids.contains(&user_id) => {
+                    lists.work.insert(workspace_id);
+                    flush_at.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(800));
+                }
+                Ok(ChangeNotice::DocTree { workspace_id, page_ids }) => {
+                    if workspaces.concerns(workspace_id) {
+                        lists.docs.entry(workspace_id).or_default().extend(page_ids.iter().copied());
+                        flush_at.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(800));
+                    }
+                }
                 Ok(_) => {}
                 Err(RecvError::Lagged(_)) => {
-                    // Missed notices of either kind: both screens look again.
+                    // Missed notices of any kind: every screen looks again.
                     workspaces = WorkspaceSet::load(&state.pool, user_id).await;
-                    if send_json(&mut sink, &json!({"v":1,"type":"inbox.changed"})).await.is_err() { return; }
-                    if send_json(&mut sink, &json!({"v":1,"type":"space.changed"})).await.is_err() { return; }
+                    if send_frame(&mut sink, &ServerFrame::InboxChanged).await.is_err() { return; }
+                    if send_frame(&mut sink, &ServerFrame::SpaceChanged).await.is_err() { return; }
+                    for workspace_id in workspaces.ids() {
+                        for frame in [ServerFrame::WorkChanged { workspace_id }, ServerFrame::DocsChanged { workspace_id }] {
+                            if send_frame(&mut sink, &frame).await.is_err() { return; }
+                        }
+                    }
                 }
                 Err(RecvError::Closed) => return,
             }
@@ -724,8 +772,45 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
     }
 }
 
+/// The Work lists and Doc trees that changed since the last frame, by Workspace.
+#[derive(Default)]
+struct ListWindow {
+    work: std::collections::BTreeSet<Uuid>,
+    /// The pages that changed. Not capped: a frame may only be sent after asking whether the person may read one of
+    /// them, or the frame would tell of activity on pages that are hidden from them.
+    docs: std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>,
+}
+
+impl ListWindow {
+    fn take(&mut self) -> Self {
+        std::mem::take(self)
+    }
+}
+
+/// The frames of a window: a Work notice is already for this person; a Doc tree frame needs a page they may read.
+async fn list_frames(pool: &sqlx::PgPool, user_id: Uuid, window: ListWindow) -> Vec<ServerFrame> {
+    let mut frames = Vec::new();
+    for (workspace_id, pages) in window.docs {
+        let pages: Vec<Uuid> = pages.into_iter().collect();
+        // Not knowing is told as a change, as for the unread count.
+        if penfii_core::docs::any_readable(pool, user_id, &pages)
+            .await
+            .unwrap_or(true)
+        {
+            frames.push(ServerFrame::DocsChanged { workspace_id });
+        }
+    }
+    frames.extend(
+        window
+            .work
+            .into_iter()
+            .map(|workspace_id| ServerFrame::WorkChanged { workspace_id }),
+    );
+    frames
+}
+
 /// One "unread.changed" for each Workspace with a counted conversation among those noted.
-fn unread_frames(noted: &[(Uuid, Uuid)], counted: &[Uuid]) -> Vec<Value> {
+fn unread_frames(noted: &[(Uuid, Uuid)], counted: &[Uuid]) -> Vec<ServerFrame> {
     let mut by_workspace = std::collections::BTreeMap::<Uuid, Vec<Uuid>>::new();
     for (conversation_id, workspace_id) in noted {
         if counted.contains(conversation_id) {
@@ -737,11 +822,18 @@ fn unread_frames(noted: &[(Uuid, Uuid)], counted: &[Uuid]) -> Vec<Value> {
     }
     by_workspace
         .into_iter()
-        .map(|(workspace_id, ids)| {
-            json!({"v":1,"type":"unread.changed","workspaceId":workspace_id,"conversationIds":ids})
+        .map(|(workspace_id, ids)| ServerFrame::UnreadChanged {
+            workspace_id: Some(workspace_id),
+            conversation_ids: Some(ids),
         })
         .collect()
 }
+
+/// "unread.changed" without saying where: the screen counts everything again.
+const UNREAD_ANYWHERE: ServerFrame = ServerFrame::UnreadChanged {
+    workspace_id: None,
+    conversation_ids: None,
+};
 
 /// The most conversations one window keeps; past it the window no longer says which changed.
 const UNREAD_WINDOW_CAPACITY: usize = 256;
@@ -795,11 +887,16 @@ struct WorkspaceSet(Option<std::collections::HashSet<Uuid>>);
 impl WorkspaceSet {
     async fn load(pool: &sqlx::PgPool, user_id: Uuid) -> Self {
         Self(
-            conversation::active_workspaces(pool, user_id)
+            conversation::queries::active_workspaces(pool, user_id)
                 .await
                 .ok()
                 .map(|ids| ids.into_iter().collect()),
         )
+    }
+
+    /// The Workspaces known to be the person's.
+    fn ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.0.iter().flatten().copied()
     }
 
     /// Whether a notice of this Workspace can concern the person: only a member's does.
@@ -839,12 +936,16 @@ async fn handle_doc(
     user_id: Uuid,
     page_id: Uuid,
 ) {
+    let _open = OpenSocket::count(&state.open_sockets);
     let (mut sink, mut stream) = socket.split();
     // Subscribed before `doc.ready`: a change committed after the client reads on `doc.ready` reaches `rx`.
     let mut rx = state.changes.subscribe();
-    if send_json(
+    if send_frame(
         &mut sink,
-        &json!({"v":1,"type":"doc.ready","docId":page_id,"heartbeatSec":watch.heartbeat_sec}),
+        &ServerFrame::DocReady {
+            doc_id: page_id,
+            heartbeat_sec: watch.heartbeat_sec,
+        },
     )
     .await
     .is_err()
@@ -867,19 +968,19 @@ async fn handle_doc(
                 Ok(ChangeNotice::Doc { page_id: changed }) if changed == page_id => {
                     match penfii_core::docs::readable(&state.pool, user_id, page_id).await {
                         Ok(true) => {
-                            if send_json(&mut sink, &json!({"v":1,"type":"doc.changed","docId":page_id})).await.is_err() { return; }
+                            if send_frame(&mut sink, &ServerFrame::DocChanged { doc_id: page_id }).await.is_err() { return; }
                         }
                         // Deleted, or this person lost it: one frame with nothing in it (the client asks the API,
                         // which answers 404), then the socket ends. Which of the two it was is not said.
                         Ok(false) => {
-                            let _ = send_json(&mut sink, &json!({"v":1,"type":"doc.gone","docId":page_id})).await;
+                            let _ = send_frame(&mut sink, &ServerFrame::DocGone { doc_id: page_id }).await;
                             // A closing handshake, not a dropped connection: browsers report the latter as an error.
                             let _ = sink.send(Message::Close(Some(CloseFrame { code: 1000, reason: "page gone".into() }))).await;
                             return;
                         }
                         // The database did not answer: the client reads the page, and the socket stays.
                         Err(_) => {
-                            if send_json(&mut sink, &json!({"v":1,"type":"doc.changed","docId":page_id})).await.is_err() { return; }
+                            if send_frame(&mut sink, &ServerFrame::DocChanged { doc_id: page_id }).await.is_err() { return; }
                         }
                     }
                 }
@@ -894,7 +995,7 @@ async fn handle_doc(
                 Ok(_) => {}
                 // Notices were missed: read the page again.
                 Err(RecvError::Lagged(_)) => {
-                    if send_json(&mut sink, &json!({"v":1,"type":"doc.changed","docId":page_id})).await.is_err() { return; }
+                    if send_frame(&mut sink, &ServerFrame::DocChanged { doc_id: page_id }).await.is_err() { return; }
                 }
                 Err(RecvError::Closed) => return,
             }
@@ -902,18 +1003,39 @@ async fn handle_doc(
     }
 }
 
-/// A frame of a change that a write marked `X-Penfii-Write-Id` caused names that mark (`writeId`), so the tab that
-/// wrote it, and read again after the answer, does not read the same again. Only a socket of the session that sent
-/// the write (`session_token`) gets it: every other socket gets the frame without a mark, as for an unmarked write.
-fn with_write_id(frame: &mut serde_json::Value, write_id: Option<&WriteId>, session_token: &str) {
-    let shown = write_id.and_then(|mark| mark.for_session(session_token));
-    if let (Some(id), Some(fields)) = (shown, frame.as_object_mut()) {
-        fields.insert("writeId".to_owned(), serde_json::Value::from(id));
-    }
+/// The mark of a change that a write marked `X-Penfii-Write-Id` caused (`writeId`), so the tab that wrote it, and read
+/// again after the answer, does not read the same again. Only a socket of the session that sent the write
+/// (`session_token`) gets it: every other socket gets the frame without a mark, as for an unmarked write.
+fn shown_to(write_id: Option<&WriteId>, session_token: &str) -> Option<String> {
+    write_id
+        .and_then(|mark| mark.for_session(session_token))
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
 mod tests {
+    /// A burst is one frame of each kind for each Workspace; the Doc half needs the database and is in the integration
+    /// tests.
+    #[tokio::test]
+    async fn a_hundred_work_notices_are_one_frame_for_each_workspace() {
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mut window = super::ListWindow::default();
+        for n in 0..100 {
+            window.work.insert(if n % 2 == 0 { a } else { b });
+        }
+        // No connection is made: a window without pages asks nothing.
+        let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
+        let frames = super::list_frames(&pool, a, window.take()).await;
+        assert_eq!(
+            frames,
+            vec![
+                super::ServerFrame::WorkChanged { workspace_id: a },
+                super::ServerFrame::WorkChanged { workspace_id: b }
+            ]
+        );
+        assert!(window.work.is_empty());
+    }
+
     use super::*;
 
     #[test]

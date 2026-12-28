@@ -4,8 +4,8 @@ import { Navigate } from 'react-router'
 import { api } from '../api'
 import { Button, EmptyState, Field } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
-import { queryKeys } from '../queryKeys'
-import { queries } from '../queries'
+import { queryKeys } from '../data/queryKeys'
+import { queries } from '../data/queries'
 import { LAST_WORKSPACE_KEY } from '../shell/account'
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -15,12 +15,13 @@ import { LogoutButton } from '../modules/identity/LogoutButton'
 import { useSession } from '../modules/identity/useSession'
 import { LABEL_MAX } from '../ui/labelRule'
 import { focusFirstOver } from '../ui/countedInput'
+import { QueryError, lostRead } from '../ui/QueryError'
 
 export function WorkspacesPage() {
   const { t } = useI18n()
   const workspaces = useQuery(queries.workspaces())
   if (workspaces.isPending) return <p className="center-note">{t('loading')}</p>
-  if (workspaces.isError) return <p className="center-note">{t('error.generic')}</p>
+  if (lostRead(workspaces) || !workspaces.data) return <QueryError query={workspaces} message={t('error.generic')} compact />
   if (workspaces.data.length > 0) {
     let stored = ''
     try {
@@ -40,7 +41,7 @@ function WorkspaceEmpty() {
   const session = useSession().data
   const creation = useQuery(queries.workspaceCreation())
   if (creation.isPending) return <p className="center-note">{t('loading')}</p>
-  if (creation.isError) return <p className="center-note">{t('error.generic')}</p>
+  if (lostRead(creation)) return <p className="center-note">{t('error.generic')}</p>
   // Signing in is not membership: without a workspace the person either starts the instance (nobody exists
   // yet who could invite them) or waits for an invitation.
   if (!creation.data) {
@@ -72,7 +73,7 @@ function WorkspaceCreateDialog({ open, onClose }: { open: boolean; onClose: () =
   const zones = Intl.supportedValuesOf('timeZone')
   return (
     <TypedDialog open={open} title={t('workspaces.create')} onClose={onClose} presentation="full">
-      <form
+      <form className="stack"
         onSubmit={(event) => {
           event.preventDefault()
           if (focusFirstOver(event.currentTarget)) return

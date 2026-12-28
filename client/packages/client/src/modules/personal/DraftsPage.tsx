@@ -5,9 +5,10 @@ import { api } from '../../api'
 import { EmptyState } from '../../design/ui'
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { CloseIcon } from '../../design/icons'
+import { QueryError } from '../../ui/QueryError'
 
 function draftLink(workspaceId: string, draft: DraftItem): string {
   const base = draft.projectId ? `/w/${workspaceId}/projects/${draft.projectId}/chat/${draft.conversationId}` : `/w/${workspaceId}/c/${draft.conversationId}`
@@ -34,7 +35,7 @@ export function DraftsPage() {
         <p>{t('drafts.lead')}</p>
       </header>
       {drafts.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {drafts.isError ? <p className="board-error" role="alert">{t('saved.error')}</p> : null}
+      {drafts.isError ? <QueryError query={drafts} message={t('saved.error')} compact /> : null}
       {drafts.data && drafts.data.length === 0 ? <EmptyState title={t('drafts.empty')} body={t('drafts.emptyBody')} /> : null}
       <ul className="result-list saved-list">
         {(drafts.data ?? []).map((draft) => (

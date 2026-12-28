@@ -1,7 +1,8 @@
 # Working in this repository (agents and contributors)
 
-Build, test and release commands are in `docs/development.md` and `CONTRIBUTING.md`. This file holds the rules that
-are easy to break while testing against a deployment.
+Build, test and release commands are in `docs/development.md` and `CONTRIBUTING.md`. "Where things are" in
+`docs/development.md` says where code belongs and what a new route, tool, setting or query needs. This file holds the
+rules that are easy to break while testing against a deployment.
 
 ## Checks before a commit and after the last change
 

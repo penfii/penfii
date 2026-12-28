@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { LabelGroup, TicketLabel } from '@penfii/contracts'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 
 /** Labels in group order (a label of no group last), then by name: how every list of a Ticket's labels is shown (PFI-169). */
 export function orderLabels<T extends TicketLabel>(labels: readonly T[], groups: readonly LabelGroup[]): T[] {

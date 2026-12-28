@@ -9,7 +9,7 @@ import { LoginPage } from '../pages/LoginPage'
 import { NotFoundState } from '../ui/NotFoundState'
 import { RenderBoundary, RenderFailure } from '../ui/RenderBoundary'
 import '../styles.css'
-import { queryClient } from './queryClient'
+import { queryClient } from '../data/queryClient'
 import { OfflineWrites } from './offlineWrites'
 import { NoticeHost } from '../design/notices'
 import { RequireAuth } from './RequireAuth'
@@ -18,48 +18,59 @@ import { adoptUser } from './userBoundary'
 import { useRefusalNotice } from './useRefusalNotice'
 import { useSessionEnd } from './useSessionEnd'
 import { confirmProviderLogin } from '../modules/identity/confirmLogin'
-import { queries } from '../queries'
+import { queries } from '../data/queries'
 import { MediaViewerHost } from '../modules/files/mediaViewer'
 import { followSystemTheme } from '../design/theme'
 import { ResponsiveShell } from '../shell/ResponsiveShell'
 import { InsecureContextNotice, isSecureBrowserContext } from './InsecureContextNotice'
 import { preloadable } from './preloadable'
+import { tracked } from './screenLoads'
+import { ScreenLoading } from './ScreenLoading'
+import { withTexts } from '../i18n/withTexts'
 import { SettingsHost } from './SettingsHost'
 import { SettingsBoundary } from '../shell/settings/SettingsBoundary'
-import { watchOwnWrites } from '../modules/work/ownWrites'
+import { watchOwnWrites } from '../data/ownWrites'
 
 /** A page loaded on first visit, so the first screen does not wait for every other page. */
 function page<M>(load: () => Promise<M>, name: keyof M) {
-  return lazy(async () => ({ default: (await load())[name] as ComponentType }))
+  const counted = tracked(load)
+  return lazy(async () => ({ default: (await counted())[name] as ComponentType }))
+}
+
+/** A page whose texts are not in the first load: they are asked for together with its code (`withTexts`). */
+function textPage<M>(load: () => Promise<M>, name: keyof M) {
+  return page(withTexts(load, name), name)
 }
 
 const InvitePage = page(() => import('../pages/InvitePage'), 'InvitePage')
-const ForgotPasswordPage = page(() => import('../pages/PasswordResetPage'), 'ForgotPasswordPage')
-const ResetPasswordPage = page(() => import('../pages/PasswordResetPage'), 'ResetPasswordPage')
-const ConfirmEmailPage = page(() => import('../pages/PasswordResetPage'), 'ConfirmEmailPage')
-const AccountPage = page(() => import('../pages/AccountPage'), 'AccountPage')
-const AutomationScreen = page(() => import('../modules/automation/AutomationScreen'), 'AutomationScreen')
-const RecentPage = page(() => import('../modules/recent/RecentPage'), 'RecentPage')
-const SettingsPage = page(() => import('../pages/AccountPage'), 'SettingsPage')
-const AdminPage = page(() => import('../pages/AdminPage'), 'AdminPage')
+const ForgotPasswordPage = textPage(() => import('../pages/PasswordResetPage'), 'ForgotPasswordPage')
+const ResetPasswordPage = textPage(() => import('../pages/PasswordResetPage'), 'ResetPasswordPage')
+const ConfirmEmailPage = textPage(() => import('../pages/PasswordResetPage'), 'ConfirmEmailPage')
+const AccountPage = textPage(() => import('../pages/AccountPage'), 'AccountPage')
+const AutomationScreen = textPage(() => import('../modules/automation/AutomationScreen'), 'AutomationScreen')
+const RecentPage = textPage(() => import('../modules/recent/RecentPage'), 'RecentPage')
+const SettingsPage = textPage(() => import('../pages/AccountPage'), 'SettingsPage')
+const AdminPage = textPage(() => import('../pages/AdminPage'), 'AdminPage')
 const ConsentPage = page(() => import('../pages/ConsentPage'), 'ConsentPage')
-const ChatHomePage = page(() => import('../pages/ChatHomePage'), 'ChatHomePage')
-const HomePage = preloadable(() => import('../pages/HomePage'), 'HomePage')
-const PendingDmPage = page(() => import('../pages/PendingDmPage'), 'PendingDmPage')
-const DocsScreen = page(() => import('../modules/docs/DocsScreen'), 'DocsScreen')
-const InboxPage = page(() => import('../modules/attention/InboxPage'), 'InboxPage')
-const TicketKeyRoute = page(() => import('../modules/work/TicketKeyRoute'), 'TicketKeyRoute')
-const TicketLinkRoute = page(() => import('../modules/work/TicketKeyRoute'), 'TicketLinkRoute')
-const ProjectsPage = page(() => import('../pages/ProjectsPage'), 'ProjectsPage')
-const ProjectChannelPage = page(() => import('../pages/ProjectsPage'), 'ProjectChannelPage')
-const MyWorkPage = page(() => import('../modules/personal/WorkPages'), 'MyWorkPage')
-const TeamWorkPage = page(() => import('../modules/personal/WorkPages'), 'TeamWorkPage')
-const DraftsPage = page(() => import('../modules/personal/DraftsPage'), 'DraftsPage')
+const ChatHomePage = textPage(() => import('../pages/ChatHomePage'), 'ChatHomePage')
+const ReauthStale = textPage(() => import('../modules/identity/ReauthStale'), 'ReauthStale')
+const loadHomePage = tracked(() => import('../pages/HomePage'))
+const HomePage = preloadable(loadHomePage, 'HomePage')
+const PendingDmPage = textPage(() => import('../pages/PendingDmPage'), 'PendingDmPage')
+const DocsScreen = textPage(() => import('../modules/docs/DocsScreen'), 'DocsScreen')
+const InboxPage = textPage(() => import('../modules/attention/InboxPage'), 'InboxPage')
+const TicketKeyRoute = textPage(() => import('../modules/work/TicketKeyRoute'), 'TicketKeyRoute')
+const TicketLinkRoute = textPage(() => import('../modules/work/TicketKeyRoute'), 'TicketLinkRoute')
+const ProjectsPage = textPage(() => import('../pages/ProjectsPage'), 'ProjectsPage')
+const ProjectChannelPage = textPage(() => import('../pages/ProjectsPage'), 'ProjectChannelPage')
+const MyWorkPage = textPage(() => import('../modules/personal/WorkPages'), 'MyWorkPage')
+const TeamWorkPage = textPage(() => import('../modules/personal/WorkPages'), 'TeamWorkPage')
+const DraftsPage = textPage(() => import('../modules/personal/DraftsPage'), 'DraftsPage')
 const SavedPageRoute = page(() => import('../modules/personal/SavedRoute'), 'SavedPageRoute')
-const OrganizationPage = page(() => import('../pages/OrganizationPage'), 'OrganizationPage')
-const TeamsPage = page(() => import('../pages/TeamsPage'), 'TeamsPage')
-const SearchPage = page(() => import('../modules/search/SearchPage'), 'SearchPage')
-const ConversationFrame = page(() => import('../pages/SpacePage'), 'ConversationFrame')
+const OrganizationPage = textPage(() => import('../pages/OrganizationPage'), 'OrganizationPage')
+const TeamsPage = textPage(() => import('../pages/TeamsPage'), 'TeamsPage')
+const SearchPage = textPage(() => import('../modules/search/SearchPage'), 'SearchPage')
+const ConversationFrame = textPage(() => import('../pages/SpacePage'), 'ConversationFrame')
 const WorkspacesPage = page(() => import('../pages/WorkspacesPage'), 'WorkspacesPage')
 const WorkspaceNotFoundPage = page(() => import('../pages/WorkspaceNotFoundPage'), 'WorkspaceNotFoundPage')
 const SettingsModal = preloadable(() => import('../shell/settings/SettingsModal'), 'SettingsModal')
@@ -114,11 +125,18 @@ function Shell({ section, children }: { section: 'home' | 'inbox' | 'chat' | 'pr
   )
 }
 
+/** Loads the notice of a refused provider reauthentication only for an address that carries one. */
+function ReauthReturn() {
+  if (new URLSearchParams(useLocation().search).get('auth_error') !== 'reauth_stale') return null
+  return <Suspense fallback={null}><ReauthStale /></Suspense>
+}
+
 /** Every route of the app. */
 function AppRoutes() {
   return (
     <>
       <AuthBridge />
+      <ReauthReturn />
       <Suspense fallback={<Loading />}>
         <SettingsHost preloadModal={preloadSettingsModal} renderModal={(workspaceId) => <SettingsBoundary workspaceId={workspaceId}><RequireAuth><SettingsModal workspaceId={workspaceId} /></RequireAuth></SettingsBoundary>}>
         <Routes>
@@ -188,6 +206,7 @@ function SecureApp() {
     <I18nProvider>
       <ThemeSync />
       <OfflineWrites />
+      <ScreenLoading />
       <NoticeHost />
       <MediaViewerHost />
       <QueryClientProvider client={queryClient}>

@@ -5,8 +5,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { QueryError } from '../../ui/QueryError'
 import { useReauth } from './reauth'
 
@@ -118,7 +118,7 @@ export function TwoFactor() {
       {status.data && step === 'idle' ? (
         enabled ? (
           <>
-            <p>{t('mfa.on')} · {t('mfa.remaining', { count: String(status.data.recoveryCodesRemaining) })}</p>
+            <p>{t('mfa.on')} · {t('mfa.remaining', { count: status.data.recoveryCodesRemaining })}</p>
             <p className="hint">{t('mfa.providerNote')}</p>
             <div className="row-actions">
               <Button type="button" variant="secondary" onClick={() => { setError(null); setStep('regenerate') }}>{t('mfa.newCodes')}</Button>
@@ -133,7 +133,7 @@ export function TwoFactor() {
         )
       ) : null}
       {step === 'setup' && setup ? (
-        <form onSubmit={(event) => void submit(event)}>
+        <form className="stack" onSubmit={(event) => void submit(event)}>
           <p>{t('mfa.setupLead')}</p>
           <Suspense fallback={null}>
             <MfaQr uri={setup.otpauthUri} />
@@ -151,7 +151,7 @@ export function TwoFactor() {
         </form>
       ) : null}
       {step === 'disable' || step === 'regenerate' ? (
-        <form onSubmit={(event) => void submit(event)}>
+        <form className="stack" onSubmit={(event) => void submit(event)}>
           <p className="hint">{step === 'disable' ? t('mfa.disableLead') : t('mfa.newCodesLead')}</p>
           <Field label={t('mfa.codeOrRecovery')}>
             <input autoComplete="one-time-code" autoFocus required value={code} onChange={(event) => setCode(event.target.value)} />

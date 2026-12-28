@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver, type QueryKey, type QueryObserverOptions } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { queries } from './queries'
+import { queries } from './data/queries'
 
 // A read that a second invalidation supersedes finishes on the wire: the browser reports an aborted request as a failed one
 // (Firefox NS_BINDING_ABORTED, WebKit "Load request cancelled"), and the Space, the favorites and the list saved for later are

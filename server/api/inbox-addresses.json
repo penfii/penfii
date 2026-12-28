@@ -1,0 +1,115 @@
+{
+  "about": "Where an Inbox item leads, read by the Rust test of the push path (core/src/push.rs) and the vitest of inboxHref.",
+  "workspaceId": "00000000-0000-4000-8000-000000000001",
+  "cases": [
+    {
+      "name": "mention in a Ticket comment",
+      "kind": "mention.user",
+      "subject": "TICKET",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "params": {
+        "projectId": "00000000-0000-4000-8000-000000000005",
+        "commentId": "c1"
+      },
+      "link": {
+        "type": "ticket",
+        "ticketId": "00000000-0000-4000-8000-000000000002",
+        "projectId": "00000000-0000-4000-8000-000000000005",
+        "commentId": "c1"
+      },
+      "address": "/w/00000000-0000-4000-8000-000000000001/projects/00000000-0000-4000-8000-000000000005/work?panel=ticket:00000000-0000-4000-8000-000000000002&comment=c1"
+    },
+    {
+      "name": "Ticket without a comment",
+      "kind": "ticket.assigned",
+      "subject": "TICKET",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "params": {
+        "projectId": "00000000-0000-4000-8000-000000000005"
+      },
+      "link": {
+        "type": "ticket",
+        "ticketId": "00000000-0000-4000-8000-000000000002",
+        "projectId": "00000000-0000-4000-8000-000000000005",
+        "commentId": null
+      },
+      "address": "/w/00000000-0000-4000-8000-000000000001/projects/00000000-0000-4000-8000-000000000005/work?panel=ticket:00000000-0000-4000-8000-000000000002"
+    },
+    {
+      "name": "mention in a Doc comment",
+      "kind": "mention.user",
+      "subject": "DOC",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "params": {
+        "docId": "00000000-0000-4000-8000-000000000003",
+        "commentId": "c2"
+      },
+      "link": {
+        "type": "doc",
+        "docId": "00000000-0000-4000-8000-000000000003",
+        "commentId": "c2"
+      },
+      "address": "/w/00000000-0000-4000-8000-000000000001/docs?doc=00000000-0000-4000-8000-000000000003&comment=c2"
+    },
+    {
+      "name": "Doc item from before comment ids",
+      "kind": "mention.user",
+      "subject": "DOC",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "params": {
+        "docId": "00000000-0000-4000-8000-000000000003"
+      },
+      "link": {
+        "type": "doc",
+        "docId": "00000000-0000-4000-8000-000000000003",
+        "commentId": null
+      },
+      "address": "/w/00000000-0000-4000-8000-000000000001/docs?doc=00000000-0000-4000-8000-000000000003"
+    },
+    {
+      "name": "message",
+      "kind": "mention.user",
+      "subject": "MESSAGE",
+      "id": "00000000-0000-4000-8000-000000000004",
+      "params": {
+        "conversationId": "v1"
+      },
+      "link": {
+        "type": "message",
+        "messageId": null,
+        "conversationId": "v1",
+        "threadRootId": null
+      },
+      "address": "/w/00000000-0000-4000-8000-000000000001/c/v1"
+    },
+    {
+      "name": "message in a thread",
+      "kind": "reply.direct",
+      "subject": "MESSAGE",
+      "id": "00000000-0000-4000-8000-000000000004",
+      "params": {
+        "conversationId": "v1",
+        "threadRootId": "r1"
+      },
+      "link": {
+        "type": "message",
+        "messageId": null,
+        "conversationId": "v1",
+        "threadRootId": "r1"
+      },
+      "address": "/w/00000000-0000-4000-8000-000000000001/c/v1/t/r1"
+    },
+    {
+      "name": "Project",
+      "kind": "mention.user",
+      "subject": "PROJECT",
+      "id": "00000000-0000-4000-8000-000000000005",
+      "params": {},
+      "link": {
+        "type": "project",
+        "projectId": "00000000-0000-4000-8000-000000000005"
+      },
+      "address": "/w/00000000-0000-4000-8000-000000000001/projects/00000000-0000-4000-8000-000000000005"
+    }
+  ]
+}

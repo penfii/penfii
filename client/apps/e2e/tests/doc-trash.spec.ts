@@ -1,19 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, callStatus } from '../support/api'
 import { expect, test } from '../support/test'
 
 // The Doc trash (PFI-193) in the real app: a deleted page is read-only with a banner, a manager restores it (to where it
 // was, or to a place chosen in the picker when that place is gone) or erases it for good after a look at what goes. Every
 // page here is made for the test (`e2e-trash-*`); the ones left in the trash are erased at the end.
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<{ status: number; body: T }> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  return { status: response.status(), body: (text ? JSON.parse(text) : undefined) as T }
-}
 
 type Doc = { id: string; parentId: string | null; trash?: { canRestore: boolean }; rights: { edit: boolean } }
 
@@ -25,8 +18,8 @@ test.describe('Doc trash', () => {
     // Pages left in the trash by a failed test are erased; live ones are moved there first.
     await apiAs(request, accountA.email)
     for (const id of made.splice(0)) {
-      await call(request, 'DELETE', `/v1/docs/${id}`)
-      await call(request, 'POST', `/v1/docs/${id}/purge`)
+      await callStatus(request, 'DELETE', `/v1/docs/${id}`)
+      await callStatus(request, 'POST', `/v1/docs/${id}/purge`)
     }
   })
 
@@ -35,12 +28,12 @@ test.describe('Doc trash', () => {
     const workspaceId = await api.workspaceId()
     const tag = `e2e-trash-${randomUUID().slice(0, 6)}`
     const create = async (title: string, parentId: string | null) => {
-      const { status, body } = await call<{ id: string }>(request, 'POST', `/v1/workspaces/${workspaceId}/docs`, { title: `${tag} ${title}`, visibility: 'WORKSPACE', parentId, contentMd: `text of ${title}` })
+      const { status, body } = await callStatus<{ id: string }>(request, 'POST', `/v1/workspaces/${workspaceId}/docs`, { title: `${tag} ${title}`, visibility: 'WORKSPACE', parentId, contentMd: `text of ${title}` })
       expect(status).toBe(201)
       made.push(body.id)
       return body.id
     }
-    const read = async (id: string) => (await call<Doc>(request, 'GET', `/v1/docs/${id}`)).body
+    const read = async (id: string) => (await callStatus<Doc>(request, 'GET', `/v1/docs/${id}`)).body
     return { workspaceId, tag, create, read }
   }
 
@@ -48,7 +41,7 @@ test.describe('Doc trash', () => {
     const { workspaceId, tag, create, read } = await setup(request)
     const parent = await create('parent', null)
     const leaf = await create('leaf', parent)
-    expect((await call(request, 'DELETE', `/v1/docs/${leaf}`)).status).toBe(204)
+    expect((await callStatus(request, 'DELETE', `/v1/docs/${leaf}`)).status).toBe(204)
 
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/docs?doc=${leaf}`)
@@ -76,8 +69,8 @@ test.describe('Doc trash', () => {
     const { workspaceId, create, read } = await setup(request)
     const parent = await create('parent', null)
     const leaf = await create('leaf', parent)
-    await call(request, 'DELETE', `/v1/docs/${leaf}`)
-    await call(request, 'DELETE', `/v1/docs/${parent}`)
+    await callStatus(request, 'DELETE', `/v1/docs/${leaf}`)
+    await callStatus(request, 'DELETE', `/v1/docs/${parent}`)
 
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/docs?doc=${leaf}`)
@@ -85,9 +78,9 @@ test.describe('Doc trash', () => {
     const picker = page.getByRole('dialog', { name: 'Choose where to restore it' })
     await expect(picker.getByText('The original place cannot be used. Only places you may use are shown.')).toBeVisible()
     const confirm = picker.getByRole('button', { name: 'Restore', exact: true })
-    await expect(picker.getByRole('radio', { name: 'Space documents (top level)' })).toBeVisible()
+    await expect(picker.getByRole('radio', { name: 'No project (top level)' })).toBeVisible()
     await expect(confirm).toBeDisabled()
-    await picker.getByRole('radio', { name: 'Space documents (top level)' }).check()
+    await picker.getByRole('radio', { name: 'No project (top level)' }).check()
     await expect(confirm).toBeEnabled()
     await confirm.click()
     await expect(page.getByText('Document restored')).toBeVisible()
@@ -102,7 +95,7 @@ test.describe('Doc trash', () => {
     const doomed = await create('doomed', null)
     // Its live connection is ended with it and may ask once more before the page has read that it is gone.
     allowProblem(new RegExp(`(/v1/ws/docs/${doomed}\\b.*404|404 GET \\S*/v1/ws/docs/${doomed}\\b)`))
-    await call(request, 'DELETE', `/v1/docs/${doomed}`)
+    await callStatus(request, 'DELETE', `/v1/docs/${doomed}`)
 
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/docs?doc=${doomed}`)
@@ -113,15 +106,15 @@ test.describe('Doc trash', () => {
     await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
     await dialog.getByRole('button', { name: 'Delete for good', exact: true }).click()
     await expect(page.getByText('Document deleted for good')).toBeVisible()
-    await expect.poll(async () => (await call(request, 'GET', `/v1/docs/${doomed}`)).status).toBe(404)
-    const restore = await call<{ code: string }>(request, 'POST', `/v1/docs/${doomed}/restore`)
+    await expect.poll(async () => (await callStatus(request, 'GET', `/v1/docs/${doomed}`)).status).toBe(404)
+    const restore = await callStatus<{ code: string }>(request, 'POST', `/v1/docs/${doomed}/restore`)
     expect(restore.status).toBe(404)
   })
 
   test('on a phone the banner stays in view and its buttons are touch-sized', async ({ page, request }) => {
     const { workspaceId, create } = await setup(request)
     const id = await create('phone', null)
-    await call(request, 'DELETE', `/v1/docs/${id}`)
+    await callStatus(request, 'DELETE', `/v1/docs/${id}`)
     await page.setViewportSize({ width: 390, height: 844 })
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/docs?doc=${id}`)

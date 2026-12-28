@@ -118,13 +118,13 @@ impl Env {
     }
 
     async fn disable(&self, who: &Person) {
-        penfii_core::admin::operator_set_account_disabled(&self.pool, &who.email, true)
+        penfii_core::accounts::operator_set_account_disabled(&self.pool, &who.email, true)
             .await
             .unwrap();
     }
 
     async fn enable(&self, who: &Person) {
-        penfii_core::admin::operator_set_account_disabled(&self.pool, &who.email, false)
+        penfii_core::accounts::operator_set_account_disabled(&self.pool, &who.email, false)
             .await
             .unwrap();
     }
@@ -503,7 +503,7 @@ async fn the_offboarding_preview_names_the_private_channels_left_without_a_manag
     assert_eq!(names, vec!["shared".to_string(), "sole".to_string()]);
 
     // The operator's disable shows the same, and the removal is not refused for it.
-    let change = penfii_core::admin::operator_set_account_disabled(&pool, &maker.email, true)
+    let change = penfii_core::accounts::operator_set_account_disabled(&pool, &maker.email, true)
         .await
         .unwrap();
     let impact = &change.impacts[0];
@@ -515,7 +515,7 @@ async fn the_offboarding_preview_names_the_private_channels_left_without_a_manag
             .collect::<Vec<_>>(),
         vec!["shared", "sole"]
     );
-    penfii_core::admin::operator_set_account_disabled(&pool, &maker.email, false)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &maker.email, false)
         .await
         .unwrap();
     env.remove(&maker).await;

@@ -65,6 +65,17 @@ describe('Move dialog', () => {
     expect(body.dryRun).toBeUndefined()
   })
 
+  it.each([
+    [403, 'forbidden', 'You need edit rights in both projects.'],
+    [404, 'not_found', 'You need edit rights in both projects.'],
+    [409, 'version_conflict', 'The ticket changed. Open it again.'],
+    [500, 'internal', 'Could not move. Try again.'],
+  ])('words a refused preview (%i %s)', async (status, code, text) => {
+    api.moveTicketToProject.mockRejectedValue(new ApiError(status, code, 'x', {}))
+    await open()
+    expect((await screen.findByRole('alert')).textContent).toBe(text)
+  })
+
   it('asks how to treat the hierarchy when the server requires it', async () => {
     api.moveTicketToProject.mockImplementation((_id: string, body: { hierarchyMode?: string }) =>
       body.hierarchyMode ? Promise.resolve(plan()) : Promise.reject(new ApiError(422, 'hierarchy_split_requires_confirmation', 'x', {})))

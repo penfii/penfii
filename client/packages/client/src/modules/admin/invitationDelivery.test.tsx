@@ -133,4 +133,35 @@ describe('the invitation link after creating one', () => {
       cleanup()
     }
   })
+
+  it('says that a mail is on its way and reads the list again only while one is', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      api.listInvitations
+        .mockResolvedValueOnce([row({ emailStatus: 'PENDING' })])
+        .mockResolvedValue([row({ emailStatus: 'SENT' })])
+      renderWithProviders(<InvitationsSection workspaceId="w1" viewerRole="OWNER" />)
+      expect(await screen.findByText('Sending')).toBeTruthy()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(await screen.findByText('Sent')).toBeTruthy()
+      expect(api.listInvitations).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(api.listInvitations).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not call a mail that is on its way "link only", and keeps the link', async () => {
+    renderWithProviders(<InviteResult invitation={created({ emailStatus: 'PENDING' })} />)
+    expect(await screen.findByText('The email is being sent. Check the invitation list for the result. You can share the link now.')).toBeTruthy()
+    expect(screen.getByDisplayValue(SERVICE_LINK)).toBeTruthy()
+  })
+
+  it('offers to read the list again when it could not be read', async () => {
+    api.listInvitations.mockRejectedValueOnce(new Error('down')).mockResolvedValue([row({})])
+    renderWithProviders(<InvitationsSection workspaceId="w1" viewerRole="OWNER" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('a@example.com')).toBeTruthy()
+  })
 })

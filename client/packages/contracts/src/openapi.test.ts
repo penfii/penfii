@@ -48,6 +48,19 @@ const NORMALIZED_NULLS: Record<string, string> = {
   'ConversationChange.messageVersion': 'a null version becomes 0 in the api client (feed and socket frames)',
 }
 
+/**
+ * Fields the server always sends, so openapi.json requires them, that the client type keeps optional: the api client
+ * passes an absent one through (an older server during an upgrade), and screens do without it.
+ */
+const OPTIONAL_IN_CLIENT = new Set([
+  'Workspace.role',
+  'Team.description', 'Team.archivedAt', 'Team.departmentId',
+  'Project.ticketPrefix', 'Project.participating', 'Project.canManage', 'Project.canEdit',
+  'Project.archivedAt', 'Project.archivedBy', 'Project.createdAt',
+  'Channel.description', 'Channel.role', 'Channel.allowMemberInvites', 'Channel.archivedAt', 'Channel.archivedBy',
+  'Message.lastReplyAt',
+])
+
 type Member = { name: string; optional: boolean; type: ts.TypeNode }
 const declared = new Map<string, Member[]>()
 const aliases = new Map<string, ts.TypeNode>()
@@ -153,7 +166,7 @@ function findProblems(schemas: Record<string, Schema>): string[] {
         if (!(at in CLIENT_FIELDS)) problems.push(`${at}: the client expects it, openapi.json does not describe it`)
         continue
       }
-      if (member.optional && required.has(member.name)) problems.push(`${at}: optional in the client, required by openapi.json`)
+      if (member.optional && required.has(member.name) && !OPTIONAL_IN_CLIENT.has(at)) problems.push(`${at}: optional in the client, required by openapi.json`)
       const documented = documentedKinds(properties[member.name])
       if (!documented) continue
       const client = kindsOf(member.type)
@@ -191,12 +204,18 @@ describe('the client types agree with openapi.json', () => {
     expect(found).toContain('Team.name: the client reads string, openapi.json says number')
     // `name` is required and not optional in the client, so only a client-optional field shows the second rule.
     const optional = structuredClone(schemas)
-    const member = declared.get('Project')!.find((m) => m.optional)!
+    const member = declared.get('Project')!.find((m) => m.optional && !OPTIONAL_IN_CLIENT.has(`Project.${m.name}`))!
     optional.Project!.required = [member.name]
     expect(findProblems(optional).join('\n')).toContain(`Project.${member.name}: optional in the client, required by openapi.json`)
   })
 
   it('lists no exception that is not needed any more', () => {
+    for (const key of OPTIONAL_IN_CLIENT) {
+      const [type, field] = key.split('.') as [string, string]
+      expect(declared.get(type)?.find((m) => m.name === field)?.optional, `${key} is not optional in the client`).toBe(true)
+      expect(schemas[type]?.required, `${key} is not required by openapi.json`).toContain(field)
+    }
+
     for (const key of Object.keys(NORMALIZED_NULLS)) {
       const [type, field] = key.split('.') as [string, string]
       const member = declared.get(type)?.find((m) => m.name === field)

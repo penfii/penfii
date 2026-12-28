@@ -104,8 +104,40 @@ async fn claim(pool: &PgPool, workspace: Option<Uuid>) -> Result<Option<Claimed>
     }))
 }
 
+/// A transaction that holds these Tickets while something read from them is recorded, or `None` when one of them has
+/// been erased for good meanwhile: its erasure either waits and then removes what is recorded, or is already done and
+/// nothing is recorded.
+async fn hold_tickets(
+    pool: &PgPool,
+    tickets: &[Uuid],
+) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, CoreError> {
+    let wanted: std::collections::BTreeSet<Uuid> = tickets.iter().copied().collect();
+    let wanted: Vec<Uuid> = wanted.into_iter().collect();
+    let mut tx = pool.begin().await?;
+    let held: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.tickets WHERE id = ANY($1) AND purged_at IS NULL ORDER BY id FOR SHARE",
+    )
+    .bind(&wanted)
+    .fetch_all(&mut *tx)
+    .await?;
+    Ok((held.len() == wanted.len()).then_some(tx))
+}
+
 async fn finish(
     pool: &PgPool,
+    run: &Claimed,
+    state: &str,
+    reason: Option<&str>,
+) -> Result<(), CoreError> {
+    let mut tx = pool.begin().await?;
+    finish_in(&mut tx, run, state, reason).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`finish`] as part of the caller's transaction: the run's end, the rule's failure count and a suspension it causes.
+async fn finish_in(
+    conn: &mut sqlx::PgConnection,
     run: &Claimed,
     state: &str,
     reason: Option<&str>,
@@ -116,7 +148,7 @@ async fn finish(
     .bind(run.id)
     .bind(state)
     .bind(reason)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     // Consecutive failures count runs that did their job wrongly; blocked and skipped runs are not failures. A run
     // blocked because its text cannot go where the rule sends it is one: the rule as written cannot do its job, and
@@ -131,10 +163,10 @@ async fn finish(
         )
         .bind(run.rule_id)
         .bind(failed)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
         if count.is_some_and(|c| c >= FAILURES_BEFORE_SUSPENSION) {
-            suspend_rule(pool, run, "REPEATED_FAILURES", None).await?;
+            suspend_rule_in(conn, run, "REPEATED_FAILURES", None).await?;
         }
     }
     Ok(())
@@ -147,9 +179,20 @@ async fn suspend_rule(
     target_channel: Option<Uuid>,
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
-    super::rules::suspend(&mut tx, run.rule_id, reason, target_channel).await?;
-    crate::admin::audit(
-        &mut tx,
+    suspend_rule_in(&mut tx, run, reason, target_channel).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn suspend_rule_in(
+    conn: &mut sqlx::PgConnection,
+    run: &Claimed,
+    reason: &str,
+    target_channel: Option<Uuid>,
+) -> Result<(), CoreError> {
+    super::rules::suspend(&mut *conn, run.rule_id, reason, target_channel).await?;
+    crate::audit::audit(
+        conn,
         run.workspace_id,
         None,
         "automation.rule_suspended",
@@ -158,7 +201,6 @@ async fn suspend_rule(
         json!({"reason": reason, "runId": run.id, "targetChannelId": target_channel}),
     )
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -284,6 +326,20 @@ async fn work(
             .fetch_one(pool)
             .await?;
 
+    // What the run came from, for the texts of its steps: the same for the first attempt and a continued one.
+    let before = views::facts_view(&run.context["before"]);
+    let after = views::facts_view(&run.context["after"]);
+    let trigger_actor = match run.trigger_actor {
+        Some(id) => {
+            sqlx::query_scalar::<_, String>("SELECT display_name FROM penfii.users WHERE id=$1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+                .map(|n| (id, n))
+        }
+        None => None,
+    };
+
     let mut variables;
     // The tickets the rule's search matched; a step whose text uses them records them (history masking).
     let search_ids: Vec<Uuid>;
@@ -300,8 +356,6 @@ async fn work(
                 None => return finish(pool, run, "SKIPPED", Some("target_hidden")).await,
             }
         }
-        let before = views::facts_view(&run.context["before"]);
-        let after = views::facts_view(&run.context["after"]);
         let conditions: Vec<&Condition> = def
             .branches
             .iter()
@@ -309,9 +363,17 @@ async fn work(
             .collect();
         let used = views::contexts_used(&conditions);
         let found = match &def.search {
-            Some(search) => {
-                Some(views::run_search(pool, loaded.approver, &loaded.scope, search, today).await?)
-            }
+            Some(search) => Some(
+                views::run_search(
+                    pool,
+                    loaded.approver,
+                    &loaded.scope,
+                    search,
+                    &loaded.time_zone,
+                    today,
+                )
+                .await?,
+            ),
             None => None,
         };
         search_ids = found
@@ -327,16 +389,6 @@ async fn work(
             found.as_ref().map(|(set, _)| set.clone()),
         )
         .await?;
-        let trigger_actor = match run.trigger_actor {
-            Some(id) => {
-                sqlx::query_scalar::<_, String>("SELECT display_name FROM penfii.users WHERE id=$1")
-                    .bind(id)
-                    .fetch_optional(pool)
-                    .await?
-                    .map(|n| (id, n))
-            }
-            None => None,
-        };
         let names = views::status_names(
             pool,
             &loaded.scope,
@@ -368,13 +420,23 @@ async fn work(
             names: &names,
             search: found.as_ref().map(|(_, summary)| summary),
         });
+        let compared: Vec<&eval::View> = sets
+            .values()
+            .flat_map(|set| &set.items)
+            .chain(current_view.as_ref())
+            .chain([&before, &after])
+            .collect();
+        let days =
+            eval::days_of(pool, &loaded.time_zone, &conditions, &compared, &variables).await?;
         let env = Env {
             current: current_view.as_ref(),
-            before: Some(&before),
-            after: Some(&after),
+            // A scheduled or manual run has no event: the ticket as it is now is judged, as the preview does.
+            before: run.context["before"].is_object().then_some(&before),
+            after: run.context["after"].is_object().then_some(&after),
             sets: &sets,
             variables: &variables,
             today,
+            days: &days,
         };
         let (results, chosen) = match select_branches(def, &env) {
             Ok(done) => done,
@@ -386,39 +448,24 @@ async fn work(
                 return finish(pool, run, "FAILED", Some(&code)).await;
             }
         };
+        let read: Vec<Uuid> = run.ticket_id.iter().chain(&search_ids).copied().collect();
+        let Some(mut tx) = hold_tickets(pool, &read).await? else {
+            return finish(pool, run, "SKIPPED", Some("target_hidden")).await;
+        };
         sqlx::query(
             "UPDATE penfii.automation_runs SET condition_result=$2, branch_index=$3 WHERE id=$1",
         )
         .bind(run.id)
         .bind(json!(results))
         .bind(chosen.first().map(|i| *i as i32))
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+        // In the same transaction: a run has all the steps of its matched branches or none of them.
+        let parent = ticket.as_ref().and_then(|t| t.parent_id);
+        record_steps(&mut tx, run, def, &chosen, parent).await?;
+        tx.commit().await?;
         if chosen.is_empty() {
             return finish(pool, run, "NO_MATCH", None).await;
-        }
-        let mut step_no = 0;
-        for index in chosen {
-            for action in &def.branches[index].actions {
-                step_no += 1;
-                sqlx::query(
-                    "INSERT INTO penfii.automation_run_steps(run_id,step_no,branch_index,action_kind,params,idempotency_key,target_ticket_id)
-                     VALUES($1,$2,$3,$4,$5,$6,$7)",
-                )
-                .bind(run.id)
-                .bind(step_no)
-                .bind(index as i32)
-                .bind(&action.kind)
-                .bind(&action.params)
-                .bind(format!("auto:{}:{step_no}", run.id))
-                .bind(match action.target.as_deref() {
-                    // The parent of the run's ticket; none when it has no parent, and the step then fails.
-                    Some("parent") => ticket.as_ref().and_then(|t| t.parent_id),
-                    _ => run.ticket_id,
-                })
-                .execute(pool)
-                .await?;
-            }
         }
     } else {
         // A continued run reads the variables again from the ticket and the search as they are now.
@@ -426,10 +473,36 @@ async fn work(
             Some(id) => views::load_ticket(pool, loaded.approver, &loaded.scope, id).await?,
             None => None,
         };
+        // Up to 0.7.2 the steps were written one at a time after the branches were chosen, so an interrupted run can
+        // hold only the first of them. The missing ones are added; those there are left as they are.
+        let results: Option<Value> =
+            sqlx::query_scalar("SELECT condition_result FROM penfii.automation_runs WHERE id=$1")
+                .bind(run.id)
+                .fetch_one(pool)
+                .await?;
+        let parent = loaded_ticket.as_ref().and_then(|(t, _)| t.parent_id);
+        let mut tx = pool.begin().await?;
+        record_steps(
+            &mut tx,
+            run,
+            def,
+            &matched_branches(results.as_ref()),
+            parent,
+        )
+        .await?;
+        tx.commit().await?;
         let found = match &def.search {
-            Some(search) => {
-                Some(views::run_search(pool, loaded.approver, &loaded.scope, search, today).await?)
-            }
+            Some(search) => Some(
+                views::run_search(
+                    pool,
+                    loaded.approver,
+                    &loaded.scope,
+                    search,
+                    &loaded.time_zone,
+                    today,
+                )
+                .await?,
+            ),
             None => None,
         };
         search_ids = found
@@ -439,15 +512,28 @@ async fn work(
         let names = views::status_names(
             pool,
             &loaded.scope,
-            &[loaded_ticket.as_ref().map(|(_, view)| view)],
+            &[
+                loaded_ticket.as_ref().map(|(_, view)| view),
+                Some(&before),
+                Some(&after),
+            ],
         )
         .await?;
+        // A first attempt skips a run whose Ticket the approver may not read; a continued one goes on, without the
+        // values the event recorded of that Ticket.
+        let seen = run.ticket_id.is_none() || loaded_ticket.is_some();
         variables = views::variables(&VariableInput {
             ticket: loaded_ticket.as_ref().map(|(t, _)| t),
             current: loaded_ticket.as_ref().map(|(_, v)| v),
-            before: None,
-            after: None,
-            trigger_actor: None,
+            before: run.context["before"]
+                .is_object()
+                .then_some(&before)
+                .filter(|_| seen),
+            after: run.context["after"]
+                .is_object()
+                .then_some(&after)
+                .filter(|_| seen),
+            trigger_actor,
             today,
             inputs: &run
                 .context
@@ -485,6 +571,22 @@ async fn work(
             .bind(step_no)
             .execute(pool)
             .await?;
+        // A step whose write committed before its record was made is recorded from that write: nothing is rendered,
+        // checked or written again.
+        if let Some(refs) = super::actions::applied(
+            pool,
+            run.workspace_id,
+            loaded.approver,
+            step.try_get("target_ticket_id")?,
+            &kind,
+            &idem,
+        )
+        .await?
+        {
+            succeeded(pool, run.id, step_no, &refs).await?;
+            done += 1;
+            continue;
+        }
         let outcome = match text::render_params(&kind, &raw, &variables) {
             Err(name) => Err(StepFailure {
                 run_state: "FAILED",
@@ -494,14 +596,25 @@ async fn work(
             Ok(params) => {
                 // Text built from the search names tickets that are not in the step's ids: they are kept with it.
                 let sources: &[Uuid] = if uses_search(&raw) { &search_ids } else { &[] };
+                let target: Option<Uuid> = step.try_get("target_ticket_id")?;
+                let read: Vec<Uuid> = run
+                    .ticket_id
+                    .iter()
+                    .chain(sources)
+                    .chain(&target)
+                    .copied()
+                    .collect();
+                let Some(mut tx) = hold_tickets(pool, &read).await? else {
+                    return finish(pool, run, "SKIPPED", Some("target_hidden")).await;
+                };
                 sqlx::query("UPDATE penfii.automation_run_steps SET params_resolved=$3, source_ticket_ids=$4 WHERE run_id=$1 AND step_no=$2")
                     .bind(run.id)
                     .bind(step_no)
                     .bind(&params)
                     .bind(sources)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
-                let target: Option<Uuid> = step.try_get("target_ticket_id")?;
+                tx.commit().await?;
                 // A step on another ticket than the run's (the parent) must be readable and inside the scope.
                 let outside = match target {
                     Some(id) if Some(id) != run.ticket_id => {
@@ -510,15 +623,6 @@ async fn work(
                             .is_none()
                     }
                     _ => false,
-                };
-                let ctx = StepContext {
-                    pool,
-                    workspace_id: run.workspace_id,
-                    approver: loaded.approver,
-                    ticket_id: target,
-                    idem: &idem,
-                    scope: &loaded.scope,
-                    changes,
                 };
                 // The tickets the text was built from, and who will read it (fix2 step 1).
                 let mut text_sources = sources.to_vec();
@@ -542,6 +646,16 @@ async fn work(
                 {
                     text_sources.push(created);
                 }
+                let ctx = StepContext {
+                    pool,
+                    workspace_id: run.workspace_id,
+                    approver: loaded.approver,
+                    ticket_id: target,
+                    idem: &idem,
+                    sources: &text_sources,
+                    scope: &loaded.scope,
+                    changes,
+                };
                 let audience = super::audience::of_step(pool, &kind, &params, target).await?;
                 let heard = match &audience {
                     Some(audience) if !outside => {
@@ -565,12 +679,7 @@ async fn work(
         };
         match outcome {
             Ok(refs) => {
-                sqlx::query("UPDATE penfii.automation_run_steps SET state='SUCCEEDED', result_refs=$3, finished_at=now() WHERE run_id=$1 AND step_no=$2")
-                    .bind(run.id)
-                    .bind(step_no)
-                    .bind(&refs)
-                    .execute(pool)
-                    .await?;
+                succeeded(pool, run.id, step_no, &refs).await?;
                 note_created(&mut variables, &kind, &refs);
                 done += 1;
             }
@@ -596,30 +705,92 @@ async fn work(
                 } else {
                     "BLOCKED"
                 };
+                // Recorded together: a run continued from between them would go on past a skipped step.
+                let mut tx = pool.begin().await?;
                 sqlx::query("UPDATE penfii.automation_run_steps SET state=$3, error_code=$4, finished_at=now() WHERE run_id=$1 AND step_no=$2")
                     .bind(run.id)
                     .bind(step_no)
                     .bind(step_state)
                     .bind(&failure.code)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
                 // Steps after the failed one do not run; steps before it stay done (nothing is rolled back).
                 sqlx::query("UPDATE penfii.automation_run_steps SET state='SKIPPED' WHERE run_id=$1 AND step_no>$2 AND state='PENDING'")
                     .bind(run.id)
                     .bind(step_no)
-                    .execute(pool)
+                    .execute(&mut *tx)
                     .await?;
                 let state = if failure.run_state == "FAILED" && done > 0 {
                     "PARTIAL"
                 } else {
                     failure.run_state
                 };
-                return finish(pool, run, state, Some(&failure.code)).await;
+                finish_in(&mut tx, run, state, Some(&failure.code)).await?;
+                tx.commit().await?;
+                return Ok(());
             }
         }
     }
     debug_assert_eq!(done, total);
     finish(pool, run, "SUCCEEDED", None).await
+}
+
+async fn succeeded(pool: &PgPool, run: Uuid, step_no: i32, refs: &Value) -> Result<(), CoreError> {
+    sqlx::query("UPDATE penfii.automation_run_steps SET state='SUCCEEDED', result_refs=$3, finished_at=now() WHERE run_id=$1 AND step_no=$2")
+        .bind(run)
+        .bind(step_no)
+        .bind(refs)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Records the steps of the chosen branches, numbered in order. A step already recorded stays.
+async fn record_steps(
+    conn: &mut sqlx::PgConnection,
+    run: &Claimed,
+    def: &Definition,
+    chosen: &[usize],
+    parent: Option<Uuid>,
+) -> Result<(), CoreError> {
+    let mut actions = Vec::new();
+    for &index in chosen {
+        if let Some(branch) = def.branches.get(index) {
+            actions.extend(branch.actions.iter().map(|action| (index, action)));
+        }
+    }
+    for (step_no, (index, action)) in (1i32..).zip(actions) {
+        sqlx::query(
+            "INSERT INTO penfii.automation_run_steps(run_id,step_no,branch_index,action_kind,params,idempotency_key,target_ticket_id)
+             VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (run_id,step_no) DO NOTHING",
+        )
+        .bind(run.id)
+        .bind(step_no)
+        .bind(index as i32)
+        .bind(&action.kind)
+        .bind(&action.params)
+        .bind(format!("auto:{}:{step_no}", run.id))
+        .bind(match action.target.as_deref() {
+            // The parent of the run's ticket; none when it has no parent, and the step then fails.
+            Some("parent") => parent,
+            _ => run.ticket_id,
+        })
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The branches a run's recorded result says were chosen (the `results` of [`select_branches`]).
+fn matched_branches(results: Option<&Value>) -> Vec<usize> {
+    results
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| r["matched"] == true)
+        .filter_map(|r| r["branch"].as_u64())
+        .map(|i| i as usize)
+        .collect()
 }
 
 /// Which branches run for this environment, and the per-branch result for the history. Shared with the preview so

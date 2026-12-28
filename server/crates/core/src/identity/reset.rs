@@ -193,7 +193,7 @@ pub async fn confirm(pool: &PgPool, token: &str, password: &str) -> Result<Uuid,
         .await?;
     // The password changed, so whoever held a session or a connected app (the person, or someone who
     // had got in) is signed out everywhere and has to connect again.
-    crate::admin::end_all_access(&mut tx, user_id, "password_reset").await?;
+    crate::accounts::end_all_access(&mut tx, user_id, "password_reset").await?;
     audit(&mut tx, user_id, "user.password_reset").await?;
     tx.commit().await?;
     Ok(user_id)
@@ -206,15 +206,10 @@ async fn audit(
     user_id: Uuid,
     action: &str,
 ) -> Result<(), CoreError> {
-    sqlx::query(
-        "INSERT INTO penfii.audit_entries
-            (id, actor_user_id, action_code, outcome_code, target_kind, target_id, data)
-         VALUES ($1, NULL, $2, 'OK', 'user', $3, '{\"via\":\"email\"}')",
+    crate::audit::write(
+        conn,
+        crate::audit::Entry::user(user_id, action, serde_json::json!({"via": "email"})),
     )
-    .bind(Uuid::new_v4())
-    .bind(action)
-    .bind(user_id)
-    .execute(conn)
     .await?;
     Ok(())
 }

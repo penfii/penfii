@@ -646,7 +646,7 @@ async fn the_user_socket_carries_only_the_persons_own_notices(pool: PgPool) {
         .unwrap();
     assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "space.changed");
 
-    // Falling behind: both screens are told to look again.
+    // Falling behind: every screen is told to look again, the work lists and the Doc tree of each Workspace included.
     for _ in 0..32 {
         live.changes
             .send(ChangeNotice::Project {
@@ -661,6 +661,12 @@ async fn the_user_socket_carries_only_the_persons_own_notices(pool: PgPool) {
         next_frame(&mut ws).await.unwrap()["type"].clone(),
     ];
     assert_eq!(types, [json!("inbox.changed"), json!("space.changed")]);
+    for kind in ["work.changed", "docs.changed"] {
+        assert_eq!(
+            next_frame(&mut ws).await.unwrap(),
+            json!({"v":1,"type":kind,"workspaceId":world.workspace_id})
+        );
+    }
 
     // Access lost: the socket closes.
     live.changes

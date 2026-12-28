@@ -27,10 +27,11 @@ pub const MAX_GROUPS_PER_PROJECT: i64 = 50;
 const CONFLICT_LIST_MAX: i64 = 200;
 
 fn version_conflict(current: i64) -> CoreError {
-    CoreError::conflict_extra(
+    CoreError::stale(
         "version_conflict",
         "the label group changed since you opened it",
-        serde_json::from_value(json!({"currentVersion": current})).unwrap_or_default(),
+        "currentVersion",
+        current,
     )
 }
 

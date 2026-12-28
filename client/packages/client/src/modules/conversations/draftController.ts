@@ -98,6 +98,10 @@ export function createDraftController(options: {
   owner?: string | null
   /** The stored Draft is loaded into an empty box. */
   fill: (body: string) => void
+  /** The stored Draft has been asked for and answered: what it would fill has been filled. */
+  read?: () => void
+  /** The server could not be asked. */
+  unread?: () => void
   /** Puts this text in the box, whatever it holds (a newer Draft from another tab, or the person's own text back). */
   replace?: (body: string) => void
   /** A newer Draft from elsewhere could not simply be taken (see `DraftNotice`); null when that no longer applies. */
@@ -456,10 +460,12 @@ export function createDraftController(options: {
       stored = await api.getDraft(kind, contextId)
     } catch (cause) {
       // Not reachable: the box starts empty, or keeps the tab's copy and tries to save it later.
+      if (!disposed) options.unread?.()
       if (restored !== null && session === copy?.generation && isPassing(cause)) retryLater(cause)
       return
     }
     if (disposed) return
+    queueMicrotask(() => options.read?.())
     if (restored === null || !copy) {
       if (stored && session === null) load(stored)
       return

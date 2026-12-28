@@ -58,6 +58,14 @@ test('every item of the message actions sheet works by touch on a phone', async 
   await open()
   await item('Edit').tap()
   await expect(message.locator('.edit-box')).toBeVisible()
+  // The keyboard opens: the sheet does not take the focus back from the edit box (UI-3 H-2).
+  await expect(message.locator('.edit-box').getByRole('textbox')).toBeFocused()
+  // Its buttons stay inside its frame: the row of them is wider than the box on a narrow phone and wraps (UI-3 H-3).
+  const frame = await message.locator('.edit-box .md-editor').boundingBox()
+  for (const button of await message.locator('.edit-box .md-row-tools').getByRole('button').all()) {
+    const at = await button.boundingBox()
+    expect(at && frame && at.x >= frame.x && at.x + at.width <= frame.x + frame.width).toBe(true)
+  }
   await page.goto(address)
   await open()
   await item('Delete').tap()

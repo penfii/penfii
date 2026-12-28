@@ -5,8 +5,15 @@
    Columns keep their own width, so a wider side panel makes the content scroll sideways instead of squeezing it. */
 .board-page { display: flex; flex-direction: column; overflow: hidden; }
 .board-page > .page-intro { flex: none; }
+/* A low window (a zoomed one): the header would leave the Board or Table no room, so the page scrolls it away. */
+@media (max-height: 36rem) {
+  .page-scroll.board-page { overflow-y: auto; }
+  .board-page > .board-view { flex: none; height: max(100%, 24rem); }
+}
 .board-view { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; padding-top: var(--space-3); }
 .board-view > .board-toolbar, .board-view > .board-error, .board-view > .board-empty { flex: none; }
+/* The scroller takes what is left, not what its content asks for: else a panel above it (archived Tickets) is squeezed. */
+.board-view > .board-viewport, .board-view > .work-scroll { flex-basis: 0; }
 .board-viewport { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
 /* Column width: one value for every column, never from a column's tickets and never from the side panel.
    It is the share of the window (minus rail and sidebar) one column would get, kept between a comfortable
@@ -17,8 +24,8 @@
 .column-drop { flex: 1 1 auto; display: flex; flex-direction: column; gap: var(--space-2); min-height: 10rem; }
 .column-empty { flex: 1 1 auto; display: grid; place-items: center; margin: 0; min-height: 8rem; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); color: var(--text-muted); font-size: .8rem; text-align: center; }
 .column-empty.is-target { color: var(--accent-strong); border-color: var(--accent); background: var(--accent-soft); }
-.board-col.drop-over { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-soft); }
-.board-col.drop-blocked { background: var(--bg-muted); opacity: .75; }
+.board-col.drop-over { outline: 2px solid var(--accent); outline-offset: -2px; }
+.board-col.drop-blocked { opacity: .75; }
 .column-blocked { margin: 0 var(--space-2) var(--space-2); font-size: .8rem; color: var(--text-muted); }
 .board-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: 0 var(--space-4) var(--space-3); }
 .board-note { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--info-soft); color: var(--text-secondary); font-size: .85rem; }
@@ -45,14 +52,14 @@
 .ticket-card-title { font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .ticket-card-parent { color: var(--text-muted); font-size: .72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ticket-card-foot { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .5rem; color: var(--text-secondary); font-size: .74rem; }
-.ticket-assignee { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; max-width: 100%; }
+.ticket-assignee { display: inline-flex; vertical-align: middle; align-items: center; gap: .3rem; min-width: 0; max-width: 100%; }
 .ticket-assignee span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 7rem; }
+/* A row has room for more than a card: there two names that start alike stay apart. */
+.col-assignee .ticket-assignee span:last-child, .list-row-meta .ticket-assignee span:last-child { max-width: 12rem; }
 .ticket-due.overdue { color: var(--danger); font-weight: 600; }
 .ticket-children { display: inline-flex; align-items: center; gap: .35rem; }
 .progress-mini { display: inline-block; width: 28px; height: 4px; border-radius: 2px; background: var(--bg-sunken); overflow: hidden; }
 .progress-mini span { display: block; height: 100%; background: var(--accent); }
-.avatar { display: inline-grid; place-items: center; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--bg-sunken); color: var(--text-secondary); font-size: .6rem; font-weight: 650; flex: none; }
-.avatar[data-initials]::before { content: attr(data-initials); }
 
 .kind-chip, .type-chip, .priority-chip, .label-chip, .state-chip, .current-chip { display: inline-flex; align-items: center; padding: 0 .4rem; border-radius: 999px; font-size: .68rem; line-height: 1.5; white-space: nowrap; background: var(--bg-sunken); color: var(--text-secondary); }
 .kind-epic { background: var(--epic-soft); color: var(--epic-text); }
@@ -174,7 +181,6 @@
 .comment-form { display: grid; gap: var(--space-2); }
 .activity-body { display: grid; gap: .2rem; min-width: 0; }
 .activity-sentence { margin: 0; font-size: .85rem; }
-.via-chip { margin-left: .5rem; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--border); font-size: .75rem; color: var(--text-muted); white-space: nowrap; }
 .activity-feed { display: grid; gap: var(--space-3); }
 .change-line { display: grid; grid-template-columns: 5rem minmax(0, 1fr) auto minmax(0, 1fr); gap: .25rem var(--space-2); align-items: baseline; font-size: .8rem; }
 .change-line.wide { grid-template-columns: 5rem minmax(0, 1fr); }
@@ -375,6 +381,9 @@
 .pop-panel.wide { width: min(24rem, calc(100vw - 2 * var(--space-4))); }
 .filter-panel { display: grid; gap: var(--space-3); }
 .filter-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+/* In a phone's sheet the sheet already has the title; the head keeps its button. */
+.m-sheet-body .filter-panel-head { justify-content: flex-end; }
+.m-sheet-body .filter-panel-head strong { display: none; }
 .filter-labelgroup { border: 0; margin: 0 0 var(--space-2); padding: 0; display: flex; flex-wrap: wrap; gap: .25rem var(--space-3); min-width: 0; width: 100%; }
 .filter-labelgroup legend { padding: 0; margin-bottom: .15rem; font-size: .75rem; font-weight: 650; color: var(--text); float: left; width: 100%; }
 .filter-group { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem var(--space-3); min-width: 0; }
@@ -533,7 +542,7 @@
 .bulk-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2) var(--space-3); }
 .bulk-result { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--bg-elevated); }
 .bulk-result.has-failures { border: 1px solid var(--danger); }
-.bulk-failures { margin: var(--space-1) 0 0; padding-inline-start: 1.2rem; font-size: .82rem; }
+.bulk-failures { margin: var(--space-1) 0 0; padding-inline-start: 1.2rem; font-size: .82rem; max-height: 12rem; overflow-y: auto; }
 .bulk-reason { color: var(--danger); }
 
 .planning-page { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-5); max-width: 60rem; min-width: 0; }
@@ -541,7 +550,7 @@
    table) and pushes the whole Project page sideways (PFI-091 #1). */
 .planning-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); min-width: 0; }
 .planning-item-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.planning-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.planning-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .planning-ended { margin: var(--space-3) 0 0; font-size: .85rem; color: var(--text-secondary); }
 .sprint-tickets, .sprint-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 .sprint-summary { margin: 0; font-size: .85rem; color: var(--text-secondary); }
@@ -555,6 +564,8 @@
 .saved-list { list-style: none; padding: 0; }
 .saved-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .saved-open { min-width: 0; flex: 1 1 12rem; }
+/* A row of Later holds a title, its place, a note and a reminder: each on its own line. */
+.saved-row > div.saved-open { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; }
 .saved-actions { display: inline-flex; gap: var(--space-1); align-items: center; }
 .saved-on { color: var(--accent-strong); }
 .ticket-saved { display: inline-flex; gap: 2px; }
@@ -660,6 +671,8 @@
 .calendar-interval { display: inline-flex; align-items: center; gap: .25rem; }
 .calendar-interval input { width: 4.5rem; }
 .calendar-holidays ul { list-style: none; padding: 0; margin: 0 0 var(--space-2); display: grid; gap: .2rem; }
+.calendar-holidays .prop-inline { flex-wrap: wrap; }
+.calendar-holidays .prop-inline .btn { white-space: nowrap; }
 @media (max-width: 960px) {
   .schedule-view > div { flex-direction: column; gap: 0; }
   .calendar-day { align-items: flex-start; }
@@ -687,7 +700,7 @@
 .report-chart .series { stroke: var(--accent); stroke-width: 2; }
 .report-chart .dot { fill: var(--accent); }
 .report-chart .bar { fill: var(--accent); }
-.report-table { width: 100%; margin-top: var(--space-1); }
+.record-table.report-table { width: 100%; margin: var(--space-1) 0 0; }
 .report-table th, .report-table td { text-align: left; padding: .25rem var(--space-2); vertical-align: top; }
 .report-table tr.counted td:last-child { font-weight: 600; }
 .velocity { margin-bottom: var(--space-4); }
@@ -775,7 +788,8 @@
 .calendar-settings > small.hint { display: block; margin-bottom: var(--space-2); }
 
 /* The search form, filters and notes share the page's side padding with the results below them. */
-.search-page > .search-form, .search-page > .chip-row, .search-page > p.hint, .search-page > .board-note, .search-page > .board-error { margin-inline: var(--space-4); }
+.search-page > .search-form, .search-page > .chip-row, .search-page > p.hint, .search-page > .board-note, .search-page > .board-error, .search-page > .search-empty { margin-inline: var(--space-4); }
+.search-page > .search-form { margin-top: var(--space-3); }
 .search-results { list-style: none; }
 
 .inbox-tools { display: flex; justify-content: flex-end; padding: var(--space-3) var(--space-4) 0; }
@@ -812,6 +826,8 @@
 .ticket-panel-head .key-button { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 @media (pointer: coarse) {
   .ticket-panel-head button, .ticket-panel-head .btn { min-height: 44px; }
+  /* A short State name in a 44 px high control was drawn as a circle. */
+  .ticket-panel-head .state-trigger { min-width: 4rem; justify-content: center; }
   .ticket-panel-head .ticket-head-tools .icon-button { width: 2.75rem; height: 2.75rem; }
 }
 .description-view.clamped { padding-bottom: 0; }
@@ -843,9 +859,13 @@
 .state-dot.done { background: var(--success-mark); }
 .state-dot.canceled { background: var(--status-canceled); }
 .board-col h2 { padding-right: 2.2rem; }
+/* The header covers the column's own padding, so no card shows above or beside it once it has stuck. */
+.board-col-head { position: sticky; top: 0; z-index: 3; margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) 0; padding: var(--space-3) var(--space-3) var(--space-1); border-radius: var(--radius-md) var(--radius-md) 0 0; background: inherit; }
+/* A card brought into view by the keyboard stops below the header, not under it. */
+.board-viewport { scroll-padding-top: 4rem; }
 .board-count { padding: 0 0.45rem; border-radius: 99px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 0.72rem; font-weight: 700; }
-.board > .board-col > .quick-add-trigger { position: absolute; top: var(--space-2); right: var(--space-2); width: 1.75rem; height: 1.75rem; padding: 0; justify-content: center; border: 0; border-radius: var(--radius-sm); font-size: 1.1rem; line-height: 1; }
-.board > .board-col > .quick-add-trigger .quick-add-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.board-col-head > .quick-add-trigger { position: absolute; top: calc(var(--space-3) + 0.125rem); right: var(--space-2); width: 1.75rem; height: 1.75rem; padding: 0; justify-content: center; border: 0; border-radius: var(--radius-sm); font-size: 1.1rem; line-height: 1; }
+.board-col-head > .quick-add-trigger .quick-add-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Board toolbar (frame 2.1): the view tabs, the layout switch and the controls share one row on the cream page. */
 .view-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-6); }
@@ -885,6 +905,9 @@
 
 /* Board card (frame 2.1): a quiet key, square-ish chips (type beige, priority orange, label blue), 12px radius. */
 .board > .board-col { background: var(--board-column); }
+/* After the rule above, which would take their colour: the column a card is over, and one that does not take it. */
+.board > .board-col.drop-over { background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--board-column); }
+.board > .board-col.drop-blocked { background: var(--bg-muted); }
 .ticket-card { border-radius: 12px; border-color: var(--border); box-shadow: 0 1px 3px color-mix(in srgb, var(--shadow-colour) 6%, transparent); }
 .ticket-card-open { padding: 14px; display: grid; gap: 10px; }
 .ticket-card .ticket-key { color: var(--text-muted); font-size: 0.75rem; font-weight: 700; }
@@ -987,6 +1010,8 @@
 /* Phone select mode: the List's rows are chosen, and the bar holds what can be done with them. */
 .phone-bulk { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--accent); background: var(--accent-soft); }
 .phone-bulk strong { flex: 1 1 100%; }
+/* The progress and what will be left out stay with the bar, inside its padding. */
+.phone-bulk > p { flex: 1 1 100%; margin: 0; }
 .phone-bulk .btn { min-height: 44px; }
 .list-row-check { width: 22px; height: 22px; margin: 0 var(--space-1) 0 0; flex: none; }
 .list-row.checked { background: var(--accent-soft); }
@@ -1207,7 +1232,7 @@ span.list-row-check { display: inline-block; }
 .col-menu-trigger { display: inline-grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); cursor: pointer; }
 .col-menu-trigger:hover, .col-menu-trigger[aria-expanded="true"] { background: var(--bg-elevated); color: var(--text); }
 .col-menu-trigger:focus-visible { box-shadow: var(--focus); }
-@media (pointer: coarse), (max-width: 640px) { .col-menu-trigger { width: 2.75rem; height: 2.75rem; } }
+@media (pointer: coarse), (max-width: 640px) { .col-menu-trigger { width: 2.75rem; height: 2.75rem; } .board-col-head > .quick-add-trigger { top: var(--space-3); width: 2.75rem; height: 2.75rem; } }
 .column-menu-panel { width: min(18rem, calc(100vw - 16px)); }
 .column-menu-panel [role="menuitem"] { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-height: 44px; font-weight: 600; }
 .column-menu-panel [role="menuitem"] small { color: var(--text-muted); font-size: .75rem; font-weight: 400; }
@@ -1310,3 +1335,12 @@ span.list-row-check { display: inline-block; }
   .report-chart .axis-label, .gantt-svg .axis-label { fill: CanvasText; }
   .gantt-svg .today-label { fill: CanvasText; stroke: Canvas; }
 }
+
+/* Long lists draw their first entries and more on request (PFI-228). */
+.cap-more { justify-content: center; }
+.cap-pinned-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .25rem 0; }
+.list-row-more { list-style: none; padding: 0 var(--space-3); }
+/* A card off screen is not laid out or painted; its height is kept once known. */
+.board .ticket-card { content-visibility: auto; contain-intrinsic-size: auto 120px; }
+/* The containment clips what is drawn outside the card, which is where the focus ring of its buttons is. */
+.board .ticket-card:focus-within { content-visibility: visible; }

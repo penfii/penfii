@@ -3,11 +3,12 @@ import { TypedDialog } from '../../ui/TypedDialog'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { ShareScopePicker, startScope, type ShareScope } from './ShareScopePicker'
 import { DocPlaceField, useDocPlace, type DocPlace } from './DocPlaceField'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
+import { QueryError } from '../../ui/QueryError'
 
 // The template preview parses Markdown; the dialog is reached from the sidebar's page tree, so the parser loads with
 // the first preview, not with every page (bundle budget, M8).
@@ -80,7 +81,7 @@ export function NewDocDialog({
 
   return (
     <TypedDialog open={open} title={t('docs.new.title')} onClose={onClose} presentation="full">
-      <form
+      <form className="stack"
         onSubmit={(event) => {
           event.preventDefault()
           if (!focusFirstOver(event.currentTarget)) void submit()
@@ -94,7 +95,7 @@ export function NewDocDialog({
           <section className="doc-template-preview" aria-label={t('docs.template.preview')}>
             <h3>{t('docs.template.preview')}</h3>
             {template.isPending ? <p className="hint">{t('docs.move.checking')}</p> : null}
-            {template.isError ? <p className="hint" role="alert">{t('docs.template.previewError')}</p> : null}
+            {template.isError ? <QueryError query={template} message={t('docs.template.previewError')} compact /> : null}
             {template.data && !template.data.contentMd.trim() ? <p className="hint">{t('docs.template.previewEmpty')}</p> : null}
             {template.data?.contentMd.trim() ? (
               <Suspense fallback={<p className="hint">{t('docs.move.checking')}</p>}>

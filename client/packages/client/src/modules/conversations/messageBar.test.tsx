@@ -169,6 +169,29 @@ describe('the quick action bar of a message (PFI-159)', () => {
   })
 })
 
+// UI-3 H-1: by keyboard an item holds the focus and is removed with the menu.
+describe('the focus after a menu item chosen by keyboard', () => {
+  const choose = (name: string) => {
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Message actions' }))
+    const item = screen.getByRole('menuitem', { name })
+    item.focus()
+    fireEvent.click(item, { detail: 0 })
+  }
+
+  it('returns to the message actions when the delete question is cancelled', async () => {
+    mount()
+    choose('Delete')
+    fireEvent.click(await screen.findByRole('button', { name: 'Go back' }))
+    await waitFor(() => expect(document.activeElement).toBe(within(bar()).getByRole('button', { name: 'Message actions' })))
+  })
+
+  it('stays on the message actions after an action that opens nothing to focus', () => {
+    mount()
+    choose('Copy text')
+    expect(document.activeElement).toBe(within(bar()).getByRole('button', { name: 'Message actions' }))
+  })
+})
+
 describe('copying the link of a message (PFI-158)', () => {
   it('copies the link of the message in this workspace, says so, and puts the focus back on the actions', async () => {
     mount()
@@ -215,5 +238,25 @@ describe('the list in two densities (PFI-162)', () => {
     const view = mount()
     expect(view.container.querySelector('article')?.getAttribute('data-density')).toBe('basic')
     expect(view.container.querySelector('.gutter-time')).toBeNull()
+  })
+})
+
+describe('the quick reactions by keyboard', () => {
+  it('give the focus back to their button after a pick or Escape, not to the page', () => {
+    mount()
+    const toggle = within(bar()).getByRole('button', { name: 'Add reaction' })
+    const open = () => {
+      fireEvent.click(toggle)
+      const first = bar().querySelector<HTMLButtonElement>('.reaction-popover button')!
+      first.focus()
+      return first
+    }
+    // Enter or Space on a button is a click with no pointer (detail 0).
+    fireEvent.click(open(), { detail: 0 })
+    expect(bar().querySelector('.reaction-popover')).toBeNull()
+    expect(document.activeElement).toBe(toggle)
+    fireEvent.keyDown(open(), { key: 'Escape' })
+    expect(bar().querySelector('.reaction-popover')).toBeNull()
+    expect(document.activeElement).toBe(toggle)
   })
 })

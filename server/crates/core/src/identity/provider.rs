@@ -44,7 +44,7 @@ pub struct HttpTransport {
 
 impl HttpTransport {
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::net::http_client()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(8))
             .user_agent("penfii")
@@ -125,6 +125,9 @@ pub struct ExternalProfile {
     pub email_proves_ownership: bool,
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
+    /// When the person last authenticated at the provider, as the verified ID token says it (`auth_time`,
+    /// seconds since the epoch). `None` without that claim; GitHub has no ID token.
+    pub auth_time: Option<f64>,
     /// Non-authoritative snapshot (for example Microsoft `tid` / `oid`).
     pub claims: Value,
 }
@@ -458,6 +461,7 @@ impl OidcProvider {
             email_proves_ownership: proves,
             display_name: claims["name"].as_str().map(str::to_string),
             avatar_url: claims["picture"].as_str().map(str::to_string),
+            auth_time: claims["auth_time"].as_f64(),
             claims: snapshot,
         })
     }
@@ -527,6 +531,14 @@ impl Provider for OidcProvider {
                     query
                         .append_pair("prompt", "login")
                         .append_pair("max_age", "0");
+                    // Asks for `auth_time`, which the callback checks. Google documents this way only;
+                    // Microsoft sends the claim when the app registration names it as an optional claim.
+                    if self.config.kind != "microsoft" {
+                        query.append_pair(
+                            "claims",
+                            r#"{"id_token":{"auth_time":{"essential":true}}}"#,
+                        );
+                    }
                 }
             }
             Ok(url.to_string())
@@ -694,6 +706,7 @@ impl Provider for GithubProvider {
                     .or_else(|| user["login"].as_str())
                     .map(str::to_string),
                 avatar_url: user["avatar_url"].as_str().map(str::to_string),
+                auth_time: None,
                 claims: json!({"login": user["login"]}),
             })
         })
@@ -871,5 +884,43 @@ impl AuthProviders {
             );
         }
         Ok(set)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_client_keeps_its_roots_and_habits() {
+        let transport = HttpTransport::new();
+        crate::test_tls::check(
+            "identity::provider::tests::the_client_keeps_its_roots_and_habits",
+            true,
+            |url| {
+                let request = transport.client.get(url);
+                async move {
+                    request
+                        .send()
+                        .await
+                        .map(|response| response.status().as_u16())
+                        .map_err(|error| format!("{error:?}"))
+                }
+            },
+        )
+        .await;
+    }
+
+    /// The other half of the root store: a public certificate is accepted.
+    #[tokio::test]
+    #[ignore = "needs outbound HTTPS"]
+    async fn a_public_providers_certificate_is_accepted() {
+        let found = HttpTransport::new()
+            .client
+            .get("https://accounts.google.com/.well-known/openid-configuration")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(found.status().as_u16(), 200);
     }
 }

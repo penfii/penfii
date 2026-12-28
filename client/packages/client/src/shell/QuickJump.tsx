@@ -1,9 +1,11 @@
 import { Suspense, useEffect, useState } from 'react'
 import { preloadable } from '../app/preloadable'
 import { isPaletteChord, OPEN_PALETTE_EVENT } from '../modules/attention/paletteTrigger'
+import { withTexts } from '../i18n/withTexts'
 
 /** Quick jump is its own chunk (with the Ticket template commands it lists): the first screen does not carry it. */
-const Palette = preloadable(() => import('./QuickJumpPalette'), 'QuickJumpPalette')
+const loadPalette = withTexts(() => import('./QuickJumpPalette'), 'QuickJumpPalette')
+const Palette = preloadable(loadPalette, 'QuickJumpPalette')
 
 /**
  * Mounts Quick jump. Until a person asks for it nothing but the two ways to ask is here: the chord and the buttons' event.

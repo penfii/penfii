@@ -387,7 +387,7 @@ describe('Project permissions', () => {
     for (const call of [api.setProjectGrant, api.removeProjectGrant, api.linkProjectTeam, api.unlinkProjectTeam, api.setProjectTeamRole]) call.mockResolvedValue(undefined)
     mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
     fireEvent.change(await screen.findByLabelText('Vic: Role'), { target: { value: 'EDITOR' } })
-    await waitFor(() => expect(api.setProjectGrant).toHaveBeenCalledWith('p', 'v', 'EDITOR'))
+    await waitFor(() => expect(api.setProjectGrant).toHaveBeenCalledWith('p', 'v', 'EDITOR', 'VIEWER'))
     fireEvent.click(screen.getByRole('button', { name: 'Remove Vic' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove access' }))
     await waitFor(() => expect(api.removeProjectGrant).toHaveBeenCalledWith('p', 'v'))
@@ -397,7 +397,7 @@ describe('Project permissions', () => {
     expect(newRole.value).toBe('VIEWER')
     fireEvent.change(newRole, { target: { value: 'EDITOR' } })
     fireEvent.click(await screen.findByRole('button', { name: /Nina/ }))
-    await waitFor(() => expect(api.setProjectGrant).toHaveBeenCalledWith('p', 'n', 'EDITOR'))
+    await waitFor(() => expect(api.setProjectGrant).toHaveBeenCalledWith('p', 'n', 'EDITOR', null))
     // Linking a Team gives nothing; a role is a second step, and ending it keeps the link.
     fireEvent.change(screen.getByLabelText('Team to link'), { target: { value: 'z' } })
     fireEvent.click(screen.getByRole('button', { name: 'Link team' }))
@@ -414,6 +414,20 @@ describe('Project permissions', () => {
     // A Team linked without a role gives nothing, so unlinking it asks nothing.
     fireEvent.click(screen.getByRole('button', { name: 'Unlink Linked' }))
     await waitFor(() => expect(api.unlinkProjectTeam).toHaveBeenCalledWith('p', 'q'))
+  })
+
+  // PFI-239: a grant someone else changed first is refused; the person is told and sees the value that stands.
+  it('says that a role was changed by someone else and shows the one that stands', async () => {
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
+    api.getProjectPermissions.mockResolvedValue(permissions)
+    api.setProjectGrant.mockImplementation(() => {
+      api.getProjectPermissions.mockResolvedValue({ ...permissions, members: permissions.members.map((member) => (member.userId === 'v' ? { ...member, role: 'ADMIN' } : member)) })
+      return Promise.reject(new ApiError(409, 'version_conflict', 'conflict'))
+    })
+    mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    fireEvent.change(await screen.findByLabelText('Vic: Role'), { target: { value: 'EDITOR' } })
+    expect(await screen.findByText('Someone else changed this first. The latest values are loaded. Try again.')).toBeTruthy()
+    await waitFor(() => expect((screen.getByLabelText('Vic: Role') as HTMLSelectElement).value).toBe('ADMIN'))
   })
 
   it('says who loses access before a change takes it away, and changes nothing on Go back (PR-21)', async () => {

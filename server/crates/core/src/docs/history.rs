@@ -23,10 +23,11 @@ const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 200;
 
 fn conflict(current_revision: i64) -> CoreError {
-    CoreError::conflict_extra(
+    CoreError::stale(
         "version_conflict",
         "the page was saved by someone else since you opened it",
-        serde_json::from_value(json!({"currentRevision": current_revision})).unwrap_or_default(),
+        "currentRevision",
+        current_revision,
     )
 }
 
@@ -178,11 +179,14 @@ pub async fn restore_version(
             revision,
             &found,
             Some(actor),
-            json!({"source": "restore", "editorIds": [actor], "restoredVersionNo": version_no,
-                   "keptVersionNo": kept}),
+            saved_facts(
+                json!({"source": "restore", "editorIds": [actor], "restoredVersionNo": version_no,
+                       "keptVersionNo": kept}),
+                title != old_title,
+            ),
         )
         .await?;
-        crate::admin::audit(
+        crate::audit::audit(
             &mut tx,
             workspace,
             Some(actor),
@@ -358,7 +362,10 @@ async fn save_source(
             revision,
             &found,
             Some(actor),
-            json!({"source": "save", "editorIds": [actor]}),
+            saved_facts(
+                json!({"source": "save", "editorIds": [actor]}),
+                title != old_title,
+            ),
         )
         .await?;
     }
@@ -517,6 +524,7 @@ async fn version_json(
         .await?;
         value["contentMd"] = json!(content);
     }
+    add_via(conn, page_id, std::slice::from_mut(&mut value)).await?;
     Ok(value)
 }
 
@@ -532,6 +540,38 @@ fn version_row(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
     }))
 }
 
+/// Says for each of a page's Versions which AI app made it (`via`, null without one): the app of the call that made
+/// its `doc.version_created` event.
+async fn add_via(
+    conn: &mut sqlx::PgConnection,
+    page_id: Uuid,
+    versions: &mut [Value],
+) -> Result<(), CoreError> {
+    let numbers: Vec<i64> = versions
+        .iter()
+        .filter_map(|v| v["versionNo"].as_i64())
+        .collect();
+    let made: Vec<(i64, Uuid)> = sqlx::query_as(
+        "SELECT (facts->>'versionNo')::bigint, command_id FROM penfii.domain_events
+         WHERE target_id=$1 AND target_kind='DOC' AND event_kind='doc.version_created'
+           AND (facts->>'versionNo')::bigint = ANY($2)",
+    )
+    .bind(page_id)
+    .bind(&numbers)
+    .fetch_all(&mut *conn)
+    .await?;
+    let commands: Vec<Uuid> = made.iter().map(|(_, command)| *command).collect();
+    let apps = crate::work::client_names(conn, &commands).await?;
+    for version in versions {
+        version["via"] = made
+            .iter()
+            .find(|(number, _)| version["versionNo"].as_i64() == Some(*number))
+            .and_then(|(_, command)| apps.get(command))
+            .map_or(Value::Null, |name| Value::String(name.clone()));
+    }
+    Ok(())
+}
+
 /// The Versions of a page, newest first.
 pub async fn list_versions(
     pool: &PgPool,
@@ -541,8 +581,9 @@ pub async fn list_versions(
     limit: Option<i64>,
 ) -> Result<Value, CoreError> {
     let mut conn = pool.acquire().await?;
-    let trashed = super::trash::reads_trashed(&mut conn, actor, page_id).await?;
-    load_page_in(&mut conn, page_id, trashed).await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let trashed = super::trash::reads_trashed(&mut tx, actor, page_id).await?;
+    load_page_in(&mut tx, page_id, trashed).await?;
     let limit = crate::paging::clamp_limit(limit, DEFAULT_LIMIT, MAX_LIMIT);
     let rows = sqlx::query(
         "SELECT v.version_no, v.title, v.content_md, v.content_hash, v.source_revision_no, v.created_by,
@@ -557,14 +598,15 @@ pub async fn list_versions(
     .bind(page_id)
     .bind(before)
     .bind(limit + 1)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await?;
     let more = rows.len() as i64 > limit;
-    let items = rows
+    let mut items = rows
         .iter()
         .take(usize::try_from(limit).unwrap_or(0))
         .map(version_row)
         .collect::<Result<Vec<_>, _>>()?;
+    add_via(&mut tx, page_id, &mut items).await?;
     let next = more
         .then(|| items.last().and_then(|v| v["versionNo"].as_i64()))
         .flatten();
@@ -579,7 +621,17 @@ pub async fn get_version(
     version_no: i32,
 ) -> Result<Value, CoreError> {
     let mut conn = pool.acquire().await?;
-    let trashed = super::trash::reads_trashed(&mut conn, actor, page_id).await?;
-    load_page_in(&mut conn, page_id, trashed).await?;
-    version_json(&mut conn, actor, page_id, version_no, true).await
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let trashed = super::trash::reads_trashed(&mut tx, actor, page_id).await?;
+    load_page_in(&mut tx, page_id, trashed).await?;
+    version_json(&mut tx, actor, page_id, version_no, true).await
+}
+
+/// The facts of a content write, saying when the title changed with it: the Doc tree shows titles.
+fn saved_facts(mut facts: serde_json::Value, title_changed: bool) -> serde_json::Value {
+    if title_changed {
+        facts["titleChanged"] = serde_json::Value::Bool(true);
+    }
+    facts
 }

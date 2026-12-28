@@ -1,11 +1,12 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ getSpace: vi.fn(), listWorkspaces: vi.fn(), getFavorites: vi.fn() }))
+const api = vi.hoisted(() => ({ getSpace: vi.fn(), listWorkspaces: vi.fn(), getFavorites: vi.fn(), listPeople: vi.fn() }))
 vi.mock('../api', () => ({ api }))
 vi.mock('./create', () => ({ useCreate: () => () => undefined }))
 
 import { ContextSidebar } from './ContextSidebar'
+import { FacesProvider } from '../modules/people/faces'
 import { renderWithProviders } from '../test/renderWithProviders'
 
 const channels = (count: number, unread: (index: number) => number = () => 0) =>
@@ -106,5 +107,22 @@ describe('a long channel list in Chat (PFI-177)', () => {
     const names = within(group()).getAllByRole('link', { name: /chan-\d+/ }).map((item) => /chan-\d{3}/.exec(item.textContent ?? '')?.[0])
     expect(names[0]).toBe('chan-020')
     expect(within(group()).getByRole('button', { name: 'Show 14 more channels' })).toBeTruthy()
+  })
+})
+
+describe('a direct message in the list (PFI-272)', () => {
+  it('shows the photo of the one other person, and letters for a group', async () => {
+    const peer = (id: string, displayName: string) => ({ id, displayName, username: null })
+    api.listPeople.mockResolvedValue(['u1', 'u2'].map((userId) => ({ userId, state: 'ACTIVE', hasAvatar: true, avatarRevision: 3 })))
+    api.getSpace.mockResolvedValue({ teams: [], projects: [], channels: [], dms: [
+      { conversationId: 'd1', peers: [peer('u1', 'Alice')], unreadCount: 0, lastMessageAt: null, lastMessagePreview: null },
+      { conversationId: 'd2', peers: [peer('u1', 'Alice'), peer('u2', 'Bora')], unreadCount: 0, lastMessageAt: null, lastMessagePreview: null },
+    ] })
+    renderWithProviders(<FacesProvider workspaceId="w"><ContextSidebar workspaceId="w" section="chat" /></FacesProvider>, { route: '/w/w/chat', path: '/w/:workspaceId/chat' })
+    const one = await screen.findByRole('link', { name: 'Alice' })
+    await waitFor(() => expect(one.querySelector('img')?.getAttribute('src')).toBe('/v1/users/u1/avatar?v=3'))
+    const group = screen.getByRole('link', { name: 'Alice, Bora' })
+    expect(group.querySelector('img')).toBeNull()
+    expect(group.querySelector('.avatar')?.textContent).toBe('A')
   })
 })

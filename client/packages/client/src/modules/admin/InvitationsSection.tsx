@@ -3,20 +3,32 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { InvitationCreated, InvitationSummary } from '@penfii/contracts'
 import { api } from '../../api'
 import { Badge, Button, useConfirm } from '../../design/ui'
-import { formatStamp } from '../../format'
+import { formatDate } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { OpenCreate } from '../../shell/WorkspaceShell'
+import { QueryError } from '../../ui/QueryError'
 import { InviteResult } from './InviteResult'
 import { mailReasonKey } from './mailReason'
 import { useAdminAction } from './useAdminAction'
 import '../spaces/teamLifecycle.css'
 
+/** The date and the time, each kept whole: in a narrow column the expiry breaks between them and nowhere else (UI-1 C-2). */
+function Expiry({ iso, locale }: { iso: string; locale: string }) {
+  const at = new Date(iso)
+  if (Number.isNaN(at.getTime())) return iso
+  return <><span className="cell-nowrap">{formatDate(locale, { dateStyle: 'medium' }, at)}</span> <span className="cell-nowrap">{formatDate(locale, { timeStyle: 'short' }, at)}</span></>
+}
+
 export function InvitationsSection({ workspaceId, viewerRole }: { workspaceId: string; viewerRole: 'OWNER' | 'ADMIN' }) {
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
-  const invitations = useQuery(queries.adminInvitations(workspaceId))
+  // Read again only while a mail is on its way: its result is recorded after the request that sent it.
+  const invitations = useQuery({
+    ...queries.adminInvitations(workspaceId),
+    refetchInterval: (query) => (query.state.data?.some((invitation) => invitation.emailStatus === 'PENDING') ? 3000 : false),
+  })
   const { perform, busy, error, dialog } = useAdminAction()
   const { confirm, dialog: confirmDialog } = useConfirm()
   // The link of the invitation that was just sent again: shown once, it is not stored anywhere.
@@ -48,7 +60,7 @@ export function InvitationsSection({ workspaceId, viewerRole }: { workspaceId: s
       <OpenCreate kind="invite" label={t('create.invite')} />
       {reissued ? <InviteResult invitation={reissued} /> : null}
       {invitations.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {invitations.isError ? <p className="form-error" role="alert">{t('admin.loadError')}</p> : null}
+      {invitations.isError ? <QueryError query={invitations} /> : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       {invitations.data && invitations.data.length === 0 ? <p className="hint">{t('admin.invitations.empty')}</p> : null}
       {invitations.data && invitations.data.length > 0 ? (
@@ -79,14 +91,14 @@ export function InvitationsSection({ workspaceId, viewerRole }: { workspaceId: s
                   <td className="cell-nowrap" data-label={t('admin.invitations.role')}>{t(`admin.role.${invitation.role as 'OWNER' | 'ADMIN' | 'MEMBER'}`)}</td>
                   <td className="cell-invitation-team" data-label={t('admin.invitations.team')}><InvitationTeam invitation={invitation} /></td>
                   <td data-label={t('admin.invitations.status')}><Badge tone={invitation.status === 'PENDING' ? 'accent' : 'neutral'}>{t(`admin.invitations.status.${invitation.status}`)}</Badge></td>
-                  <td data-label={t('admin.invitations.expires')}>{formatStamp(invitation.expiresAt, locale)}</td>
-                  <td className="cell-invitation-mail" data-label={t('admin.invitations.mail')}>
+                  <td className="cell-invitation-expires" data-label={t('admin.invitations.expires')}><Expiry iso={invitation.expiresAt} locale={locale} /></td>
+                  <td className="cell-invitation-mail" aria-live="polite" data-label={t('admin.invitations.mail')}>
                     {invitation.emailStatus ? (
                       <Badge tone={invitation.emailStatus === 'FAILED' ? 'accent' : 'neutral'}>{t(`admin.invitations.mail.${invitation.emailStatus}`)}</Badge>
                     ) : null}
                     {invitation.emailStatus === 'FAILED' && invitation.emailError ? <small className="hint invitation-team-note">{t(mailReasonKey(invitation.emailError))}</small> : null}
                   </td>
-                  <td data-label={t('admin.invitations.by')}>{invitation.createdByName ?? ''}</td>
+                  <td className="cell-invitation-by" data-label={t('admin.invitations.by')}>{invitation.createdByName ?? ''}</td>
                   <td>
                     <span className="row-actions">
                       {canReissue ? (

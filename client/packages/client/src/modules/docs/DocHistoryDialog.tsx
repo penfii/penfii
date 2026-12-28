@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { DocPage, DocVersionSummary } from '@penfii/contracts'
-import { api } from '../../api'
 import { Button, Dialog } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { DocMarkdown } from './DocMarkdown'
 import { formatDate } from '../../format'
+import { QueryError, lostRead } from '../../ui/QueryError'
+import { docQueries } from './queries'
 
 /**
  * History: the Versions people created, newest first. A Version can be viewed, and restored: the server puts it back as a
@@ -36,13 +36,7 @@ export function DocHistoryDialog({
   const [confirming, setConfirming] = useState<number | null>(null)
   const [restoring, setRestoring] = useState(false)
   const canRestore = onRestore !== undefined && !restoreBlocked
-  const list = useInfiniteQuery({
-    queryKey: queryKeys.docVersions(page.id),
-    queryFn: ({ pageParam }) => api.getDocVersions(page.id, pageParam),
-    initialPageParam: undefined as number | undefined,
-    getNextPageParam: (last) => last.nextBefore ?? undefined,
-    enabled: open,
-  })
+  const list = useInfiniteQuery({ ...docQueries.versions(page.id), enabled: open })
   const items: DocVersionSummary[] = list.data?.pages.flatMap((p) => p.items) ?? []
   const when = (iso: string) => formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, new Date(iso))
 
@@ -83,8 +77,8 @@ export function DocHistoryDialog({
         />
       ) : list.isPending ? (
         <p className="hint" role="status">{t('loading')}</p>
-      ) : list.isError ? (
-        <p className="board-error" role="alert">{t('docs.history.loadError')}</p>
+      ) : lostRead(list) ? (
+        <QueryError query={list} message={t('docs.history.loadError')} compact />
       ) : items.length === 0 ? (
         <p className="hint">{t('docs.history.empty')}</p>
       ) : (
@@ -99,7 +93,7 @@ export function DocHistoryDialog({
                   {' · '}
                   {item.title}
                   {item.isCurrent ? <span className="doc-badge">{t('docs.history.current')}</span> : null}
-                  <div className="hint">{item.createdByName} · {when(item.createdAt)}</div>
+                  <div className="hint">{item.createdByName}{item.via ? <span className="via-chip" title={item.via}>{t('docs.via', { client: item.via })}</span> : null} · {when(item.createdAt)}</div>
                 </div>
                 <span className="doc-history-actions">
                   <Button variant="secondary" onClick={() => setViewing(item.versionNo)}>{t('docs.history.view')}</Button>
@@ -143,7 +137,7 @@ function VersionPreview({
         {onRestore ? <Button onClick={onRestore}>{t('docs.history.restore')}</Button> : null}
       </div>
       {version.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {version.isError ? <p className="board-error" role="alert">{t('docs.history.loadError')}</p> : null}
+      {version.isError ? <QueryError query={version} message={t('docs.history.loadError')} compact /> : null}
       {version.data ? (
         <>
           <h3>{version.data.title}</h3>

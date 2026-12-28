@@ -34,8 +34,7 @@ fn max_connections(raw: Option<&str>) -> Result<u32, String> {
 
 /// One pool for the whole process: the request handlers and every background task (event
 /// consumers, reminders, retention, search maintenance) draw from it, each holding a connection
-/// only for the length of one query or transaction. The co-editing owner keeps one more connection
-/// of its own outside the pool, so PostgreSQL sees up to `max + 1` per core-api process.
+/// only for the length of one query or transaction.
 pub async fn connect(database_url: &str) -> Result<PgPool, sqlx::Error> {
     let max =
         max_connections_from_env().map_err(|message| sqlx::Error::Configuration(message.into()))?;
@@ -216,6 +215,11 @@ pub(crate) const SCHEMA: &str = "penfii";
 
 /// The numbered files in `database/migrations/`, compiled into the binary.
 static MIGRATOR: Migrator = sqlx::migrate!("../../../database/migrations");
+
+/// The version of the newest migration this build has.
+pub fn latest_migration() -> i64 {
+    MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0)
+}
 
 /// Applies every migration that has not been applied yet.
 ///

@@ -4,7 +4,7 @@ import type { ProjectPermissions, ProjectRole } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 
 const ROLES: ProjectRole[] = ['ADMIN', 'EDITOR', 'VIEWER']
 

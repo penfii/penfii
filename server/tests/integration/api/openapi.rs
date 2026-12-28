@@ -6,10 +6,6 @@ use sqlx::PgPool;
 
 use crate::common::{Env, contract};
 
-/// Loose answers there are (`contract::loose_answers`): the number may fall and must not grow. Lower it when a
-/// schema is filled in.
-const LOOSE_ANSWERS: usize = 98;
-
 #[test]
 fn no_schema_uses_the_keyword_nullable() {
     fn walk(value: &Value, at: &str, found: &mut Vec<String>) {
@@ -36,14 +32,11 @@ fn no_schema_uses_the_keyword_nullable() {
 }
 
 #[test]
-fn no_more_success_answers_are_undescribed_than_before() {
+fn every_success_answer_is_described() {
     let loose = contract::loose_answers(&contract::SPEC);
-    println!("{} loose success answers:", loose.len());
-    loose.iter().for_each(|answer| println!("  {answer}"));
     assert!(
-        loose.len() <= LOOSE_ANSWERS,
-        "{} success answers have no properties, {LOOSE_ANSWERS} are allowed: describe the new one",
-        loose.len()
+        loose.is_empty(),
+        "these success answers have no properties, describe them: {loose:#?}"
     );
 }
 
@@ -70,6 +63,38 @@ fn an_answer_that_does_not_fit_its_schema_is_reported() {
     assert_eq!(
         contract::template_of(&contract::SPEC, "get", "/v1/me/email-change"),
         Some("/v1/me/email-change")
+    );
+}
+
+#[test]
+fn a_strict_component_reports_an_undeclared_field_and_a_missing_one() {
+    let spec = contract::strict(&contract::SPEC);
+    let found = |body: &Value| {
+        let validator =
+            contract::validator(&spec, "get", "/v1/messages/{id}/history", 200).unwrap();
+        contract::problems(&validator, body)
+    };
+    let version = json!({"version": 1, "bodyMd": "x", "changedBy": "a", "recordedAt": "b"});
+    let whole = json!({"messageId": "m", "versions": [version]});
+    assert_eq!(found(&whole), Vec::<String>::new());
+    let mut extra = whole.clone();
+    extra["versions"][0]["secret"] = json!(1);
+    assert!(
+        found(&extra).iter().any(|p| p.contains("secret")),
+        "{:?}",
+        found(&extra)
+    );
+    let mut missing = whole.clone();
+    missing.as_object_mut().unwrap().remove("messageId");
+    assert!(found(&missing).iter().any(|p| p.contains("messageId")));
+    // The published document is not closed: a new field breaks no client.
+    let open = contract::validator(&contract::SPEC, "get", "/v1/me/email-change", 200).unwrap();
+    assert!(
+        contract::problems(
+            &open,
+            &json!({"email": "a@b.test", "expiresAt": "2026-01-01T00:00:00Z", "more": 1})
+        )
+        .is_empty()
     );
 }
 
@@ -179,7 +204,11 @@ fn every_route_is_described_in_openapi_and_the_other_way_round() {
         &mut sources,
     );
     let mut routes: std::collections::BTreeSet<String> = Default::default();
-    for source in &sources {
+    // `ops.rs` is the operator listener (PFI-268): a port of its own that is never published, not part of this API.
+    for source in sources
+        .iter()
+        .filter(|source| !source.contains("pub fn ops_router("))
+    {
         for chunk in source.split(".route(").skip(1) {
             let path = chunk.split('"').nth(1).unwrap().to_owned();
             // A route ends at the next `.route(`; its methods are the verbs in it.

@@ -184,7 +184,8 @@ pub(crate) async fn dnd_now(conn: &mut PgConnection, user_id: Uuid) -> Result<bo
 }
 
 pub async fn view(pool: &PgPool, actor: Uuid) -> Result<PreferencesView, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let (preferences, version) = load(&mut conn, actor).await?;
     let now = Utc::now();
     let zone = preferences

@@ -7,8 +7,8 @@ import { api } from '../../api'
 import { Button, EmptyState } from '../../design/ui'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { PersonRow, useStartDm } from '../../search/DirectoryResults'
 import { favoriteTarget, resultHref, SEARCH_TABS } from './resultHref'
 import { FavoriteButton } from '../personal/SavedButtons'
@@ -17,6 +17,7 @@ import { isArchivedChannel } from '../spaces/lifecycle'
 import { queryLimit } from './searchLimit'
 import { filterTokens, hasFreeText, hasToken, onlyFilters, replaceToken, setKey, toggleToken, valueOf, withoutFilters } from './searchQuery'
 import { IntegrationMark } from '../people/AuthorCard'
+import { lostRead } from '../../ui/QueryError'
 
 const STATUS = ['NOT_STARTED', 'IN_PROGRESS', 'DONE', 'CANCELED'] as const
 const STATUS_WORD: Record<(typeof STATUS)[number], string> = {
@@ -118,7 +119,7 @@ export function SearchPage() {
   })
   const results = search.data?.pages.flatMap((page) => page.results) ?? []
   const moreFailed = search.isFetchNextPageError
-  const failed = search.isError && !moreFailed
+  const failed = lostRead(search) && !moreFailed
   const status = search.data?.pages[0]?.status
   const start = useStartDm(workspaceId)
   const error = search.error
@@ -174,6 +175,7 @@ export function SearchPage() {
     if (error.status === 503) return t('search2.unavailable')
     const details = error.details as { token?: string } | undefined
     const token = typeof details?.token === 'string' ? details.token : ''
+    if (error.code === 'unsupported_syntax' && token.startsWith('"')) return t('search2.error.open_quote', { token })
     const key = `search2.error.${error.code}` as const
     const known = ['unsupported_key', 'invalid_status', 'invalid_date', 'invalid_value', 'unsupported_syntax', 'unknown_filter_value', 'query_too_long', 'invalid_cursor', 'ambiguous_filter']
     return known.includes(error.code) ? t(key as 'search2.error.invalid_value', { token }) : t('search2.error.generic')

@@ -1,20 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { expect, test } from '../support/test'
 
 // v0.6.1 (work): the workflow editor, ticket templates, adding existing tickets as children and label groups, in a real
 // browser against a disposable stack. Data is made through the API with a name that starts with e2e-.
-
-const headers = { 'x-penfii-client': '1' }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...headers, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 test('PFI-126: from the Board into the editor, rename a state, add a transition, and back to the same Board', async ({ page, request }) => {
   const api = await apiAs(request, accountA.email)

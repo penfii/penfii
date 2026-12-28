@@ -116,8 +116,8 @@ impl McpPolicy {
 }
 
 /// The policy that applies now. No membership check: callers that reveal it do that themselves.
-pub async fn effective(
-    pool: &PgPool,
+pub async fn effective<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     defaults: PolicyDefaults,
     workspace_id: Uuid,
 ) -> Result<McpPolicy, CoreError> {
@@ -126,7 +126,7 @@ pub async fn effective(
          FROM penfii.workspace_mcp_policy WHERE workspace_id = $1",
     )
     .bind(workspace_id)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?;
     Ok(match row {
         Some(row) => McpPolicy {
@@ -159,10 +159,10 @@ pub async fn get(
     user_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<McpPolicy, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, user_id).await?;
-    drop(conn);
-    effective(pool, defaults, workspace_id).await
+    effective(&mut *conn, defaults, workspace_id).await
 }
 
 /// OWNER or ADMIN only, recent authentication required, audited.
@@ -229,20 +229,23 @@ pub async fn set(
             "the MCP policy changed; read it again",
         ));
     }
-    sqlx::query(
-        "INSERT INTO penfii.audit_entries
-            (id, workspace_id, actor_user_id, action_code, outcome_code, target_kind, target_id, data)
-         VALUES ($1, $2, $3, 'workspace.mcp_policy_changed', 'OK', 'workspace', $2, $4)",
+    crate::audit::write(
+        &mut *tx,
+        crate::audit::Entry {
+            workspace_id: Some(workspace_id),
+            actor: Some(session.user.id),
+            action: "workspace.mcp_policy_changed",
+            outcome: "OK",
+            target_kind: "workspace",
+            target_id: Some(workspace_id),
+            command_id: None,
+            data: serde_json::json!({
+                "mcpEnabled": input.mcp_enabled, "allowWrite": input.allow_write,
+                "allowDestructive": input.allow_destructive,
+                "allowAdministrative": input.allow_administrative,
+            }),
+        },
     )
-    .bind(Uuid::new_v4())
-    .bind(workspace_id)
-    .bind(session.user.id)
-    .bind(serde_json::json!({
-        "mcpEnabled": input.mcp_enabled, "allowWrite": input.allow_write,
-        "allowDestructive": input.allow_destructive,
-        "allowAdministrative": input.allow_administrative,
-    }))
-    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     effective(pool, defaults, workspace_id).await
@@ -311,22 +314,19 @@ pub struct AuditRow<'a> {
 }
 
 pub async fn audit(pool: &PgPool, row: AuditRow<'_>) {
-    let result = sqlx::query(
-        "INSERT INTO penfii.audit_entries
-            (id, workspace_id, actor_user_id, action_code, outcome_code, target_kind, target_id,
-             command_id, data)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    let result = crate::audit::write(
+        pool,
+        crate::audit::Entry {
+            workspace_id: row.workspace_id,
+            actor: Some(row.user_id),
+            action: row.action_code,
+            outcome: row.outcome_code,
+            target_kind: row.target_kind,
+            target_id: row.target_id,
+            command_id: row.command_id,
+            data: row.data,
+        },
     )
-    .bind(Uuid::new_v4())
-    .bind(row.workspace_id)
-    .bind(row.user_id)
-    .bind(row.action_code)
-    .bind(row.outcome_code)
-    .bind(row.target_kind)
-    .bind(row.target_id)
-    .bind(row.command_id)
-    .bind(row.data)
-    .execute(pool)
     .await;
     if let Err(error) = result {
         tracing::warn!(%error, "mcp audit write failed");

@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useInfiniteQuery, useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
-import { readFilled } from './feedPages'
 import type { DocActivityItem, DocActivityKind, DocProjectConflict, DocRecentItem } from '@penfii/contracts'
 import { api } from '../../api'
 import { isNotFound } from '@penfii/api-client'
 import { Button, EmptyState, useConfirm } from '../../design/ui'
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { setKey, valueOf } from '../search/searchQuery'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { QueryError } from '../../ui/QueryError'
 import { findNewDocDraft, type FoundNewDocDraft } from './newDocDraft'
 import { KeyDocsManager } from './KeyDocsManager'
@@ -18,6 +17,7 @@ import { useSession } from '../identity/useSession'
 import { useCreateIfAvailable } from '../../shell/create'
 import { isWorkspaceManager } from '../spaces/capabilities'
 import { useWorkspaceRole } from '../spaces/useWorkspaceRole'
+import { docQueries } from './queries'
 
 /** A card of the doc home. Each one loads and fails on its own: one card failing never blanks the others. */
 function Card({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
@@ -136,16 +136,16 @@ function KeyDocsCard({ workspaceId, projectId }: { workspaceId: string; projectI
 
 export function activityLine(item: DocActivityItem, t: ReturnType<typeof useI18n>['t']): string {
   const who = item.actorName ?? t('docs.home.feed.someone')
-  if (item.kind === 'EDITED' && item.count > 1) return t('docs.home.feed.EDITED.many', { who, count: String(item.count) })
+  if (item.kind === 'EDITED' && item.count > 1) return t('docs.home.feed.EDITED.many', { who, count: item.count })
   return t(`docs.home.feed.${item.kind}` as 'docs.home.feed.CREATED', { who })
 }
 
-function FeedRow({ item }: { item: DocActivityItem }) {
+export function FeedRow({ item }: { item: DocActivityItem }) {
   const { t, locale } = useI18n()
   const search = item.kind === 'COMMENTED' && item.detail?.commentId ? `?doc=${item.docId}&comment=${item.detail.commentId}` : `?doc=${item.docId}`
   return (
     <li>
-      <span>{activityLine(item, t)}</span>
+      <span>{activityLine(item, t)}{item.via ? <span className="via-chip" title={item.via}>{t('docs.via', { client: item.via })}</span> : null}</span>
       <Link to={{ search }}>{item.title || t('docs.untitled')}</Link>
       <small className="hint">
         {item.projectName ? `${item.projectName} · ` : ''}
@@ -159,7 +159,7 @@ function FeedCard({ workspaceId, projectId, onMore }: { workspaceId: string; pro
   const { t } = useI18n()
   const feed = useQuery(queries.docActivity(workspaceId, projectId))
   return (
-    <Card title={t('docs.home.feed.title')} action={<button type="button" className="link-button" onClick={onMore}>{t('docs.home.feed.more')}</button>}>
+    <Card title={t(projectId ? 'docs.home.feed.projectTitle' : 'docs.home.feed.title')} action={<button type="button" className="link-button" onClick={onMore}>{t('docs.home.feed.more')}</button>}>
       {feed.isError ? <QueryError query={feed} compact /> : null}
       {feed.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
       {feed.data && feed.data.items.length === 0 ? <p className="hint">{feed.data.nextCursor ? t('docs.home.feed.olderOnly') : t('docs.home.feed.empty')}</p> : null}
@@ -180,7 +180,7 @@ function ProjectsCard({ workspaceId }: { workspaceId: string }) {
           <li key={project.projectId}>
             <Link to={`/w/${workspaceId}/projects/${project.projectId}/docs`}>{project.name}</Link>
             <small className="hint">
-              {t('docs.home.projects.docs', { count: String(project.docCount) })}
+              {t('docs.home.projects.docs', { count: project.docCount })}
               {project.latest ? (
                 <>
                   {' · '}<Link to={docLink(project.latest.docId)}>{project.latest.title || t('docs.untitled')}</Link>
@@ -194,7 +194,7 @@ function ProjectsCard({ workspaceId }: { workspaceId: string }) {
           <li>
             <strong>{t('docs.home.projects.none')}</strong>
             <small className="hint">
-              {t('docs.home.projects.docs', { count: String(home.data.unassigned.docCount) })}
+              {t('docs.home.projects.docs', { count: home.data.unassigned.docCount })}
               {home.data.unassigned.latest ? (
                 <>
                   {' · '}<Link to={docLink(home.data.unassigned.latest.docId)}>{home.data.unassigned.latest.title || t('docs.untitled')}</Link>
@@ -224,7 +224,7 @@ function DraftCard({ workspaceId, tick, checking, onContinue, onDiscard }: { wor
     <Card title={t('docs.home.draft.title')}>
       <p className="hint">{found.draft.title ? `“${found.draft.title}” · ` : ''}{t('docs.home.draft.body')}</p>
       {found.draft.oldFormat ? <p className="hint">{t('docs.draft.oldFormat')}</p> : null}
-      {found.others > 0 ? <p className="hint">{t('docs.draft.others', { count: String(found.others) })}</p> : null}
+      {found.others > 0 ? <p className="hint">{t('docs.draft.others', { count: found.others })}</p> : null}
       <div className="doc-home-actions">
         <Button disabled={checking} onClick={() => onContinue(found)}>{t('docs.home.draft.continue')}</Button>
         <Button disabled={checking} variant="secondary" onClick={() => onDiscard(found)}>{t('docs.home.draft.discard')}</Button>
@@ -246,7 +246,7 @@ function ConflictsCard({ workspaceId }: { workspaceId: string }) {
     projectId ? (space.data?.projects.find((project) => project.id === projectId)?.name ?? t('docs.move.repair.someProject')) : t('docs.home.projects.none')
   /** PFI-074 #7: a repair says what it will do (which pages, which project) and runs only once confirmed. */
   async function confirmRepair(item: DocProjectConflict, action: 'ADOPT_PARENT_PROJECT' | 'DETACH') {
-    const values = { title: item.title || t('docs.untitled'), parent: item.parentTitle, count: String(item.subtreeSize), project: projectName(item.parentProjectId), own: projectName(item.projectId) }
+    const values = { title: item.title || t('docs.untitled'), parent: item.parentTitle, count: item.subtreeSize, project: projectName(item.parentProjectId), own: projectName(item.projectId) }
     const ok = await confirm({
       title: t('docs.move.repair.confirmTitle'),
       body: action === 'ADOPT_PARENT_PROJECT' ? t('docs.move.repair.confirmAdopt', values) : t('docs.move.repair.confirmDetach', values),
@@ -396,21 +396,15 @@ const FEED_KINDS: Array<DocActivityKind | null> = [null, 'CREATED', 'EDITED', 'C
 /** The full activity list: a kind filter and paging, newest first. */
 export function DocFeedView({ workspaceId, projectId, kind, onKind, onBack }: { workspaceId: string; projectId: string | null; kind: DocActivityKind | null; onKind: (kind: DocActivityKind | null) => void; onBack: () => void }) {
   const { t } = useI18n()
-  const feed = useInfiniteQuery({
-    queryKey: queryKeys.all.docActivityFull(workspaceId, projectId, kind),
-    initialPageParam: undefined as string | undefined,
-    // An empty page that is not the end is followed (a few pages at most) before anything is shown as empty.
-    queryFn: ({ pageParam }) => readFilled((cursor) => api.getDocActivity(workspaceId, { projectId: projectId ?? undefined, kind: kind ?? undefined, cursor, limit: 30 }), pageParam),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
-  })
+  const feed = useInfiniteQuery(docQueries.activityFeed(workspaceId, projectId, kind))
   const items = feed.data?.pages.flatMap((page) => page.items) ?? []
   return (
     <div className="doc-page doc-home">
       <header className="doc-home-head">
-        <h1>{t('docs.home.feed.title')}</h1>
+        <h1>{t(projectId ? 'docs.home.feed.projectTitle' : 'docs.home.feed.title')}</h1>
         <Button variant="secondary" onClick={onBack}>{t('docs.home.feed.back')}</Button>
       </header>
-      <div className="doc-home-filter" role="group" aria-label={t('docs.home.feed.title')}>
+      <div className="doc-home-filter" role="group" aria-label={t(projectId ? 'docs.home.feed.projectTitle' : 'docs.home.feed.title')}>
         {FEED_KINDS.map((k) => (
           <Button key={k ?? 'all'} variant={k === kind ? 'primary' : 'secondary'} aria-pressed={k === kind} onClick={() => onKind(k)}>
             {k ? t(`docs.home.filter.${k}` as 'docs.home.filter.CREATED') : t('docs.home.feed.all')}

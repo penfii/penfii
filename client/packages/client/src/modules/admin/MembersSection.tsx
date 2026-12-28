@@ -7,9 +7,10 @@ import { notify } from '../../design/notices'
 import { Badge, Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useSession } from '../identity'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { useAdminAction } from './useAdminAction'
+import { QueryError } from '../../ui/QueryError'
 
 const ROLES = ['OWNER', 'ADMIN', 'MEMBER'] as const
 type Role = (typeof ROLES)[number]
@@ -63,6 +64,12 @@ export function MembersSection({ workspaceId, viewerRole }: { workspaceId: strin
     }
   }
 
+  // A refusal often means that the person was changed meanwhile: the list is read again, so that it shows how.
+  async function refused(member: WorkspaceMember) {
+    failed(member)
+    await refreshAll()
+  }
+
   /** Says what happened to a person's access. It stays until dismissed: it is a permission change, not a passing result. */
   function done(message: string) {
     notify({ message, sticky: true })
@@ -76,7 +83,7 @@ export function MembersSection({ workspaceId, viewerRole }: { workspaceId: strin
     const warning = await impactText(member)
     if (!(await confirm({ title: t('admin.members.remove'), body: t('admin.members.removeConfirm', { name: member.displayName }) + warning, confirmLabel: t('admin.members.remove') }))) return
     if (await perform(() => api.removeMember(workspaceId, member.userId), refreshAll)) done(t('admin.members.removeDone', { name: member.displayName }))
-    else failed(member)
+    else await refused(member)
   }
 
   async function setDisabled(member: WorkspaceMember, disabled: boolean) {
@@ -86,7 +93,7 @@ export function MembersSection({ workspaceId, viewerRole }: { workspaceId: strin
       if (!(await confirm({ title: t('admin.members.disable'), body: t('admin.members.disableConfirm', { name: member.displayName }) + warning, confirmLabel: t('admin.members.disable') }))) return
     }
     if (await perform(() => api.setAccountDisabled(workspaceId, member.userId, disabled), refreshAll)) done(t(disabled ? 'admin.members.disableDone' : 'admin.members.enableDone', { name: member.displayName }))
-    else failed(member)
+    else await refused(member)
   }
 
   async function changeRole(member: WorkspaceMember, role: Role) {
@@ -102,7 +109,7 @@ export function MembersSection({ workspaceId, viewerRole }: { workspaceId: strin
       notify({ message: t('admin.members.roleDone', { name: member.displayName, role: t(`admin.role.${role}`) }), action: { label: t('notice.undo'), run: () => void changeRole({ ...member, role }, member.role) } })
     } else {
       setRowResult({ userId: member.userId, failed: true, retry: () => void changeRole(member, role) })
-      failed(member)
+      await refused(member)
     }
   }
 
@@ -117,7 +124,7 @@ export function MembersSection({ workspaceId, viewerRole }: { workspaceId: strin
       <h3 id="admin-members-title">{t('admin.members.title')}</h3>
       <p className="field-hint">{t('admin.members.lead')}</p>
       {members.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {members.isError ? <p className="form-error" role="alert">{t('admin.loadError')}</p> : null}
+      {members.isError ? <QueryError query={members} message={t('admin.loadError')} compact /> : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       {members.data ? (
         <>
@@ -167,7 +174,7 @@ export function MembersSection({ workspaceId, viewerRole }: { workspaceId: strin
                       </td>
                       <td className="admin-col-teams" data-label={t('admin.members.teams')} title={teamNames.join(', ')}>
                         {teamNames.slice(0, SHOWN_TEAMS).join(', ')}
-                        {teamNames.length > SHOWN_TEAMS ? <small className="hint"> {t('admin.members.moreTeams', { count: String(teamNames.length - SHOWN_TEAMS) })}</small> : null}
+                        {teamNames.length > SHOWN_TEAMS ? <small className="hint"> {t('admin.members.moreTeams', { count: teamNames.length - SHOWN_TEAMS })}</small> : null}
                       </td>
                       <td data-label={t('admin.members.state')}>
                         <Badge tone={active ? 'accent' : 'neutral'}>{active ? t('admin.members.active') : t('admin.members.removed')}</Badge>{' '}
@@ -185,7 +192,7 @@ export function MembersSection({ workspaceId, viewerRole }: { workspaceId: strin
           {matching.length > MEMBERS_PER_PAGE ? (
             <nav className="admin-pager" aria-label={t('admin.members.pages')}>
               <Button variant="secondary" disabled={current === 0} onClick={() => setPage(current - 1)}>{t('admin.members.prev')}</Button>
-              <span role="status">{t('admin.members.count', { from: String(current * MEMBERS_PER_PAGE + 1), to: String(Math.min(matching.length, (current + 1) * MEMBERS_PER_PAGE)), total: String(matching.length) })}</span>
+              <span role="status">{t('admin.members.count', { from: String(current * MEMBERS_PER_PAGE + 1), to: String(Math.min(matching.length, (current + 1) * MEMBERS_PER_PAGE)), total: matching.length })}</span>
               <Button variant="secondary" disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>{t('admin.members.next')}</Button>
             </nav>
           ) : null}

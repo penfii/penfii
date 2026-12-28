@@ -5,11 +5,13 @@ import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { Dialog, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { errorText } from '../../ui/errorText'
 import { useSession } from '../identity'
 import { PersonPicker } from './PersonPicker'
+import { PersonAvatar } from '../people/faces'
+import { QueryError } from '../../ui/QueryError'
 
 /**
  * The people of a channel and a way to put more in, the same picker that adds people to a Team. The
@@ -124,11 +126,11 @@ export function ChannelMembersDialog({
       <p className="hint">{t('channel.addPeople.hint')}</p>
       <h3>{t('channel.addPeople.members')}</h3>
       {!members.data && !members.isError ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {members.isError && !members.data ? <p className="form-error" role="alert">{errorText(members.error, t('error.generic'), t('error.dbUnavailable'))}</p> : null}
+      {members.isError && !members.data ? <QueryError query={members} compact /> : null}
       <ul className="directory-list" aria-label={t('channel.addPeople.members')}>
         {(members.data ?? []).map((member) => (
           <li key={member.userId} className="channel-member-row">
-            <strong>{member.displayName}</strong>
+            <span className="channel-member-name"><PersonAvatar userId={member.userId} name={member.displayName} initial /><strong>{member.displayName}</strong></span>
             {canSetRoles ? (
               <ChosenSelect
                 aria-label={`${member.displayName}: ${t('channel.addPeople.role')}`}

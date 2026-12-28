@@ -5,23 +5,40 @@ import type { DocPage, DocTrash } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Dialog } from '../../design/ui'
 import { notify } from '../../design/notices'
-import { formatMessageTime } from '../../format'
+import { formatMessageTime, projectLabel } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { readAgain } from '../../data/readAgain'
+import { queryKeys } from '../../data/queryKeys'
 import { useReauth } from '../identity'
+import { QueryError } from '../../ui/QueryError'
 
 /** The page a restore or an erase is about. The title is only for the words around it; the id is what is sent. */
 export type TrashTarget = { id: string; title: string }
+/** A restore also needs the page's Project, to name the top level it can go back to. */
+export type RestoreTarget = TrashTarget & { projectId: string | null }
+
+/**
+ * The top level of a page's Project, by the Project's name; of the pages in none, as everywhere else. Null only while
+ * the Projects are read: a Project that is not among them, or a read that failed, leaves the place on offer unnamed.
+ */
+function useTopPlace(workspaceId: string, projectId: string | null): string | null {
+  const { t } = useI18n()
+  const space = useQuery({ ...queries.space(workspaceId), enabled: projectId !== null })
+  const projects = space.data?.projects ?? []
+  const project = projects.find((item) => item.id === projectId)
+  if (projectId !== null && !project) return space.isPending ? null : t('docs.trash.pick.topUnnamed')
+  return t('docs.trash.pick.top', { place: project ? projectLabel(project, projects) : t('docs.home.projects.none') })
+}
 
 /** More rows than this and the picker shows its search box above them. */
 const SEARCH_FROM = 12
 
 type RestoreState =
   | { kind: 'idle' }
-  | { kind: 'busy'; target: TrashTarget }
-  | { kind: 'pick'; target: TrashTarget; error: string | null }
-  | { kind: 'noPlace'; target: TrashTarget }
+  | { kind: 'busy'; target: RestoreTarget }
+  | { kind: 'pick'; target: RestoreTarget; error: string | null }
+  | { kind: 'noPlace'; target: RestoreTarget }
 
 /**
  * Restoring a page from the trash, as one flow for every place that lists or shows a page in the trash (the page itself,
@@ -32,7 +49,7 @@ type RestoreState =
  * `opened` is called with the page's id by the "Open document" action of the success notice.
  */
 /** `restored` hears of a restore that went through before the lists are read again (a list can tell it from another person's). */
-export function useRestoreDoc(workspaceId: string, opened?: (docId: string) => void, restored?: (docId: string) => void): { restore: (target: TrashTarget) => void; busy: boolean; dialogs: ReactNode } {
+export function useRestoreDoc(workspaceId: string, opened?: (docId: string) => void, restored?: (docId: string) => void): { restore: (target: RestoreTarget) => void; busy: boolean; dialogs: ReactNode } {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const [state, setState] = useState<RestoreState>({ kind: 'idle' })
@@ -41,14 +58,14 @@ export function useRestoreDoc(workspaceId: string, opened?: (docId: string) => v
     (docId: string) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.doc(docId) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTrash(workspaceId) })
+      void readAgain(queryClient, queryKeys.all.docTrash(workspaceId))
       void queryClient.invalidateQueries({ queryKey: queryKeys.docVersions(docId) })
     },
     [queryClient, workspaceId],
   )
 
   const run = useCallback(
-    async (target: TrashTarget, place?: { parentId: string | null }) => {
+    async (target: RestoreTarget, place?: { parentId: string | null }) => {
       setState({ kind: 'busy', target })
       try {
         await api.restoreDoc(target.id, place)
@@ -86,6 +103,7 @@ export function useRestoreDoc(workspaceId: string, opened?: (docId: string) => v
     <>
       <p className="visually-hidden" role="status">{state.kind === 'busy' ? t('docs.trash.restoring') : ''}</p>
       <PlacePicker
+        workspaceId={workspaceId}
         target={state.kind === 'pick' ? state.target : null}
         error={state.kind === 'pick' ? state.error : null}
         onPick={(parentId) => target && void run(target, { parentId })}
@@ -114,8 +132,9 @@ function restoreFailure(error: unknown, t: ReturnType<typeof useI18n>['t']): str
 }
 
 /** "Where to restore it": the places the person may use, the top of the tree first. Nothing is chosen until the person chooses. */
-function PlacePicker({ target, error, onPick, onClose }: { target: TrashTarget | null; error: string | null; onPick: (parentId: string | null) => void; onClose: () => void }) {
+function PlacePicker({ workspaceId, target, error, onPick, onClose }: { workspaceId: string; target: RestoreTarget | null; error: string | null; onPick: (parentId: string | null) => void; onClose: () => void }) {
   const { t } = useI18n()
+  const top = useTopPlace(workspaceId, target?.projectId ?? null)
   const [search, setSearch] = useState('')
   const [chosen, setChosen] = useState<string | null | undefined>(undefined)
   const q = useDeferredValue(search.trim())
@@ -140,13 +159,13 @@ function PlacePicker({ target, error, onPick, onClose }: { target: TrashTarget |
         />
       ) : null}
       {places.isPending ? <p role="status">{t('docs.trash.pick.loading')}</p> : null}
-      {places.isError ? <p role="alert" className="form-error">{t('docs.trash.pick.failed')}</p> : null}
+      {places.isError ? <QueryError query={places} message={t('docs.trash.pick.failed')} compact /> : null}
       {places.data ? (
         <div role="radiogroup" aria-label={t('docs.trash.pick.title')} className="doc-places">
-          {places.data.top ? (
+          {places.data.top && top ? (
             <label className="doc-place">
               <input type="radio" name="doc-place" checked={chosen === null} onChange={() => setChosen(null)} />
-              <span>{t('docs.trash.pick.top')}</span>
+              <span>{top}</span>
             </label>
           ) : null}
           {items.map((item) => (
@@ -197,13 +216,13 @@ export function usePurgeDoc(workspaceId: string, erased?: (docId: string) => voi
       setState(null)
       void queryClient.invalidateQueries({ queryKey: queryKeys.doc(target.id) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTrash(workspaceId) })
+      void readAgain(queryClient, queryKeys.all.docTrash(workspaceId))
       notify({ kind: 'success', message: t('docs.trash.purge.done') })
       erased?.(target.id)
     } catch (error) {
       if (isApiError(error) && error.status === 404) {
         setState(null)
-        void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTrash(workspaceId) })
+        void readAgain(queryClient, queryKeys.all.docTrash(workspaceId))
         notify({ kind: 'info', message: t('docs.trash.erased') })
         return
       }
@@ -218,24 +237,24 @@ export function usePurgeDoc(workspaceId: string, erased?: (docId: string) => voi
       <Dialog open={state !== null} title={t('docs.trash.purge.title')} onClose={() => { if (!state?.busy) setState(null) }}>
         <p className="confirm-body">{t('docs.trash.purge.lead', { title: target?.title || t('docs.untitled') })}</p>
         {preview.isPending && target ? <p role="status">{t('docs.trash.purge.checking')}</p> : null}
-        {preview.isError ? <p role="alert" className="form-error">{t('docs.trash.purge.checkFailed')}</p> : null}
+        {preview.isError ? <QueryError query={preview} message={t('docs.trash.purge.checkFailed')} compact /> : null}
         {info ? (
           <div className="doc-purge-scope">
             <section aria-label={t('docs.trash.purge.erasedHead')}>
               <h3>{t('docs.trash.purge.erasedHead')}</h3>
               <ul>
                 <li>{t('docs.trash.purge.erasedBody')}</li>
-                {info.versions > 0 ? <li>{t('docs.trash.purge.erasedVersions', { count: String(info.versions) })}</li> : null}
-                {info.comments > 0 ? <li>{t('docs.trash.purge.erasedComments', { count: String(info.comments) })}</li> : null}
-                {info.filesErased > 0 ? <li>{t('docs.trash.purge.erasedFiles', { count: String(info.filesErased) })}</li> : null}
+                {info.versions > 0 ? <li>{t('docs.trash.purge.erasedVersions', { count: info.versions })}</li> : null}
+                {info.comments > 0 ? <li>{t('docs.trash.purge.erasedComments', { count: info.comments })}</li> : null}
+                {info.filesErased > 0 ? <li>{t('docs.trash.purge.erasedFiles', { count: info.filesErased })}</li> : null}
               </ul>
             </section>
             <section aria-label={t('docs.trash.purge.keptHead')}>
               <h3>{t('docs.trash.purge.keptHead')}</h3>
               <ul>
                 <li>{t('docs.trash.purge.keptOthers')}</li>
-                {info.filesKept > 0 ? <li>{t('docs.trash.purge.keptFiles', { count: String(info.filesKept) })}</li> : null}
-                {info.trashedBelow > 0 ? <li>{t('docs.trash.purge.keptBelow', { count: String(info.trashedBelow) })}</li> : null}
+                {info.filesKept > 0 ? <li>{t('docs.trash.purge.keptFiles', { count: info.filesKept })}</li> : null}
+                {info.trashedBelow > 0 ? <li>{t('docs.trash.purge.keptBelow', { count: info.trashedBelow })}</li> : null}
                 {info.hiddenBelow ? <li>{t('docs.trash.purge.keptHidden')}</li> : null}
               </ul>
             </section>
@@ -275,7 +294,8 @@ export function TrashBanner({
   const who = trash.trashedBy?.name
   const when = formatMessageTime(trash.trashedAt, locale)
   // Where a restore goes, only said for a place the person may see; a page that needs a place says that instead.
-  const where = trash.restoreTo ? (trash.restoreTo.parentId === null ? t('docs.trash.pick.top') : trash.restoreTo.title || t('docs.untitled')) : null
+  const top = useTopPlace(page.workspaceId, page.projectId)
+  const where = trash.restoreTo ? (trash.restoreTo.parentId === null ? top : trash.restoreTo.title || t('docs.untitled')) : null
   return (
     <div className="doc-banner doc-trash-banner" role="status" data-doc-trash={page.id}>
       <p>

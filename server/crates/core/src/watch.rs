@@ -147,7 +147,8 @@ pub async fn status(
     target_id: Uuid,
 ) -> Result<Subscription, CoreError> {
     let kind = target_kind(kind)?;
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     visible_target(&mut conn, actor, kind, target_id).await?;
     let row = sqlx::query(
         "SELECT mode, version FROM penfii.subscriptions WHERE user_id=$1 AND target_kind=$2 AND target_id=$3",
@@ -185,7 +186,8 @@ pub async fn list(
     workspace_id: Uuid,
     kind: Option<&str>,
 ) -> Result<Vec<Subscription>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     let kind = kind.map(target_kind).transpose()?;
     let rows = sqlx::query(

@@ -110,6 +110,7 @@ jobs:
       - name: Compose files and install ZIP
         run: |
           tooling/docker/release/test-rehearsal.sh
+          tooling/docker/release/test-backup-run.sh
           tooling/docker/release/check-install-compose.py
           tooling/docker/release/package.sh "${{ steps.tag.outputs.version }}" dry-zip src
           tooling/docker/release/package.sh "${{ steps.tag.outputs.version }}" dry-zip2 src
@@ -230,9 +231,30 @@ jobs:
           s=../../tooling/docker/release/smoke.sh
           trap 'PURGE=1 "$s" down .' EXIT
           $s env .; $s up .; $s web .; $s seed .; $s check .; $s restart .; $s check .
+          "$s" doctor .
+          "$s" backup .
           "$s" rehearse .
+          "$s" restore .
           "$s" check .
           docker compose -p penfii-smoke --env-file .env logs --no-color core-api | grep -iE "panic|error" | head -5 || true
+      # The one supported upgrade: from the release before this one (docs/self-hosting.md, "What is supported").
+      - name: Upgrade from the previous release, check collation and indexes, and rehearse the way back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          previous="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 20 \
+            --json tagName --jq '.[].tagName' | grep -vx "$TAG" | head -n 1)"
+          [ -n "$previous" ] || { echo "no previous release to upgrade from" >&2; exit 1; }
+          zip="penfii-$previous-docker.zip"
+          gh release download "$previous" --repo "$GITHUB_REPOSITORY" --dir previous --pattern "$zip" --pattern SHA256SUMS
+          (cd previous && grep "  $zip\$" SHA256SUMS | sha256sum -c -)
+          mkdir upgrade-old upgrade-new
+          unzip -q "previous/$zip" -d upgrade-old && unzip -q "dist/penfii-$TAG-docker.zip" -d upgrade-new
+          s=tooling/docker/release/smoke.sh
+          # Until NEW/.env exists only the old directory can take the stack down, so try both, the newer one first.
+          trap 'for d in upgrade-new/penfii upgrade-old/penfii; do [ ! -f "$d/.env" ] || PURGE=1 "$s" down "$d" || true; done' EXIT
+          "$s" upgrade upgrade-old/penfii upgrade-new/penfii
       - name: Checksums and release notes
         run: |
           mkdir release-assets

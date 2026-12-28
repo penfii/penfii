@@ -1,21 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import type { APIRequestContext, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 // PFI-106: the short form of the shared Markdown editor in the remaining text fields. Each field is read where it is, edited in
 // place (one line that grows, Format on demand), saved as the Markdown the writer wrote, and read again by the shared Renderer.
 
-const HEADERS = { 'x-penfii-client': '1' }
 const SIZES = [{ name: 'desktop', width: 1280, height: 800 }, { name: '390', width: 390, height: 844 }, { name: '320', width: 320, height: 640 }]
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 /** The real editor of the short field (not the read-only box shown while it loads). */
 const editorIn = (scope: Page | ReturnType<Page['locator']>) => scope.locator('.short-markdown-field textarea.md-textarea')

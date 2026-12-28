@@ -148,7 +148,7 @@ test.describe('FEA-112: the document delete question', () => {
 })
 
 test.describe('FEA-113: chat reading width', () => {
-  test('on a 2560px window, with no thread open, the messages and the composer share one block that starts 32px from the column edge and reads at most 896px wide, and the typed text starts where the message text starts', async ({ page, request }) => {
+  test('on a 2560px window, with no thread open, the messages and the composer share one block that starts 32px from the column edge and uses the whole column, its reading text at most 896px wide, and the typed text starts where the message text starts', async ({ page, request }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const channel = await api.createChannel(workspaceId, `qa-wide-${randomUUID().slice(0, 5)}`)
@@ -175,9 +175,10 @@ test.describe('FEA-113: chat reading width', () => {
       columnWidth: c.width, columnMid: c.x + c.width / 2, blockWidth: b.width, composerLeft: k.x, composerRight: k.x + k.width, blockLeft: b.x, blockRight: b.x + b.width, composerWidth: k.width,
       hscroll: await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
     }
-    // The block is the column less 32px on each side, capped at the reading width (896px), and starts at the 32px gutter.
-    expect(Math.abs(geometry.blockWidth - Math.min(geometry.columnWidth - 64, 896))).toBeLessThan(2)
-    expect(geometry.blockWidth).toBeLessThan(geometry.columnWidth - 64)
+    // The block is the column less 32px on each side (PFI-280: the layout has no cap), and starts at the 32px gutter.
+    expect(Math.abs(geometry.blockWidth - (geometry.columnWidth - 64))).toBeLessThan(2)
+    // Only the text to be read keeps the line length.
+    expect((await column.locator('.message-main p').last().boundingBox())!.width).toBeLessThan(896)
     expect(Math.abs(geometry.blockLeft - (geometry.columnMid - geometry.columnWidth / 2) - 32)).toBeLessThan(2)
     // The composer sits inside the block, never wider than it.
     expect(geometry.composerLeft).toBeGreaterThanOrEqual(geometry.blockLeft)
@@ -201,19 +202,19 @@ test.describe('FEA-113: chat reading width', () => {
     })
     expect(Math.abs(starts.body - starts.typed)).toBeLessThan(1)
     expect(geometry.hscroll).toBe(false)
-    // A narrower window keeps the same rule: the block is the column less 32px on each side, up to the cap.
+    // A narrower window keeps the same rule: the block is the column less 32px on each side.
     await page.setViewportSize({ width: 1024, height: 800 })
     const narrow = await page.evaluate(() => {
       const column = document.querySelector('.conversation > .column:not(.thread-column)') as HTMLElement
       const block = column.querySelector('.scroller > div') as HTMLElement
       return { column: column.getBoundingClientRect().width, block: block.getBoundingClientRect().width }
     })
-    expect(Math.abs(Math.min(narrow.column - 64, 896) - narrow.block)).toBeLessThan(2)
+    expect(Math.abs(narrow.column - 64 - narrow.block)).toBeLessThan(2)
   })
 })
 
 test.describe('Chat width beside the thread', () => {
-  test('the block starts 32px from the main column edge and reads at most 896px wide, whether a thread is open or not', async ({ page, request }) => {
+  test('the block uses the main column less 32px on each side, whether a thread is open or not', async ({ page, request }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const channel = await api.createChannel(workspaceId, `qa-thread-width-${randomUUID().slice(0, 5)}`)
@@ -237,15 +238,15 @@ test.describe('Chat width beside the thread', () => {
     })
     await expect(page.locator('.message').last()).toBeVisible()
     const closed = await block()
-    expect(closed.block).toBe(Math.min(closed.column - 64, 896))
+    expect(closed.block).toBe(closed.column - 64)
     expect(closed.composerInside && !closed.hscroll).toBe(true)
     await page.locator('.message').last().hover()
     await page.locator('.message').last().getByRole('link', { name: 'Reply in thread' }).click()
     await expect(page.locator('.thread-column')).toBeVisible()
-    await expect.poll(async () => { const now = await block(); return now.column < closed.column && now.block === Math.min(now.column - 64, 896) }).toBe(true)
+    await expect.poll(async () => { const now = await block(); return now.column < closed.column && now.block === now.column - 64 }).toBe(true)
     const open = await block()
-    // 1920 with the default 420px thread: the main column is 1176 and the block stays at the 896px reading width.
-    expect(open.block).toBe(896)
+    // An unset thread takes half of the conversation area (PFI-280).
+    expect(Math.abs((await page.locator('.thread-column').boundingBox())!.width - open.column)).toBeLessThan(2)
     expect(open.composerInside && !open.hscroll).toBe(true)
     await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
     await expect(page.locator('.message').last()).toBeVisible()

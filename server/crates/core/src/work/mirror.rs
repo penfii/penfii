@@ -166,10 +166,11 @@ async fn rank_for(
             } else {
                 ("DESC", STEP as i32)
             };
+            // `o.sort_key`: a bare name in ORDER BY is the output column, the rank as text ("9728" after "17408").
             let edge: Option<String> = sqlx::query_scalar(&format!(
-                "SELECT sort_key::text FROM penfii.ticket_mirrors
+                "SELECT o.sort_key::text FROM penfii.ticket_mirrors o
                  WHERE project_id=$1 AND status_id=$2 AND ticket_id<>$3
-                 ORDER BY sort_key {direction}, ticket_id {direction} LIMIT 1"
+                 ORDER BY o.sort_key {direction}, o.ticket_id {direction} LIMIT 1"
             ))
             .bind(project_id)
             .bind(status_id)
@@ -211,10 +212,11 @@ async fn rank_for(
             } else {
                 ("<", "DESC", -(STEP as i32))
             };
+            // `o.sort_key`: a bare name in ORDER BY is the output column, the rank as text ("9728" after "17408").
             let neighbour: Option<String> = sqlx::query_scalar(&format!(
-                "SELECT sort_key::text FROM penfii.ticket_mirrors
+                "SELECT o.sort_key::text FROM penfii.ticket_mirrors o
                  WHERE project_id=$1 AND status_id=$2 AND ticket_id<>$3 AND (sort_key, ticket_id) {cmp} ($4::numeric, $5::uuid)
-                 ORDER BY sort_key {direction}, ticket_id {direction} LIMIT 1"
+                 ORDER BY o.sort_key {direction}, o.ticket_id {direction} LIMIT 1"
             ))
             .bind(project_id)
             .bind(status_id)
@@ -379,17 +381,7 @@ pub async fn add_mirror(
             "the ticket already belongs to this project; choose another project",
         ));
     }
-    let archived: bool =
-        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id=$1")
-            .bind(input.project_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if archived {
-        return Err(CoreError::conflict(
-            "target_project_archived",
-            "the target project is archived",
-        ));
-    }
+    crate::project_role::require_target_unarchived(&mut tx, input.project_id).await?;
     // One placement per Project: the board's lock also orders this check against a concurrent add. The State is read
     // under it, so a delete that was ahead of this request is seen.
     planning::lock_project(&mut tx, input.project_id).await?;
@@ -697,7 +689,8 @@ pub async fn list_mirrors(
     actor_id: Uuid,
     ticket_id: Uuid,
 ) -> Result<Vec<TicketMirror>, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let source = require_readable_source(&mut conn, actor_id, ticket_id).await?;
     let (_, source_role) =
         require_project_role(&mut conn, source.project_id, actor_id, false).await?;
@@ -863,18 +856,23 @@ pub async fn shown_on_board(
     ticket_id: Uuid,
     actor_id: Uuid,
 ) -> Result<bool, CoreError> {
-    let mut conn = pool.acquire().await?;
+    // Every open Project socket asks this for every Ticket change of every other Project, and the answer is almost
+    // always no: that answer is one statement, outside the snapshot the rights are read in.
     let placed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM penfii.ticket_mirrors WHERE ticket_id=$1 AND project_id=$2)",
     )
     .bind(ticket_id)
     .bind(project_id)
-    .fetch_one(&mut *conn)
+    .fetch_one(pool)
     .await?;
-    if !placed
-        || require_project_role(&mut conn, project_id, actor_id, false)
-            .await
-            .is_err()
+    if !placed {
+        return Ok(false);
+    }
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
+    if require_project_role(&mut conn, project_id, actor_id, false)
+        .await
+        .is_err()
     {
         return Ok(false);
     }

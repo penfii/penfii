@@ -129,8 +129,21 @@ async fn recent_authentication_sessions_and_throttle(pool: PgPool) {
         let (status, _) = login(&app, "owner@penfii.test", "nope").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
-    let (status, _) = login(&app, "owner@penfii.test", "owner-test-passphrase").await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let locked = common::send(
+        &app,
+        common::request(
+            "POST",
+            "/v1/session/login",
+            None,
+            None,
+            Some(json!({"email": "owner@penfii.test", "password": "owner-test-passphrase"})),
+        ),
+    )
+    .await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = locked.header("retry-after").unwrap().parse().unwrap();
+    assert!(wait >= 1);
+    assert_eq!(locked.body["retryAfterSeconds"], wait);
     for _ in 0..5 {
         let (status, _) = login(&app, "ghost@penfii.test", "nope").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -298,5 +311,57 @@ async fn an_open_socket_ends_with_its_session_and_only_then(pool: PgPool) {
     assert_eq!(
         closed_within(&mut here_socket, std::time::Duration::from_secs(5)).await,
         Some(4401)
+    );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_operator_ends_every_session_and_the_dry_run_changes_nothing(pool: PgPool) {
+    let app = setup(&pool).await;
+    let first = common::sign_in(&app, common::OWNER_EMAIL, common::OWNER_PASSWORD).await;
+    let second = common::sign_in(&app, common::OWNER_EMAIL, common::OWNER_PASSWORD).await;
+    let owner: uuid::Uuid = sqlx::query_scalar("SELECT id FROM penfii.users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    common::add_push_subscription(&pool, owner).await;
+    let status = |cookie: String| {
+        let app = app.clone();
+        async move {
+            common::send(
+                &app,
+                common::request("GET", "/v1/me", Some(&cookie), None, None),
+            )
+            .await
+            .status
+        }
+    };
+    let counted = penfii_core::identity::end_all_sessions(&pool, false)
+        .await
+        .unwrap();
+    assert_eq!(counted, (2, 1));
+    assert_eq!(status(first.clone()).await, 200);
+    assert_eq!(common::push_subscriptions(&pool, owner).await, 1);
+    let ended = penfii_core::identity::end_all_sessions(&pool, true)
+        .await
+        .unwrap();
+    assert_eq!(ended, (2, 1));
+    assert_eq!(status(first).await, 401);
+    assert_eq!(status(second).await, 401);
+    assert_eq!(common::push_subscriptions(&pool, owner).await, 0);
+    let audited: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT data FROM penfii.audit_entries WHERE action_code = 'user.sessions_revoked' AND actor_user_id IS NULL",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audited,
+        [serde_json::json!({"count": 2, "via": "admin-cli"})]
+    );
+    assert_eq!(
+        penfii_core::identity::end_all_sessions(&pool, true)
+            .await
+            .unwrap(),
+        (0, 0)
     );
 }

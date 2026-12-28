@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { QueryError } from '../../ui/QueryError'
+import { QueryError, lostRead } from '../../ui/QueryError'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
 import type { ProjectWithoutAdmin } from '@penfii/contracts'
@@ -7,8 +7,8 @@ import { api } from '../../api'
 import { Button, Select, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useSession } from '../identity'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { useAdminAction } from './useAdminAction'
 import type { RecoveryStatus } from './recoveryStatus'
 
@@ -25,7 +25,7 @@ export function ProjectsWithoutAdminSection({ workspaceId }: { workspaceId: stri
   // The outcome is kept here, not in the row: naming the admin makes the row disappear.
   const [status, setStatus] = useState<RecoveryStatus | null>(null)
   // A failed read must not look like "nothing to recover".
-  if (projects.isError) return <QueryError query={projects} compact />
+  if (lostRead(projects)) return <QueryError query={projects} compact />
   if (!projects.data?.length && !status) return null
   // Only people who can act: an active member whose account is not disabled.
   const candidates = (members.data ?? []).filter((member) => member.state === 'ACTIVE' && !member.accountDisabled)

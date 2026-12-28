@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { QueryError } from '../../ui/QueryError'
+import { QueryError, lostRead } from '../../ui/QueryError'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
 import type { DocWithoutManager } from '@penfii/contracts'
@@ -7,8 +7,9 @@ import { api } from '../../api'
 import { Button, Select, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useSession } from '../identity'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
+import { localDay } from '../../format'
 import { useAdminAction } from './useAdminAction'
 import type { RecoveryStatus } from './recoveryStatus'
 
@@ -23,7 +24,7 @@ export function DocsWithoutManagerSection({ workspaceId }: { workspaceId: string
   const docs = useQuery(queries.adminDocsWithoutManager(workspaceId))
   const members = useQuery(queries.adminMembers(workspaceId))
   const [status, setStatus] = useState<RecoveryStatus | null>(null)
-  if (docs.isError) return <QueryError query={docs} compact />
+  if (lostRead(docs)) return <QueryError query={docs} compact />
   if (!docs.data?.length && !status) return null
   const candidates = (members.data ?? []).filter((member) => member.state === 'ACTIVE' && !member.accountDisabled)
   return (
@@ -96,7 +97,7 @@ function DocRow({
   return (
     <li className="admin-no-admin-row">
       <strong>{doc.title}</strong>{' '}
-      <small className="hint">{t('admin.noDocManager.meta', { creator: doc.createdByName, date: doc.createdAt.slice(0, 10) })}</small>
+      <small className="hint">{t('admin.noDocManager.meta', { creator: doc.createdByName, date: localDay(new Date(doc.createdAt)) })}</small>
       <div className="row-actions">
         <Select aria-label={`${t('admin.noDocManager.choose')}: ${doc.title}`} value={chosen} disabled={busy} onChange={(event) => setChosen(event.target.value)}>
           <option value="">{t('admin.noDocManager.pick')}</option>

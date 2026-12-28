@@ -58,7 +58,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("first run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii' AND tablename <> '_sqlx_migrations'",
@@ -76,7 +76,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("third run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
     let kept: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.foundation_state WHERE key = 'kept'")
@@ -132,7 +132,7 @@ async fn instances_that_start_together_apply_each_migration_once(pool: PgPool) {
     }
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
 }
 
@@ -426,7 +426,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("0002 over v0.1.0");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
     penfii_core::require_current_schema(&pool)
         .await
@@ -475,7 +475,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("second run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
 }
 
@@ -580,7 +580,7 @@ async fn the_split_0003_history_becomes_the_consolidated_0003(pool: PgPool) {
     let after = history(&pool).await;
     // The consolidated 0003 stands in for the five split files, and the build's own later
     // migrations (0004 onward) are applied after it.
-    assert_eq!(after.len(), 11);
+    assert_eq!(after.len(), 12);
     assert_eq!(after[3].0, 4);
     assert_eq!(after[3].1, "after v0 4 1");
     assert_eq!(after[4].0, 5);
@@ -629,7 +629,7 @@ async fn instances_that_start_together_consolidate_the_split_history_once(pool: 
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
 }
 
@@ -771,7 +771,7 @@ async fn the_split_0004_history_becomes_the_consolidated_0004_and_keeps_the_data
     assert!(!run.consolidated_split_0003);
     let after = history(&pool).await;
     // The consolidated 0004 stands in for the two split files; the later ones are applied after it.
-    assert_eq!(after.len(), 11);
+    assert_eq!(after.len(), 12);
     assert_eq!(after[4].0, 5);
     assert_eq!(after[..3], before[..3], "0001 to 0003 are untouched");
     assert_eq!(after[3].0, 4);
@@ -825,7 +825,7 @@ async fn instances_that_start_together_consolidate_the_split_0004_once(pool: PgP
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
 }
 
@@ -885,7 +885,7 @@ async fn a_v0_4_1_database_upgrades_through_the_consolidated_0004(pool: PgPool) 
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
     penfii_core::require_current_schema(&pool).await.unwrap();
     // Existing pages and sessions behave as they did: off and ordinary.
@@ -967,7 +967,7 @@ async fn a_v0_5_0_database_keeps_its_favorites_and_takes_dm_and_doc(pool: PgPool
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
     let after: Vec<(String, i64, Option<Uuid>)> =
         sqlx::query_as("SELECT kind, position, folder_id FROM penfii.favorites ORDER BY position")
@@ -1019,7 +1019,7 @@ async fn a_v0_5_1_database_takes_ticket_origins_without_guessing_any(pool: PgPoo
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
     assert!(exists(&pool, "penfii.ticket_origins").await);
     let origins: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_origins")
@@ -1417,7 +1417,7 @@ async fn the_split_0009_history_becomes_the_consolidated_0009_with_the_schema_of
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
     let after = history(&pool).await;
     // The consolidated 0009 stands in for the two split files.
-    assert_eq!(after.len(), 11);
+    assert_eq!(after.len(), 12);
     assert_eq!(after[..8], before[..8], "0001 to 0008 are untouched");
     assert_eq!(after[8].0, 9);
     assert_eq!(after[8].1, "after v0 6 0");
@@ -1521,7 +1521,7 @@ async fn a_v0_6_0_database_upgrades_through_the_consolidated_0009(pool: PgPool) 
     );
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
     assert_eq!(history(&pool).await[8].2, consolidated_0009_checksum());
     penfii_core::require_current_schema(&pool).await.unwrap();
@@ -1573,6 +1573,66 @@ fn v0_7_0_build() -> Migrator {
         migrations: Cow::Owned(migrations),
         ..Migrator::DEFAULT
     }
+}
+
+/// The history of v0.7.1 and of v0.7.2, which added no migration.
+fn v0_7_2_build() -> Migrator {
+    let mut migrations = v0_7_0_build().migrations.into_owned();
+    migrations.push(Migration::new(
+        11,
+        Cow::Borrowed("after v0 7 0"),
+        MigrationType::Simple,
+        Cow::Borrowed(include_str!(
+            "../../../database/migrations/0011_after_v0_7_0.sql"
+        )),
+        false,
+    ));
+    Migrator {
+        migrations: Cow::Owned(migrations),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// A v0.7.2 database is upgraded by 0012 alone: the released rows of the history stay as they are, the schema is the one
+/// of a new installation, and a push subscription made before the upgrade is kept and belongs to no sign-in yet.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_v0_7_2_database_upgrades_through_0012_and_keeps_its_push_subscriptions(pool: PgPool) {
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    apply_migrations(&pool).await.expect("new installation");
+    let installed = schema_lines(&pool).await;
+    sqlx::raw_sql("DROP SCHEMA penfii CASCADE")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    run_migrator(&pool, &v0_7_2_build(), "penfii")
+        .await
+        .unwrap();
+    let released = history(&pool).await;
+    let (user, subscription) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(&format!(
+        "INSERT INTO penfii.users (id, email, email_key, display_name) VALUES ('{user}', 'push@example.test', 'push@example.test', 'Push');
+         INSERT INTO penfii.push_subscriptions (id, user_id, endpoint, p256dh, auth)
+             VALUES ('{subscription}', '{user}', 'https://push.example.test/1', 'key', 'auth');"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    apply_migrations(&pool).await.expect("upgrade");
+    let upgraded = history(&pool).await;
+    assert_eq!(upgraded[..released.len()], released[..]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    );
+    assert_eq!(schema_lines(&pool).await, installed);
+    let kept: Vec<(Uuid, Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT id, user_id, session_id FROM penfii.push_subscriptions")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, [(subscription, user, None)]);
 }
 
 /// PFI-219: the receipts of a v0.7.0 database that still have work get their event's `seq`, and those in backoff are

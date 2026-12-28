@@ -23,9 +23,9 @@ use super::{TicketInput, load_readable_ticket};
 use crate::error::CoreError;
 use crate::events::{self, NewEvent};
 use crate::files::{self, ObjectStore};
-use crate::plan_fields::{self, EstimateInput, ScheduleInput};
 use crate::platform::{self, ChangeNotice};
 use crate::project_role::{channel_allowed, require_project_role};
+use crate::work::plan_fields::{self, EstimateInput, ScheduleInput};
 
 /// The most attachment bytes one copy duplicates. More is refused as a whole: a copy never carries some of
 /// the files.
@@ -175,17 +175,7 @@ async fn run(
         return Ok((replay, None));
     }
     let target = input.target_project_id;
-    let target_archived: bool =
-        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id=$1")
-            .bind(target)
-            .fetch_one(&mut *tx)
-            .await?;
-    if target_archived {
-        return Err(CoreError::conflict(
-            "target_project_archived",
-            "the target project is archived",
-        ));
-    }
+    crate::project_role::require_target_unarchived(&mut *tx, target).await?;
     if let Some(channel_id) = source.channel_id {
         let private: bool =
             sqlx::query_scalar("SELECT visibility='PRIVATE' FROM penfii.channels WHERE id=$1")

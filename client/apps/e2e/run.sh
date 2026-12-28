@@ -134,9 +134,31 @@ fi
 
 # Both Docker's endpoint and Compose's interpolation environment are explicit.
 set_compose_command
+# E2E_FAULTS=1: a spec that stops services of this stack asks for it in a file (support/faults.ts); only these exist.
+faults_pid=''
+serve_faults() {
+  local ask base status
+  while sleep 0.2; do
+    for ask in "$artifacts"/faults/*.ask; do
+      [[ -f "$ask" ]] || continue
+      base="${ask%.ask}" status=0
+      case "$(<"$ask")" in
+        stop-storage) "${compose[@]}" stop minio ;;
+        start-storage) "${compose[@]}" up -d --no-deps --wait minio ;;
+        stop-core) "${compose[@]}" stop core-api ;;
+        start-core) "${compose[@]}" up -d --no-deps --no-build --wait core-api ;;
+        doctor) "${compose[@]}" run --rm -T --no-deps admin-cli doctor ;;
+        *) false ;;
+      esac > "$base.out" 2>&1 || status=$?
+      rm -f "$ask"
+      printf '%s' "$status" > "$base.done"
+    done
+  done
+}
 cleanup() {
   local status=$?
   trap - EXIT
+  if [[ -n "$faults_pid" ]]; then kill "$faults_pid" 2>/dev/null || true; wait "$faults_pid" 2>/dev/null || true; fi
   if ((status != 0)); then
     "${compose[@]}" ps -a > "$artifacts/compose-ps.txt" 2>&1 || true
     "${compose[@]}" logs --no-color > "$artifacts/compose.log" 2>&1 || true
@@ -218,13 +240,19 @@ done
 record_source "$artifacts" run.sh "$@"
 test_env=("E2E_RUNNER=$runner_kind" "E2E_ARTIFACTS_DIR=$artifacts" "E2E_STACK_PROFILE=$stack_profile" "E2E_MCP_OAUTH=1" "E2E_SECOND_WORKSPACE=1" "E2E_BASE_URL=$app_origin" "E2E_MAILPIT=$mail_origin" "E2E_EMAIL_MEMBER=mu-member@example.test"
   "E2E_BROWSERS=${E2E_BROWSERS:-chromium}" "E2E_MULTI_USER=${E2E_MULTI_USER:-}" "E2E_MCP_ACCESS_TTL_SECONDS=${E2E_MCP_ACCESS_TTL_SECONDS:-}"
-  "E2E_MU_ENGINES=${E2E_MU_ENGINES:-}" "E2E_MU_LOG=$artifacts/multi-user.jsonl"
+  "E2E_MU_ENGINES=${E2E_MU_ENGINES:-}" "E2E_MU_LOG=$artifacts/multi-user.jsonl" "E2E_LARGE_BOARD_TICKETS=${E2E_LARGE_BOARD_TICKETS:-}"
   "E2E_PASSWORD=${E2E_PASSWORD:-}" "E2E_PASSWORD_A=${E2E_PASSWORD_A:-}" "E2E_PASSWORD_B=${E2E_PASSWORD_B:-}"
   "E2E_PASSWORD_MFA=${E2E_PASSWORD_MFA:-}" "E2E_PASSWORD_PASSWORD=${E2E_PASSWORD_PASSWORD:-}")
 if [[ "$stack_profile" == tls ]]; then
   # The address is named again as the remote origin (as for any stack that is not on loopback); `E2E_STACK_TLS` tells the MCP
   # sign-in helper that this stack is the one run.sh made for this run.
   test_env+=("E2E_REMOTE_ORIGIN=$app_origin" "E2E_STACK_TLS=1" "NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/penfii-e2e-test-ca.crt")
+fi
+if [[ "${E2E_FAULTS:-}" == 1 ]]; then
+  mkdir "$artifacts/faults"
+  test_env+=("E2E_FAULTS=1" "E2E_FAULTS_DIR=$artifacts/faults")
+  serve_faults &
+  faults_pid=$!
 fi
 if [[ "$runner_kind" == docker ]]; then
   docker_env=()

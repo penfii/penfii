@@ -136,3 +136,115 @@ async fn a_photo_cannot_be_saved_when_object_storage_is_not_configured(pool: PgP
     assert_eq!(put.body["code"], "storage_unconfigured");
     let _ = boot;
 }
+
+async fn get_photo(env: &Env, cookie: &str, query: &str, if_none_match: Option<&str>) -> Reply {
+    let mut request = Request::builder()
+        .uri(format!("/v1/users/{}/avatar{query}", env.user_id))
+        .header("x-penfii-client", "1")
+        .header("cookie", cookie);
+    if let Some(tag) = if_none_match {
+        request = request.header("if-none-match", tag);
+    }
+    common::send(&env.app, request.body(Body::empty()).unwrap()).await
+}
+
+async fn me_revision(env: &Env) -> i64 {
+    let me = common::call(&env.app, "GET", "/v1/me", Some(&env.cookie), None).await;
+    me.body["avatarRevision"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("no avatarRevision: {}", me.body))
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_photo_version_is_told_and_an_address_that_names_it_may_be_kept(pool: PgPool) {
+    let env = setup(pool).await;
+    assert_eq!(me_revision(&env).await, 0);
+    put_photo(&env.app, &env.cookie, JPEG, "image/jpeg").await;
+    assert_eq!(me_revision(&env).await, 1);
+    let workspace: Uuid = sqlx::query_scalar("SELECT id FROM penfii.workspaces")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    let people = common::call(
+        &env.app,
+        "GET",
+        &format!("/v1/workspaces/{workspace}/people"),
+        Some(&env.cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        people.body["items"][0]["avatarRevision"], 1,
+        "{}",
+        people.body
+    );
+
+    let current = get_photo(&env, &env.cookie, "?v=1", None).await;
+    assert_eq!(current.status, StatusCode::OK, "{}", current.body);
+    assert_eq!(current.header("etag"), Some("\"a1\""));
+    assert_eq!(current.header("vary"), Some("Cookie"));
+    assert_eq!(
+        current.header("cache-control"),
+        Some("private, max-age=86400, immutable")
+    );
+    for query in ["", "?v=0", "?v=2"] {
+        let got = get_photo(&env, &env.cookie, query, None).await;
+        assert_eq!(
+            got.header("cache-control"),
+            Some("private, max-age=60"),
+            "{query}"
+        );
+        assert_eq!(got.header("etag"), Some("\"a1\""), "{query}");
+    }
+    assert_eq!(
+        get_photo(&env, &env.cookie, "?w=1", None).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // The object is gone: a 304 shows that the version was compared before storage was read.
+    env.objects
+        .delete(&avatar_object_key(env.user_id, 1))
+        .await
+        .unwrap();
+    for tag in ["\"a1\"", "W/\"a1\"", "\"a0\", \"a1\""] {
+        let unchanged = get_photo(&env, &env.cookie, "?v=1", Some(tag)).await;
+        assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED, "{tag}");
+        assert!(unchanged.bytes.is_empty());
+        assert_eq!(unchanged.header("etag"), Some("\"a1\""));
+        assert_eq!(unchanged.header("vary"), Some("Cookie"));
+    }
+    assert_eq!(
+        get_photo(&env, &env.cookie, "?v=1", Some("\"a0\""))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    let removed = common::call(&env.app, "DELETE", "/v1/me/avatar", Some(&env.cookie), None).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    assert_eq!(me_revision(&env).await, 2);
+    assert_eq!(
+        get_photo(&env, &env.cookie, "?v=1", Some("\"a1\""))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// The permission is checked before the entity tag: knowing a version tells a stranger nothing.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_person_of_no_shared_workspace_gets_nothing_with_an_entity_tag(pool: PgPool) {
+    let objects = ObjectStore::in_memory();
+    let env = common::Env::with_objects(pool, objects).await;
+    let put = put_photo(&env.app, &env.owner.cookie, JPEG, "image/jpeg").await;
+    assert_eq!(put.status, StatusCode::NO_CONTENT, "{}", put.body);
+    let stranger = env.outsider().await;
+    let request = Request::builder()
+        .uri(format!("/v1/users/{}/avatar?v=1", env.owner.id))
+        .header("cookie", &stranger.cookie)
+        .header("if-none-match", "\"a1\"")
+        .body(Body::empty())
+        .unwrap();
+    let got = common::send(&env.app, request).await;
+    assert_eq!(got.status, StatusCode::NOT_FOUND, "{}", got.body);
+}

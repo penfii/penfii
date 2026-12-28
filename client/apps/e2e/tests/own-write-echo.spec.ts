@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { request as playwrightRequest, type APIRequestContext, type Page, type Request, type WebSocket } from '@playwright/test'
+import { request as playwrightRequest, type Page, type Request, type WebSocket } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { projectSocketReady, userSocketReady } from '../support/multiUser'
 import { pressInTicketFooter } from '../support/ticketFooter'
 
@@ -16,13 +16,6 @@ import { pressInTicketFooter } from '../support/ticketFooter'
 // screen's own read is on the wire rightly reads it again.
 
 const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 type Frame = { type?: string; writeId?: unknown; ticketRevisionNo?: unknown }
 

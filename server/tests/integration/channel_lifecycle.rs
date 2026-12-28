@@ -344,7 +344,7 @@ async fn memberships_left_by_an_earlier_removal_are_cleared_when_the_person_rejo
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn disable_and_enable_touch_no_channel_row(pool: PgPool) {
     let (env, pat) = setup(pool.clone()).await;
-    penfii_core::admin::operator_set_account_disabled(&pool, &pat.email, true)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &pat.email, true)
         .await
         .unwrap();
     let rows: i64 =
@@ -364,7 +364,7 @@ async fn disable_and_enable_touch_no_channel_row(pool: PgPool) {
         )
         .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    penfii_core::admin::operator_set_account_disabled(&pool, &pat.email, false)
+    penfii_core::accounts::operator_set_account_disabled(&pool, &pat.email, false)
         .await
         .unwrap();
     let pat = env.sign_in_again(&pat).await;

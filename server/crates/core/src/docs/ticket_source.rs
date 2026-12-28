@@ -136,7 +136,8 @@ pub async fn check(
     from: DerivedFrom,
     project_id: Uuid,
 ) -> Result<SourceAudience, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     source_audience(&mut conn, actor, from, project_id).await
 }
 

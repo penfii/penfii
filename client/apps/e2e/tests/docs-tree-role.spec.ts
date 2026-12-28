@@ -1,20 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { request as newRequest, type APIRequestContext } from '@playwright/test'
+import { request as newRequest } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 
 // A Project role given or taken: the Docs the person may read change with it, and the Docs hub they have open follows
 // without a reload (the user socket ends on the change and, opening again, makes the Docs lists read again).
-
-const HEADERS = { 'x-penfii-client': '1' }
-
-async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 test('the open Docs hub shows a Project-visible Doc when its person is given a Project role, and drops it when it is taken', async ({ page, request }) => {
   const owner = await apiAs(request, accountA.email)

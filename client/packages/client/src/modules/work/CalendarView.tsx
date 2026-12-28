@@ -4,13 +4,14 @@ import { useQuery } from '@tanstack/react-query'
 import { Button } from '../../design/ui'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { useNow } from '../../ui/useNow'
 import { addDays, dayEntries, dayInZone, dueByDay, entriesOf, filterItems, middleOf, monthOf, monthWeeks, shiftMonth, unscheduled, weekPieces, weekStartFor, type Day, type Entry, type Filters } from './calendarModel'
 import { useProjectLive } from './live'
 import { useTicketPanel } from './panelParam'
 import { Popover } from './Popover'
 import { browserZone } from './zonedTime'
+import { lostRead } from '../../ui/QueryError'
 
 /** At most this many due Tickets are listed in a day; the rest are one "more" away, never cut off. */
 const DAY_LIMIT = 3
@@ -58,7 +59,7 @@ export function CalendarView({ workspaceId, projectId, filters, state, onState }
   }, [selectedId])
 
   if (schedule.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (schedule.isError || !data) {
+  if (lostRead(schedule) || !data) {
     return (
       <div className="timeline-error" role="alert">
         <p className="board-error">{t('timeline.loadError')}</p>
@@ -95,7 +96,7 @@ export function CalendarView({ workspaceId, projectId, filters, state, onState }
         {data.calendar && browser !== zone ? <> {t('calendar.zone.differs', { browser })}</> : null}
       </p>
       {!data.calendar ? <p className="hint" role="note">{t('calendar.noWorkCalendar')}</p> : null}
-      {data.nextCursor ? <p className="hint" role="note">{t('timeline.more', { count: String(data.items.length) })}</p> : null}
+      {data.nextCursor ? <p className="hint" role="note">{t('timeline.more', { count: data.items.length })}</p> : null}
       <Legend plan={state.plan} />
 
       {!anyInMonth ? <p className="hint" role="status">{t('calendar.monthEmpty')}</p> : null}
@@ -130,7 +131,7 @@ export function CalendarView({ workspaceId, projectId, filters, state, onState }
         <h3>{t('calendar.unscheduled')}</h3>
         <p className="hint">{t('calendar.unscheduled.lead')}</p>
         {pending.length === 0 ? (
-          <p className="hint" role="status">{allPending > 0 ? t('calendar.unscheduled.hidden', { count: String(allPending) }) : t('calendar.unscheduled.empty')}</p>
+          <p className="hint" role="status">{allPending > 0 ? t('calendar.unscheduled.hidden', { count: allPending }) : t('calendar.unscheduled.empty')}</p>
         ) : (
           <ul className="list-rows">
             {pending.map(({ item, reason }) => (
@@ -212,7 +213,7 @@ function Week({ week, entries, due, inMonth, plan, todayDay, onOpen }: { week: D
                 ))}
               </ul>
               {rest > 0 ? (
-                <Popover label={t('calendar.more', { count: String(rest) })} className="cal-more" wide>
+                <Popover label={t('calendar.more', { count: rest })} className="cal-more" wide>
                   {(close) => <DayList day={day} full={full} entries={entries} plan={plan} onOpen={(id) => { close(); onOpen(id) }} />}
                 </Popover>
               ) : null}

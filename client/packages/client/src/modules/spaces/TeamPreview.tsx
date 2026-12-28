@@ -5,9 +5,10 @@ import { Link } from 'react-router'
 import type { Department, Team } from '@penfii/contracts'
 import { Badge, Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { departmentPath } from './orgTree'
 import { isArchivedTeam } from './teamState'
+import { QueryError } from '../../ui/QueryError'
 
 const FIRST = 4
 
@@ -52,10 +53,10 @@ export function TeamPreview({ workspaceId, team, departments, onClose }: { works
       {path.length > 0 ? <p className="hint">{path.join(' / ')}</p> : null}
       {team.description ? <div className="team-description"><ShortMarkdownView source={team.description} /></div> : null}
       {roster.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {roster.isError ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
-      {roster.isSuccess ? (
+      {roster.isError ? <QueryError query={roster} message={t('error.generic')} compact /> : null}
+      {roster.data ? (
         <>
-          <p className="hint">{t('org.members', { count: String(members.length) })}</p>
+          <p className="hint">{t('org.members', { count: members.length })}</p>
           <ul className="plain-list">
             {shown.map((member) => (
               <li key={member.userId} className="org-preview-member">
@@ -66,7 +67,7 @@ export function TeamPreview({ workspaceId, team, departments, onClose }: { works
           </ul>
           {members.length > FIRST ? (
             <Button type="button" variant="ghost" onClick={() => setAll((value) => !value)}>
-              {all ? t('org.fewer') : t('org.more', { count: String(members.length - FIRST) })}
+              {all ? t('org.fewer') : t('org.more', { count: members.length - FIRST })}
             </Button>
           ) : null}
         </>

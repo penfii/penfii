@@ -6,13 +6,13 @@ import type { AutomationManualRule } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { automationKeys } from './keys'
+import { automationQueries } from './queries'
 
 type Input = { name: string; label?: string; valueType: string; required?: boolean }
 
 /** The manual rules a person may run here: those aimed at tickets (for a ticket's menu) or at the project. */
 export function useManualRules(projectId: string, target: 'TICKET' | 'PROJECT') {
-  const rules = useQuery({ queryKey: automationKeys.manual(projectId), queryFn: () => api.listAutomationManualRules(projectId), staleTime: 30_000 })
+  const rules = useQuery(automationQueries.manual(projectId))
   return (rules.data?.rules ?? []).filter((rule) => rule.targetKind === target)
 }
 
@@ -35,8 +35,7 @@ export function ManualRunDialog({ rule, projectId, ticketId, workspaceId, onClos
   // The run history is on the rule's page, which only those who manage the rule may open: the link is offered when the
   // rule is among the rules the person manages (the same list the Project's Automation card reads).
   const managed = useQuery({
-    queryKey: [...automationKeys.list(workspaceId ?? ''), projectId, '', ''],
-    queryFn: () => api.listAutomationRules(workspaceId ?? '', { projectId }),
+    ...automationQueries.rules(workspaceId ?? '', { projectId }),
     enabled: Boolean(workspaceId) && run.isSuccess,
   })
   const canSeeHistory = Boolean(managed.data?.rules.some((r) => r.id === rule.ruleId))
@@ -55,7 +54,7 @@ export function ManualRunDialog({ rule, projectId, ticketId, workspaceId, onClos
           </div>
         </>
       ) : (
-        <form onSubmit={(event) => { event.preventDefault(); if (!missing) run.mutate() }}>
+        <form className="stack" onSubmit={(event) => { event.preventDefault(); if (!missing) run.mutate() }}>
           <p className="hint">{t('automation.run.lead', { name: rule.name })}</p>
           {inputs.map((input) => (
             <Field key={input.name} label={input.label || input.name}>

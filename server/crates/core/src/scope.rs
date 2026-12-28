@@ -45,7 +45,9 @@ pub async fn scope_dataset(
     lens: Lens,
     only_projects: &[Uuid],
 ) -> Result<ScopeDataset, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let workspace_id = match target {
         ScopeTarget::Team { workspace_id, .. } | ScopeTarget::Workspace(workspace_id) => {
             workspace_id
@@ -324,6 +326,13 @@ fn failure(error: CoreError) -> (String, String) {
                 "file storage is temporarily unavailable".into(),
             )
         }
+        CoreError::StorageFull(cause) | CoreError::DatabaseFull(cause) => {
+            tracing::error!(%cause, "bulk change item: no space left");
+            (
+                "storage_full".into(),
+                "there is no space left to save this".into(),
+            )
+        }
         CoreError::DbUnavailable(cause) => {
             tracing::warn!(cause, "bulk change item: database unavailable");
             (
@@ -438,7 +447,7 @@ async fn change_one(
             planning::set_milestones(pool, actor_id, ticket_id, milestones, key).await
         }
         BulkChange::Archive { only_finished } => {
-            let (_, notice) = crate::ticket_lifecycle::archive_ticket_checked(
+            let (_, notice) = crate::work::ticket_lifecycle::archive_ticket_checked(
                 pool,
                 actor_id,
                 ticket_id,
@@ -448,7 +457,8 @@ async fn change_one(
             Ok((current, notice))
         }
         BulkChange::Trash => {
-            let notice = crate::ticket_lifecycle::trash_ticket(pool, actor_id, ticket_id).await?;
+            let notice =
+                crate::work::ticket_lifecycle::trash_ticket(pool, actor_id, ticket_id).await?;
             Ok((current, Some(notice)))
         }
     }
@@ -465,9 +475,10 @@ async fn recorded_item(
     actor_id: Uuid,
     receipt_key: &str,
     digest: &[u8],
+    ticket_id: Uuid,
 ) -> Result<Option<BulkItemResult>, CoreError> {
     let mut tx = pool.begin().await?;
-    match platform::claim(
+    let claimed = platform::claim(
         &mut tx,
         workspace_id,
         &platform::actor_key(actor_id),
@@ -475,8 +486,18 @@ async fn recorded_item(
         "bulk.item",
         digest,
     )
-    .await?
-    {
+    .await;
+    // The Ticket of this item was deleted for good since: the item stays answered, the others are not held up.
+    if matches!(claimed, Err(CoreError::NotFound)) {
+        return Ok(Some(BulkItemResult {
+            ticket_id,
+            key: None,
+            ok: false,
+            code: Some("not_found".into()),
+            message: Some("not found".into()),
+        }));
+    }
+    match claimed? {
         platform::Claim::Replayed { body, .. } => {
             tx.commit().await?;
             serde_json::from_value::<BulkItemResult>(body)
@@ -497,10 +518,12 @@ async fn await_recorded_item(
     actor_id: Uuid,
     receipt_key: &str,
     digest: &[u8],
+    ticket_id: Uuid,
 ) -> Result<Option<BulkItemResult>, CoreError> {
     for _ in 0..BULK_RECEIPT_WAITS {
         tokio::time::sleep(BULK_RECEIPT_WAIT).await;
-        if let Some(item) = recorded_item(pool, workspace_id, actor_id, receipt_key, digest).await?
+        if let Some(item) =
+            recorded_item(pool, workspace_id, actor_id, receipt_key, digest, ticket_id).await?
         {
             return Ok(Some(item));
         }
@@ -562,8 +585,15 @@ pub async fn bulk_change(
             &json!({"ticketId":ticket_id,"change":change_json}),
         );
         // A repeated request returns what the first one recorded for this Ticket.
-        if let Some(item) =
-            recorded_item(pool, workspace_id, actor_id, &receipt_key, &digest).await?
+        if let Some(item) = recorded_item(
+            pool,
+            workspace_id,
+            actor_id,
+            &receipt_key,
+            &digest,
+            ticket_id,
+        )
+        .await?
         {
             items.push(item);
             continue;
@@ -579,8 +609,15 @@ pub async fn bulk_change(
                 code: "idempotency_conflict",
                 ..
             })
-        ) && let Some(item) =
-            await_recorded_item(pool, workspace_id, actor_id, &receipt_key, &digest).await?
+        ) && let Some(item) = await_recorded_item(
+            pool,
+            workspace_id,
+            actor_id,
+            &receipt_key,
+            &digest,
+            ticket_id,
+        )
+        .await?
         {
             items.push(item);
             continue;

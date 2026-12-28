@@ -1,10 +1,9 @@
-//! Operation handlers: ports of the matching route handlers. Each parses its
-//! arguments, calls the same `core` function with the principal's user id, and maps the result.
+//! What every operation shares: reading its arguments, resolving the Workspace, checking the scopes and the policy of
+//! the call, and shaping the result. The handlers are in `domains`; each is a port of the matching route handler.
 //! Nothing here decides who may see what; `core` does, on every call.
 
-use penfii_core::oauth::{Principal, RiskClass, policy, scopes};
-use penfii_core::work::{TicketInput, TicketUpdate};
-use penfii_core::{CoreError, access, directory, organization, work};
+use penfii_core::oauth::{Principal, policy, scopes};
+use penfii_core::{CoreError, access, organization, work};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -122,6 +121,13 @@ impl From<CoreError> for Failure {
                 Self::new(
                     "storage_unavailable",
                     "file storage is temporarily unavailable; try again in a moment",
+                )
+            }
+            CoreError::StorageFull(cause) | CoreError::DatabaseFull(cause) => {
+                tracing::error!(%cause, "mcp tool: no space left");
+                Self::new(
+                    "storage_full",
+                    "there is no space left to save this; ask your administrator",
                 )
             }
             CoreError::Internal(message) => {
@@ -378,175 +384,7 @@ pub async fn run(
     op: &Operation,
     args: &Value,
 ) -> Result<Done, Failure> {
-    let user = principal.user_id;
-    if let Some(result) = crate::domains::run(ctx, principal, op, args).await {
-        return result;
-    }
-    match op.id {
-        "workspace.mcp_policy" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let policy =
-                policy::get(&ctx.pool, ctx.oauth.policy_defaults, user, workspace_id).await?;
-            Ok(done(to_value(&policy)?))
-        }
-        "workspace.web_only" => Ok(done(json!({
-            "webOnly": crate::web_only::ENTRIES.iter().map(|entry| json!({
-                "action": entry.action,
-                "why": entry.why,
-                "whereInWeb": entry.where_in_web,
-            })).collect::<Vec<_>>(),
-        }))),
-        "workspace.list" => {
-            let mut items = Vec::new();
-            for workspace in penfii_core::organization::list_workspaces(&ctx.pool, user).await? {
-                if principal
-                    .workspace_filter
-                    .as_ref()
-                    .is_some_and(|allowed| !allowed.contains(&workspace.id))
-                {
-                    continue;
-                }
-                let effective =
-                    policy::effective(&ctx.pool, ctx.oauth.policy_defaults, workspace.id).await?;
-                if effective.allows(RiskClass::Read) {
-                    items.push(to_value(&workspace)?);
-                }
-            }
-            Ok(done(json!({"workspaces": items})))
-        }
-        "workspace.overview" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let space = organization::space(&ctx.pool, user, workspace_id).await?;
-            Ok(done(to_value(&space)?))
-        }
-        "member.search" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let found = directory::search(
-                &ctx.pool,
-                user,
-                workspace_id,
-                string_arg(args, "query").unwrap_or(""),
-                Some("person"),
-                Some(limit_arg(args, 20)?),
-            )
-            .await?;
-            Ok(done(to_value(&found)?))
-        }
-        "ticket.get" => {
-            let ticket_id = uuid_arg(args, "ticketId")?;
-            let ticket = work::get_ticket(&ctx.pool, user, ticket_id).await?;
-            let mut value = to_value(&ticket)?;
-            markdown_output(&mut value, "descriptionMd", "description");
-            Ok(Done {
-                value,
-                resource_type: Some("ticket"),
-                resource_id: Some(ticket_id.to_string()),
-                resource_revision: None,
-            })
-        }
-        "ticket.comments" => {
-            let ticket_id = uuid_arg(args, "ticketId")?;
-            let comments = work::comments(&ctx.pool, user, ticket_id).await?;
-            let mut comments = to_value(&comments)?;
-            markdown_items(&mut comments, "bodyMd", "body");
-            Ok(Done {
-                value: json!({"comments": comments}),
-                resource_type: Some("ticket"),
-                resource_id: Some(ticket_id.to_string()),
-                resource_revision: None,
-            })
-        }
-        "workflow.get" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let definition =
-                work::workflow_definition::definition(&ctx.pool, project_id, user).await?;
-            Ok(Done {
-                value: to_value(&definition)?,
-                resource_type: Some("project"),
-                resource_id: Some(project_id.to_string()),
-                resource_revision: None,
-            })
-        }
-        "ticket.create" => ticket_create(ctx, principal, args).await,
-        "ticket.update" => ticket_update(ctx, principal, args).await,
-        "ticket.change_status" => ticket_change_status(ctx, principal, args).await,
-        "ticket.comment" => {
-            let ticket_id = uuid_arg(args, "ticketId")?;
-            let mut feedback = Feedback::default();
-            let body = required_body(args, &mut feedback)?;
-            let key = match args.get("idempotencyKey") {
-                None | Some(Value::Null) => None,
-                Some(_) => Some(idempotency(args)?),
-            };
-            let (comment, change) = work::create_comment(
-                &ctx.pool,
-                user,
-                ticket_id,
-                body,
-                &uuid_list(args, "fileIds")?.unwrap_or_default(),
-                key.as_deref(),
-            )
-            .await?;
-            // A retry that found its comment already made has no change: the first call announced it.
-            announce(ctx, change);
-            let mut value = to_value(&comment)?;
-            markdown_output(&mut value, "bodyMd", "body");
-            Ok(feedback.apply(Done::about(value, "ticket_comment", comment.id)))
-        }
-        "project.create" => {
-            let workspace_id = uuid_arg(args, "workspaceId")?;
-            let name = string_arg(args, "name").unwrap_or("");
-            let key = match args.get("idempotencyKey") {
-                None | Some(Value::Null) => None,
-                Some(_) => Some(idempotency(args)?),
-            };
-            let project = organization::create_project_keyed(
-                &ctx.pool,
-                user,
-                workspace_id,
-                name,
-                &uuid_list(args, "teamIds")?.unwrap_or_default(),
-                string_arg(args, "ticketPrefix"),
-                key.as_deref(),
-            )
-            .await?;
-            Ok(Done {
-                value: to_value(&project)?,
-                resource_type: Some("project"),
-                resource_id: Some(project.id.to_string()),
-                resource_revision: None,
-            })
-        }
-        "workflow.delete_state" => {
-            let project_id = uuid_arg(args, "projectId")?;
-            let state_id = uuid_arg(args, "stateId")?;
-            let version = args
-                .get("expectedWorkflowVersion")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| Failure::invalid("expectedWorkflowVersion must be an integer"))?;
-            let version =
-                work::delete_state(&ctx.pool, user, project_id, state_id, version).await?;
-            // The route tells open boards of the Project to look again; so does this.
-            announce(
-                ctx,
-                Some(penfii_core::platform::ChangeNotice::Project {
-                    project_id,
-                    change_seq: None,
-                    write_id: None,
-                }),
-            );
-            Ok(Done {
-                value: json!({"version": version}),
-                resource_type: Some("workflow_state"),
-                resource_id: Some(state_id.to_string()),
-                resource_revision: None,
-            })
-        }
-        other => Err(Failure::new(
-            "internal_error",
-            format!("operation {other} has no handler"),
-        )),
-    }
+    crate::domains::run(ctx, principal, op, args).await
 }
 
 pub(crate) fn done(value: Value) -> Done {
@@ -718,9 +556,11 @@ pub(crate) fn parse_derived_from(
     })
 }
 
-pub(crate) fn parse_estimate(value: &Value) -> Option<penfii_core::plan_fields::EstimateInput> {
+pub(crate) fn parse_estimate(
+    value: &Value,
+) -> Option<penfii_core::work::plan_fields::EstimateInput> {
     let object = value.as_object()?;
-    Some(penfii_core::plan_fields::EstimateInput {
+    Some(penfii_core::work::plan_fields::EstimateInput {
         value: object.get("value")?.as_str()?.to_string(),
         unit: match object.get("unit") {
             None | Some(Value::Null) => None,
@@ -729,9 +569,11 @@ pub(crate) fn parse_estimate(value: &Value) -> Option<penfii_core::plan_fields::
     })
 }
 
-pub(crate) fn parse_schedule(value: &Value) -> Option<penfii_core::plan_fields::ScheduleInput> {
+pub(crate) fn parse_schedule(
+    value: &Value,
+) -> Option<penfii_core::work::plan_fields::ScheduleInput> {
     let object = value.as_object()?;
-    Some(penfii_core::plan_fields::ScheduleInput {
+    Some(penfii_core::work::plan_fields::ScheduleInput {
         planned_start_at: match object.get("plannedStartAt") {
             None | Some(Value::Null) => None,
             Some(at) => Some(at.as_str()?.parse::<chrono::DateTime<chrono::Utc>>().ok()?),
@@ -818,111 +660,4 @@ pub(crate) fn ticket_done(
     let mut value = to_value(&ticket)?;
     markdown_output(&mut value, "descriptionMd", "description");
     Ok(Done::about(value, "ticket", ticket.id))
-}
-
-async fn ticket_create(
-    ctx: &McpContext,
-    principal: &Principal,
-    args: &Value,
-) -> Result<Done, Failure> {
-    let project_id = uuid_arg(args, "projectId")?;
-    reject_markdown_argument(args, "description")?;
-    let title = string_arg(args, "title").ok_or_else(|| Failure::invalid("title is required"))?;
-    let mut feedback = Feedback::default();
-    let input = TicketInput {
-        title: title.to_string(),
-        description: feedback
-            .read(
-                args.get("description"),
-                "description",
-                Target::Conversation,
-                TEXT_LIMITS,
-            )?
-            .unwrap_or_default(),
-        hierarchy_kind: string_arg(args, "hierarchyKind")
-            .unwrap_or("TASK")
-            .to_string(),
-        parent_id: nullable(args, "parentId", parse_uuid)?.flatten(),
-        channel_id: nullable(args, "channelId", parse_uuid)?.flatten(),
-        status_id: nullable(args, "statusId", parse_uuid)?.flatten(),
-        assignee_id: nullable(args, "assigneeId", parse_uuid)?.flatten(),
-        requester_id: nullable(args, "requesterId", parse_uuid)?.flatten(),
-        priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?.flatten(),
-        due_on: nullable(args, "dueOn", parse_date)?.flatten(),
-        label_ids: uuid_list(args, "labelIds")?.unwrap_or_default(),
-        type_id: nullable(args, "typeId", parse_uuid)?.flatten(),
-        estimate: nullable(args, "estimate", parse_estimate)?.flatten(),
-        schedule: nullable(args, "schedule", parse_schedule)?.flatten(),
-        file_ids: uuid_list(args, "fileIds")?.unwrap_or_default(),
-        origin_message_id: nullable(args, "originMessageId", parse_uuid)?.flatten(),
-        derived_from: nullable(args, "derivedFrom", parse_derived_from)?.flatten(),
-    };
-    let (ticket, change) = work::create_ticket(
-        &ctx.pool,
-        principal.user_id,
-        project_id,
-        input,
-        &idempotency(args)?,
-    )
-    .await?;
-    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
-}
-
-async fn ticket_update(
-    ctx: &McpContext,
-    principal: &Principal,
-    args: &Value,
-) -> Result<Done, Failure> {
-    let ticket_id = uuid_arg(args, "ticketId")?;
-    reject_markdown_argument(args, "description")?;
-    let mut feedback = Feedback::default();
-    let update = TicketUpdate {
-        title: string_arg(args, "title").map(str::to_string),
-        description: feedback.read(
-            args.get("description"),
-            "description",
-            Target::Conversation,
-            TEXT_LIMITS,
-        )?,
-        assignee_id: nullable(args, "assigneeId", parse_uuid)?,
-        requester_id: nullable(args, "requesterId", parse_uuid)?.flatten(),
-        priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?,
-        due_on: nullable(args, "dueOn", parse_date)?,
-        label_ids: uuid_list(args, "labelIds")?,
-        parent_id: nullable(args, "parentId", parse_uuid)?,
-        type_id: nullable(args, "typeId", parse_uuid)?,
-        estimate: nullable(args, "estimate", parse_estimate)?,
-        schedule: nullable(args, "schedule", parse_schedule)?,
-    };
-    let expected = revision_arg(args)?;
-    let (ticket, change) = work::update_ticket(
-        &ctx.pool,
-        principal.user_id,
-        ticket_id,
-        expected,
-        update,
-        &idempotency(args)?,
-    )
-    .await?;
-    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
-}
-
-async fn ticket_change_status(
-    ctx: &McpContext,
-    principal: &Principal,
-    args: &Value,
-) -> Result<Done, Failure> {
-    let expected = revision_arg(args)?;
-    let mut feedback = Feedback::default();
-    let (ticket, change) = work::transition_ticket(
-        &ctx.pool,
-        principal.user_id,
-        uuid_arg(args, "ticketId")?,
-        expected,
-        uuid_arg(args, "statusId")?,
-        &transition_request(args, &mut feedback)?,
-        &idempotency(args)?,
-    )
-    .await?;
-    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
 }

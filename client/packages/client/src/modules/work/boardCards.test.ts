@@ -1,15 +1,16 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query'
+import { type QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BoardCards, BoardTicket, ProjectBoard } from '@penfii/contracts'
 
 const api = vi.hoisted(() => ({ getProjectBoard: vi.fn(), getProjectBoardCards: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
 
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { applyBoardChanges, changedCards, withBoardCards } from './boardCards'
-import { noteWriteSent, noteWriteSettled, refreshOwn } from './ownWrites'
+import { noteWriteSent, noteWriteSettled, refreshOwn } from '../../data/ownWrites'
 import { BATCH_MS, handleProjectFrame, newSyncState } from './projectSync'
 import { holdBoardRefresh, refreshProject, refreshTicket } from './refresh'
+import { createQueryClient } from '../../data/queryClient'
 
 // PFI-221: a Board that takes single cards ends as a read of the whole Board would, in whatever order the answers come.
 
@@ -61,7 +62,7 @@ const start = boardOf(card('a', 'todo'), card('b', 'todo'), card('c', 'doing'))
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('window', globalThis)
-  client = new QueryClient()
+  client = createQueryClient()
   server = start
   wire = []
   stop = () => undefined
@@ -150,7 +151,7 @@ describe.each([['in the order sent', false], ['the latest first', true]])('answe
 
   it('(c) a card move fails while another Ticket changes', async () => {
     for (const changeFirst of [true, false]) {
-      client = new QueryClient()
+      client = createQueryClient()
       server = start
       watch(start)
       const changed = boardOf(card('a', 'todo'), card('b', 'todo', { title: 'B' }), card('c', 'doing'))

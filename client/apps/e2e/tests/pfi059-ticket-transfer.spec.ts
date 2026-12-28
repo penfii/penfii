@@ -1,20 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext, Page } from '@playwright/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs } from '../support/api'
+import { apiAs, call } from '../support/api'
 import { expect, test as watchedTest } from '../support/test'
 
 const headers = { 'x-penfii-client': '1' }
 
 type Ticket = { id: string; key: string; title: string; revisionNo: number; projectId: string; parentId?: string | null; requesterId?: string | null }
 type BoardTicket = { id: string; hierarchyKind: string }
-
-async function call<T = void>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, headers: { ...headers, 'idempotency-key': randomUUID() }, data })
-  const text = await response.text()
-  expect(response.status(), `${method} ${path}: ${text}`).toBeLessThan(300)
-  return (text ? JSON.parse(text) : undefined) as T
-}
 
 const test = watchedTest.extend<{
   transfer: {

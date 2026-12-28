@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('./api', () => ({ api: { getDocTree: vi.fn(async () => []) } }))
 
 import { api } from './api'
-import { runProjectRestore } from './modules/spaces/projectRestore'
-import { queries } from './queries'
-import { queryKeys } from './queryKeys'
+import { runProjectRestore } from './data/projectRestore'
+import { queries } from './data/queries'
+import { queryKeys } from './data/queryKeys'
 
 describe('query keys', () => {
   it('builds every per-id key under the prefix used to invalidate it', () => {

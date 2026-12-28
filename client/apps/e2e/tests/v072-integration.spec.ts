@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { request as newRequest, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { apiAs, logIn, call } from '../support/api'
 import { mcpCall } from '../support/mcp'
 import { acquireMcpGrant } from '../support/mcpGrant'
 import { userSocketReady } from '../support/multiUser'
 import { expect, test } from '../support/test'
 import { pressInTicketFooter } from '../support/ticketFooter'
-import { withheldNotices } from '../support/withheldNotices'
+import { withheldNotices } from '../support/sockets'
 
 // PFI-250: the combinations of v0.7.2 that no single ticket's spec covers. The number in each title is the ticket's scenario.
 
@@ -17,13 +17,6 @@ const CAUGHT_UP = 45_000
 /** What WebKit and Chromium print for a refused request without saying which: the response itself is named beside it. */
 const REFUSED = /^console\.error: Failed to load resource: the server responded with a status of (404 \(Not Found\)|409 \(Conflict\))$/
 const refused = (status: number, method: string, path: string) => new RegExp(`^${status} ${method} [^ ]*${path}$`)
-
-async function call<T>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
-  const response = await request.fetch(path, { method, data, headers: { 'x-penfii-client': '1' } })
-  expect(response.ok(), `${method} ${path}: ${response.status()} ${await response.text()}`).toBe(true)
-  const text = await response.text()
-  return (text ? JSON.parse(text) : {}) as T
-}
 
 /** A new person, and their id, asked on a sign-in of its own so that `request` stays the owner's. */
 async function newMember(request: APIRequestContext, workspaceId: string, label: string) {
@@ -164,7 +157,7 @@ async function writing(browser: Browser, request: APIRequestContext, watchPage: 
 /** The reads and the live feed of a Project and Ticket the person was just taken out of are refused: that is what closes them. */
 function allowRefusals(allowProblem: (pattern: RegExp) => void, { workspaceId, project, ticket }: { workspaceId: string; project: { id: string }; ticket: { id: string } }) {
   allowProblem(refused(404, 'GET', `/v1/workspaces/${workspaceId}/docs/tree\\?projectId=${project.id}`))
-  allowProblem(refused(404, 'GET', `/v1/projects/${project.id}/(board|calendar|labels|members|planning|ticket-types|views)`))
+  allowProblem(refused(404, 'GET', `/v1/projects/${project.id}/(board|calendar|labels|members|pins|planning|ticket-types|views|workflow)`))
   allowProblem(refused(404, 'GET', `/v1/tickets/${ticket.id}(/(attachments|children|comments|dependencies|mirrors|watchers))?`))
   // The Project's feed is tried again while its screen is closing, and its lifecycle read is given up.
   // Each engine words the refused handshake its own way.
@@ -173,7 +166,7 @@ function allowRefusals(allowProblem: (pattern: RegExp) => void, { workspaceId, p
   allowProblem(new RegExp(`^console\\.error: WebSocket connection to '${feed}' failed: (.*Unexpected response code: 404|${webkit})`))
   allowProblem(new RegExp(`^WebSocket error: ${feed} \\((Error during WebSocket handshake: Unexpected response code: 404|Not Found: 404|CLOSE_ABNORMAL|${webkit})\\) at `))
   allowProblem(new RegExp(`^console\\.error: \\[JavaScript Error: "(Firefox can.t establish a connection to the server at|The connection to) ${feed}[. ]`))
-  allowProblem(new RegExp(`^request failed: GET [^ ]*/v1/projects/${project.id}/(lifecycle|planning|pins) \\((net::ERR_ABORTED|NS_BINDING_ABORTED|Load request cancelled)\\)$`))
+  allowProblem(new RegExp(`^request failed: GET [^ ]*/v1/projects/${project.id}/(lifecycle|planning|pins|board) \\((net::ERR_ABORTED|NS_BINDING_ABORTED|Load request cancelled)\\)$`))
   allowProblem(REFUSED)
 }
 
@@ -197,7 +190,11 @@ test('1: access removed in the app while a comment is typed and a goal save is o
     await call(request, 'DELETE', `/v1/projects/${on.project.id}/grants/${on.person.id}`)
     await expectClosed(on)
     await save.deliver()
-    await expectClosed(on)
+    // The goal is saved by then, so it is no longer unsaved text; the Project stays closed and the comment stays.
+    await expect(on.planning.getByRole('heading', { name: 'Unsaved Sprint or Milestone text' })).toHaveCount(0, { timeout: CAUGHT_UP })
+    await expect(on.planning.locator('[data-state="access-ended"] textarea')).toHaveCount(0)
+    await expect(on.planning.getByText(on.sprintName)).toHaveCount(0)
+    await expect(on.panel.locator('[data-state="access-ended"] textarea')).toHaveValue(on.typed.comment)
   } finally {
     await on.context.close()
   }

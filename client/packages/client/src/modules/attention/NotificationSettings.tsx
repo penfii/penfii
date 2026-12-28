@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import type { DndSettings, NotificationPreferences } from '@penfii/contracts'
 import { isVersionConflict } from '@penfii/api-client'
@@ -7,8 +7,8 @@ import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { localTimeZone } from './reminderTimes'
 import { PushSettings } from '../push/PushSettings'
 import '../../pages/settingsActions.css'
@@ -48,7 +48,7 @@ export function NotificationSettings() {
   const current = prefs.data
   const draft = form.value
   if (!current || !draft) {
-    return prefs.isError ? <p className="board-error" role="alert">{t('notify.error')}</p> : <p className="hint" role="status">{t('loading')}</p>
+    return prefs.isError ? <QueryError query={prefs} message={t('notify.error')} compact /> : <p className="hint" role="status">{t('loading')}</p>
   }
   const { level, dnd } = draft
   const schedule = dnd.schedule

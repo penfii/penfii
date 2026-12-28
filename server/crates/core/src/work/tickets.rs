@@ -15,11 +15,11 @@ use super::{
     attach_planned_end, read_access, ticket,
 };
 use crate::error::CoreError;
-use crate::plan_fields::{self, EstimateInput, ScheduleInput};
 use crate::planning;
 use crate::platform::{self, ChangeNotice};
 use crate::project_role::{channel_allowed, require_project_role, require_ticket_editor};
 use crate::restricted::{self, Body};
+use crate::work::plan_fields::{self, EstimateInput, ScheduleInput};
 
 #[derive(Debug, Clone)]
 pub struct TicketInput {
@@ -297,7 +297,10 @@ pub async fn get_ticket(
     actor_id: Uuid,
     ticket_id: Uuid,
 ) -> Result<Ticket, CoreError> {
-    let mut tx = pool.begin().await?;
+    // The rights and everything shown are one state: a Move or a lost role that commits meanwhile is not half seen.
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     // An archived Ticket opens (read-only: every command goes through the live loaders); a trashed or purged one does not.
     let row=sqlx::query_as::<_,TicketRow>(&format!("SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1 AND t.trashed_at IS NULL AND t.purged_at IS NULL")).bind(ticket_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
     let mut value = ticket(row);
@@ -643,7 +646,7 @@ pub(crate) async fn create_in_tx(
         .await?;
     let prefix: String = counter.try_get("ticket_prefix")?;
     let sequence: i64 = counter.try_get("ticket_seq")?;
-    let public_key = crate::ticket_key::format_key(&prefix, sequence);
+    let public_key = crate::work::ticket_key::format_key(&prefix, sequence);
     sqlx::query("INSERT INTO penfii.tickets(id,workspace_id,project_id,channel_id,public_key,title,hierarchy_kind,parent_id,status_id,assignee_id,created_by,requester_id,priority,due_on,description_md,ticket_type_id,project_sequence,estimate_value,estimate_unit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::text::numeric,$19)")
         .bind(id).bind(workspace).bind(project_id).bind(input.channel_id).bind(&public_key).bind(title).bind(&input.hierarchy_kind).bind(input.parent_id).bind(status_id).bind(input.assignee_id).bind(author).bind(requester).bind(&input.priority).bind(input.due_on).bind(&description).bind(input.type_id).bind(sequence).bind(estimate.as_ref().map(|e| e.value.clone())).bind(estimate.as_ref().map(|e| e.unit.clone())).execute(&mut *tx).await?;
     plan_fields::write_schedule(tx, id, schedule.as_ref()).await?;
@@ -659,7 +662,8 @@ pub(crate) async fn create_in_tx(
             .await?;
     }
     replace_labels(tx, id, &input.label_ids).await?;
-    crate::ticket_files::attach_to_new_ticket(tx, actor_id, workspace, id, &input.file_ids).await?;
+    crate::work::ticket_files::attach_to_new_ticket(tx, actor_id, workspace, id, &input.file_ids)
+        .await?;
     // The Project row is already locked by the key counter above, so the new Ticket joins the
     // end of the shared order without a second writer slipping in.
     planning::append_order(tx, project_id, id).await?;
@@ -724,10 +728,11 @@ pub async fn update_ticket(
         return Ok((replay, None));
     }
     if old.revision_no != expected_revision {
-        return Err(CoreError::conflict_extra(
+        return Err(CoreError::stale(
             "version_conflict",
             "ticket revision conflict",
-            serde_json::from_value(json!({"currentRevision":old.revision_no})).unwrap_or_default(),
+            "currentRevision",
+            old.revision_no,
         ));
     }
     if update
@@ -1064,10 +1069,11 @@ pub(crate) async fn apply_status_change(
 ) -> Result<StatusOutcome, CoreError> {
     let ticket_id = old.id;
     if old.revision_no != expected_revision {
-        return Err(CoreError::conflict_extra(
+        return Err(CoreError::stale(
             "version_conflict",
             "ticket revision conflict",
-            serde_json::from_value(json!({"currentRevision":old.revision_no})).unwrap_or_default(),
+            "currentRevision",
+            old.revision_no,
         ));
     }
     let target=sqlx::query("SELECT category FROM penfii.workflow_statuses WHERE project_id=$1 AND id=$2 AND retired_at IS NULL").bind(old.project_id).bind(status_id).fetch_optional(&mut *tx).await?.ok_or_else(||CoreError::validation("status must be active in this project workflow"))?;
@@ -1183,6 +1189,26 @@ pub(crate) async fn load_readable_ticket(
     let mut value = ticket(row);
     attach_labels(&mut *conn, &mut value).await?;
     Ok(value)
+}
+
+/// The Ticket an event is about, as it is now, for judging a rule's trigger filter: archived and trashed ones too
+/// (their events are about them). `actor_id` is whose view the counted subtasks and the like are.
+pub(crate) async fn load_event_ticket(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Option<Ticket>, CoreError> {
+    let row = sqlx::query_as::<_, TicketRow>(&format!(
+        "SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1 AND t.purged_at IS NULL"
+    ))
+    .bind(ticket_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let mut value = ticket(row);
+    attach_labels(&mut *conn, &mut value).await?;
+    attach_derived(&mut *conn, &mut value, actor_id).await?;
+    Ok(Some(value))
 }
 
 pub(super) async fn locked_editable_ticket(
@@ -1424,7 +1450,9 @@ pub async fn children(
     actor_id: Uuid,
     ticket_id: Uuid,
 ) -> Result<Vec<Ticket>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = read_access(&mut tx, actor_id, ticket_id).await?;
     // An archived parent shows its archived children too: they were archived with it.
     let archived_parent = !access.live;

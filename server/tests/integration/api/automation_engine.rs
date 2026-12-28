@@ -302,6 +302,946 @@ async fn a_transition_comment_written_by_a_rule_is_plain_text_from_penfii_automa
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_event_filter_counts_today_in_the_rules_time_zone(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Zoned").await;
+    let utc_today: chrono::NaiveDate =
+        sqlx::query_scalar("SELECT (now() AT TIME ZONE 'UTC')::date")
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    let hour: i32 = sqlx::query_scalar("SELECT extract(hour FROM now() AT TIME ZONE 'UTC')::int")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    // A zone whose date is not UTC's at this hour: 14 hours ahead, or 12 hours behind. A Ticket due on the UTC day
+    // is then overdue only in the first, and one due the day before is overdue in UTC but not in the second.
+    let (zone, due, overdue_there) = if (11..23).contains(&hour) {
+        ("Pacific/Kiritimati", utc_today, true)
+    } else {
+        ("Etc/GMT+12", utc_today.pred_opt().unwrap(), false)
+    };
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated",
+                "filter": {"field": "dueOn", "operator": "overdue"}},
+            "settings": {"timeZone": zone},
+            "branches": [{"actions": [{"kind": "comment", "params": {"text": "late"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}
+        }),
+    )
+    .await;
+    let (ticket, revision) = ticket_in(world, &project, "Due").await;
+    update_ticket(
+        &world.pool,
+        world.owner_id,
+        ticket,
+        revision,
+        TicketUpdate {
+            due_on: Some(Some(due)),
+            ..Default::default()
+        },
+        &Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+    assert_eq!(
+        runs(world, rule).await.len(),
+        usize::from(overdue_there),
+        "due {due}, {zone}"
+    );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_timestamp_is_compared_as_the_day_it_falls_on_in_the_rules_zone(pool: PgPool) {
+    use penfii_core::automation::{eval, history, schedule};
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Instants").await;
+    let second = json!({"field": "plannedStart", "operator": "on", "value": "2026-11-02"});
+    let comment = json!([{"kind": "comment", "params": {"text": "on the day"}}]);
+    let event = |zone: Value| {
+        json!({"schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated", "filter": second},
+            "settings": {"timeZone": zone},
+            "branches": [{"when": second, "actions": comment}],
+            "scope": {"projectIds": [project], "channelIds": []}})
+    };
+    let seoul = active_rule(world, &project, event(json!("Asia/Seoul"))).await;
+    let utc = active_rule(world, &project, event(Value::Null)).await;
+    let daily = active_rule(
+        world,
+        &project,
+        json!({"schema": 1,
+            "trigger": {"kind": "SCHEDULE", "every": {"kind": "DAILY"}, "time": "00:00", "targetFilter": second},
+            "settings": {"timeZone": "Asia/Seoul"},
+            "search": {"limit": 5, "filter": second},
+            "branches": [{"when": second, "actions":
+                [{"kind": "comment", "params": {"text": "{{search.count}} on the day"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}}),
+    )
+    .await;
+    // The first pass only starts looking: activation does not backfill.
+    schedule::run_due(&world.pool, Some(world.workspace_id))
+        .await
+        .unwrap();
+
+    // 08:30 and 23:30 on 2 November in Seoul: the first is still 1 November in UTC, the second is not.
+    let mut planned = Vec::new();
+    for (title, at) in [
+        ("Morning", "2026-11-01T23:30:00Z"),
+        ("Night", "2026-11-02T14:30:00Z"),
+    ] {
+        let (ticket, revision) = ticket_in(world, &project, title).await;
+        update_ticket(
+            &world.pool,
+            world.owner_id,
+            ticket,
+            revision,
+            TicketUpdate {
+                schedule: Some(Some(penfii_core::work::plan_fields::ScheduleInput {
+                    planned_start_at: Some(at.parse().unwrap()),
+                    duration_minutes: Some(60),
+                    is_schedule_milestone: false,
+                })),
+                ..Default::default()
+            },
+            &Uuid::new_v4().to_string(),
+        )
+        .await
+        .unwrap();
+        planned.push(ticket);
+    }
+    let preview = history::preview(&world.pool, world.owner_id, seoul, Some(planned[0]), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.outcome, "WOULD_RUN");
+    let preview = history::preview(&world.pool, world.owner_id, utc, Some(planned[0]), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.outcome, "NO_MATCH");
+
+    settle(world).await;
+    let succeeded = |n: usize| vec![("SUCCEEDED".to_string(), None::<String>); n];
+    assert_eq!(runs(world, seoul).await, succeeded(2));
+    assert_eq!(runs(world, utc).await, succeeded(1));
+
+    rewind(world, daily, 1).await;
+    schedule::run_due(&world.pool, Some(world.workspace_id))
+        .await
+        .unwrap();
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .unwrap();
+    let said: Vec<i64> = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.ticket_comments WHERE ticket_id = ANY($1) AND body_md = '2 on the day' GROUP BY ticket_id",
+    )
+    .bind(&planned)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(said, vec![1, 1], "the scan and the search take both");
+
+    // Both sides of a change of the clocks: New York is 5 hours behind UTC on 13 March 2027 and 4 on 15 March.
+    let condition: penfii_core::automation::definition::Condition = serde_json::from_value(
+        json!({"field": "createdAt", "operator": "before", "value": "2027-01-01"}),
+    )
+    .unwrap();
+    let view = |at: &str| json!({"createdAt": at}).as_object().unwrap().clone();
+    let (winter, summer) = (view("2027-03-14T04:30:00Z"), view("2027-03-15T04:30:00Z"));
+    let none = Default::default();
+    let days = eval::days_of(
+        &world.pool,
+        "America/New_York",
+        &[&condition],
+        &[&winter, &summer],
+        &none,
+    )
+    .await
+    .unwrap();
+    let day = |at: &str| days[&at.parse::<chrono::DateTime<chrono::Utc>>().unwrap()].to_string();
+    assert_eq!(day("2027-03-14T04:30:00Z"), "2027-03-13");
+    assert_eq!(day("2027-03-15T04:30:00Z"), "2027-03-15");
+
+    // A condition without such a field asks nothing: even a closed pool answers.
+    let plain: penfii_core::automation::definition::Condition = serde_json::from_value(
+        json!({"field": "dueOn", "operator": "before", "value": "2027-01-01"}),
+    )
+    .unwrap();
+    world.pool.close().await;
+    // Nor does one whose instants are already known (the schedule scan asks for a page at once).
+    let mut known = days.clone();
+    let views = [&winter, &summer];
+    eval::add_days(
+        &world.pool,
+        "America/New_York",
+        &[&condition],
+        &views,
+        &none,
+        &mut known,
+    )
+    .await
+    .unwrap();
+    let asked = eval::days_of(&world.pool, "UTC", &[&plain], &[&winter], &none).await;
+    assert!(asked.unwrap().is_empty());
+    assert!(
+        eval::days_of(&world.pool, "UTC", &[&condition], &[&winter], &none)
+            .await
+            .is_err()
+    );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_trigger_filter_judges_the_ticket_when_the_event_records_no_values(pool: PgPool) {
+    use penfii_core::automation::history;
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Quiet events").await;
+    let comment = json!([{"kind": "update_fields", "params": {"priority": "LOW"}}]);
+    let rule = |kind: &str, filter: Value| {
+        json!({"schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": kind, "filter": filter},
+            "branches": [{"actions": comment}],
+            "scope": {"projectIds": [project], "channelIds": []}})
+    };
+    let high = json!({"field": "priority", "operator": "is", "value": "HIGH"});
+    let not_high = json!({"field": "priority", "operator": "isNot", "value": "HIGH"});
+    let changed = json!({"field": "priority", "operator": "changed"});
+    // Events never record when a ticket was created.
+    let fresh = json!({"field": "createdAt", "operator": "lastDays", "value": 1});
+    let takes = active_rule(world, &project, rule("ticket.commented", high)).await;
+    let leaves = active_rule(world, &project, rule("ticket.commented", not_high)).await;
+    let still = active_rule(world, &project, rule("ticket.commented", changed)).await;
+    let archived = active_rule(
+        world,
+        &project,
+        rule(
+            "ticket.archived",
+            json!({"field": "priority", "operator": "is", "value": "HIGH"}),
+        ),
+    )
+    .await;
+    let young = active_rule(world, &project, rule("ticket.commented", fresh)).await;
+    let (ticket, revision) = ticket_in(world, &project, "Quiet").await;
+    prioritise(world, ticket, revision, "HIGH").await;
+    penfii_core::work::create_comment(
+        &world.pool,
+        world.owner_id,
+        ticket,
+        "hello".to_string(),
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+    let states = |rows: Vec<(String, Option<String>)>| rows.len();
+    assert_eq!(states(runs(world, takes).await), 1);
+    assert_eq!(states(runs(world, leaves).await), 0);
+    assert_eq!(states(runs(world, still).await), 0);
+    assert_eq!(states(runs(world, young).await), 1);
+
+    let (other, revision) = ticket_in(world, &project, "Gone").await;
+    prioritise(world, other, revision, "HIGH").await;
+    penfii_core::work::ticket_lifecycle::archive_ticket(&world.pool, world.owner_id, other)
+        .await
+        .unwrap();
+    settle(world).await;
+    assert_eq!(states(runs(world, archived).await), 1);
+
+    // The preview of a schedule says when the scan would not take the ticket at all.
+    let daily = active_rule(
+        world,
+        &project,
+        json!({"schema": 1,
+            "trigger": {"kind": "SCHEDULE", "every": {"kind": "DAILY"}, "time": "00:00",
+                "targetFilter": {"field": "title", "operator": "equals", "value": "Gone"}},
+            "settings": {"timeZone": "UTC"},
+            "branches": [{"actions": comment}],
+            "scope": {"projectIds": [project], "channelIds": []}}),
+    )
+    .await;
+    let preview = history::preview(&world.pool, world.owner_id, daily, Some(ticket), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (preview.outcome.as_str(), preview.note_code.as_deref()),
+        ("NO_MATCH", Some("not_a_target"))
+    );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_trigger_filter_tells_nothing_of_a_ticket_the_approver_may_not_read(pool: PgPool) {
+    use penfii_core::automation::rules as r;
+    use penfii_core::planning::Placement;
+    use penfii_core::work::mirror::{MirrorAdd, add_mirror};
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Guarded").await;
+    let (elsewhere, _) = new_project(world, world.workspace_id, "Elsewhere").await;
+    let private = super::channel(world, world.workspace_id, "guard-room", "PRIVATE").await;
+    sqlx::query("UPDATE penfii.channels SET project_id=$2 WHERE id=$1")
+        .bind(private)
+        .bind(project.parse::<Uuid>().unwrap())
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    // The other approver is an admin of the Project who is not in the private channel.
+    let (admin, _) = invite_member(world, world.workspace_id, "MEMBER").await;
+    grant(world, &project, admin, "ADMIN").await;
+    let definition = |kind: &str, filter: Option<Value>, project: &str| {
+        json!({"schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": kind, "filter": filter},
+            "branches": [{"actions": [{"kind": "comment", "params": {"text": "seen"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}})
+    };
+    let secret = || Some(json!({"field": "title", "operator": "contains", "value": "secret"}));
+    let not_secret =
+        || Some(json!({"field": "title", "operator": "notContains", "value": "secret"}));
+    let by_admin = async |definition: Value| {
+        let made = r::create_rule(
+            &world.pool,
+            admin,
+            CreateAutomationRuleRequest {
+                workspace_id: world.workspace_id,
+                scope_kind: "PROJECT".into(),
+                project_id: Some(project.parse().unwrap()),
+                name: format!("admin-{}", Uuid::new_v4()),
+                description: None,
+                owner_user_id: None,
+                definition: Some(definition),
+            },
+        )
+        .await
+        .unwrap();
+        let hash = r::validate_rule(&world.pool, admin, made.summary.id)
+            .await
+            .unwrap()
+            .scope_hash;
+        r::activate_rule(&world.pool, admin, made.summary.id, &hash)
+            .await
+            .unwrap();
+        made.summary.id
+    };
+    // The owner's rule comes first, so that what is read for it is there when the admin's rules are matched.
+    let owners = active_rule(
+        world,
+        &project,
+        definition("ticket.commented", secret(), &project),
+    )
+    .await;
+    let admins = by_admin(definition("ticket.commented", secret(), &project)).await;
+    let negative = by_admin(definition("ticket.commented", not_secret(), &project)).await;
+    let recorded = by_admin(definition("ticket.updated", secret(), &project)).await;
+    let unfiltered = by_admin(definition("ticket.commented", None, &project)).await;
+    let mirrored = active_rule(
+        world,
+        &elsewhere,
+        definition("ticket.mirror_added", secret(), &elsewhere),
+    )
+    .await;
+    let mirrored_unfiltered = active_rule(
+        world,
+        &elsewhere,
+        definition("ticket.mirror_added", None, &elsewhere),
+    )
+    .await;
+
+    let comment = async |ticket: Uuid| {
+        penfii_core::work::create_comment(
+            &world.pool,
+            world.owner_id,
+            ticket,
+            "note".to_string(),
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        settle(world).await;
+    };
+    let (ticket, revision) = ticket_in(world, &project, "secret plan").await;
+    // While the admin may read it, the admin's rule starts.
+    comment(ticket).await;
+    assert_eq!(runs(world, admins).await.len(), 1);
+
+    // It moves into the private channel: the admin lost access.
+    sqlx::query("UPDATE penfii.tickets SET channel_id=$2 WHERE id=$1")
+        .bind(ticket)
+        .bind(private)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    comment(ticket).await;
+    prioritise(world, ticket, revision, "HIGH").await;
+    settle(world).await;
+    assert_eq!(runs(world, owners).await.len(), 2);
+    assert_eq!(runs(world, admins).await.len(), 1);
+    assert_eq!(runs(world, negative).await.len(), 0);
+    assert_eq!(runs(world, recorded).await.len(), 0);
+    // A rule without a filter says only that something happened, as before; it keeps no values.
+    assert_eq!(
+        runs(world, unfiltered).await.last().unwrap(),
+        &("SKIPPED".to_string(), Some("target_hidden".to_string()))
+    );
+    let kept: Vec<Value> = sqlx::query_scalar(
+        "SELECT context->'after' FROM penfii.automation_runs WHERE rule_id=$1 ORDER BY created_at",
+    )
+    .bind(unfiltered)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert!(kept[0].is_object() && kept[1].is_null(), "{kept:?}");
+
+    // A mirror brings the event into a Project of the rule; the Ticket's home is not one of it.
+    let todo = status_of(world, &elsewhere, "NOT_STARTED").await;
+    let (ticket, _) = ticket_in(world, &project, "secret mirror").await;
+    add_mirror(
+        &world.pool,
+        world.owner_id,
+        ticket,
+        MirrorAdd {
+            project_id: elsewhere.parse().unwrap(),
+            status_id: todo,
+            placement: Placement::Last,
+        },
+        &Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+    assert_eq!(runs(world, mirrored).await.len(), 0);
+    assert_eq!(runs(world, mirrored_unfiltered).await.len(), 0);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_recorded_field_compares_with_one_an_event_does_not_record(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Beside").await;
+    let rule = active_rule(
+        world,
+        &project,
+        json!({"schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated",
+                "filter": {"field": "dueOn", "operator": "after", "otherField": "createdAt"}},
+            "branches": [{"actions": [{"kind": "comment", "params": {"text": "later"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}}),
+    )
+    .await;
+    let (ticket, revision) = ticket_in(world, &project, "Due").await;
+    update_ticket(
+        &world.pool,
+        world.owner_id,
+        ticket,
+        revision,
+        TicketUpdate {
+            due_on: Some(Some("2099-01-01".parse().unwrap())),
+            ..Default::default()
+        },
+        &Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+    assert_eq!(runs(world, rule).await.len(), 1);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn assigned_field_changed_and_stakeholders_fire_from_what_is_recorded(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Kinds").await;
+    let (member, _) = invite_member(world, world.workspace_id, "MEMBER").await;
+    grant(world, &project, member, "EDITOR").await;
+    let rule = |kind: &str, filter: Option<Value>| {
+        json!({"schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": kind, "filter": filter},
+            "branches": [{"actions": [{"kind": "comment", "params": {"text": "seen"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}})
+    };
+    let to_owner = json!({"field": "assignee", "operator": "changedTo", "value": world.owner_id});
+    let assigned = active_rule(world, &project, rule("ticket.assigned", Some(to_owner))).await;
+    let changed = active_rule(world, &project, rule("ticket.field_changed", None)).await;
+    let people = active_rule(world, &project, rule("ticket.stakeholders_changed", None)).await;
+    let count = async || {
+        settle(world).await;
+        [
+            runs(world, assigned).await.len(),
+            runs(world, changed).await.len(),
+            runs(world, people).await.len(),
+        ]
+    };
+
+    let (status, made) = make_ticket(
+        world,
+        &project,
+        "kinds-1",
+        json!({"title": "Born assigned", "assigneeId": world.owner_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let ticket: Uuid = made["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(count().await, [1, 0, 0], "created with an assignee");
+
+    let mut revision = made["revisionNo"].as_i64().unwrap();
+    let mut update = async |change: TicketUpdate| {
+        let (updated, _) = update_ticket(
+            &world.pool,
+            world.owner_id,
+            ticket,
+            revision,
+            change,
+            &Uuid::new_v4().to_string(),
+        )
+        .await
+        .unwrap();
+        revision = updated.revision_no;
+    };
+    // The description is a field, though the event's values do not hold it.
+    update(TicketUpdate {
+        description: Some("more".into()),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(count().await, [1, 1, 0]);
+    update(TicketUpdate {
+        assignee_id: Some(None),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(count().await, [1, 2, 0], "unassigned is not assigned");
+    update(TicketUpdate {
+        assignee_id: Some(Some(world.owner_id)),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(count().await, [2, 3, 0]);
+    update(TicketUpdate {
+        requester_id: Some(member),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(count().await, [2, 4, 1], "the requester");
+    penfii_core::work::ticket_watchers::add(&world.pool, world.owner_id, ticket, member)
+        .await
+        .unwrap();
+    assert_eq!(count().await, [2, 4, 2], "a watcher");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn what_an_older_revision_did_not_record_has_not_changed(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Old").await;
+    let rule = |kind: &str| {
+        json!({"schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": kind},
+            "branches": [{"actions": [{"kind": "comment", "params": {"text": "seen"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}})
+    };
+    let (status, made) = make_ticket(
+        world,
+        &project,
+        "old-1",
+        json!({"title": "From before", "assigneeId": world.owner_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let ticket: Uuid = made["id"].as_str().unwrap().parse().unwrap();
+    settle(world).await;
+    let assigned = active_rule(world, &project, rule("ticket.assigned")).await;
+    let people = active_rule(world, &project, rule("ticket.stakeholders_changed")).await;
+    // The same for conditions: in a trigger filter, and in a branch.
+    let to_them = json!({"field": "assignee", "operator": "changedTo", "value": world.owner_id});
+    let mut filtered = rule("ticket.updated");
+    filtered["trigger"]["filter"] = to_them.clone();
+    let filtered = active_rule(world, &project, filtered).await;
+    let mut branched = rule("ticket.updated");
+    branched["branches"][0]["when"] = json!({"field": "assignee", "operator": "changed"});
+    let branched = active_rule(world, &project, branched).await;
+    let changed = sqlx::query(
+        "UPDATE penfii.ticket_revisions SET snapshot = snapshot - 'requesterId' - 'assigneeId' WHERE ticket_id=$1",
+    )
+    .bind(ticket)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+
+    retitle(
+        world,
+        ticket,
+        made["revisionNo"].as_i64().unwrap(),
+        "Still them",
+    )
+    .await;
+    settle(world).await;
+    assert_eq!(runs(world, assigned).await, []);
+    assert_eq!(runs(world, people).await, []);
+    assert_eq!(runs(world, filtered).await, []);
+    let ran = runs(world, branched).await;
+    assert_eq!(ran.len(), 1);
+    assert_ne!(ran[0].0, "SUCCEEDED", "{ran:?}");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_rule_on_assigned_that_assigns_is_stopped_like_any_loop(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Around").await;
+    let (member, _) = invite_member(world, world.workspace_id, "MEMBER").await;
+    grant(world, &project, member, "EDITOR").await;
+    let rule = |chain: bool| {
+        json!({"schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.assigned"},
+            "settings": {"allowChain": chain},
+            "branches": [{"actions": [{"kind": "assign", "params": {"assigneeId": member}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}})
+    };
+    let chaining = active_rule(world, &project, rule(true)).await;
+    let (status, made) = make_ticket(
+        world,
+        &project,
+        "around-1",
+        json!({"title": "Pass it on", "assigneeId": world.owner_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    settle(world).await;
+    settle(world).await;
+    assert_eq!(
+        runs(world, chaining).await,
+        [
+            ("SUCCEEDED".to_string(), None),
+            ("BLOCKED_LOOP".to_string(), Some("rule_reentry".to_string()))
+        ]
+    );
+}
+
+/// One step of `every_trigger_kind_starts_a_run_and_finishes_it`; apart, so that no future is too big for a test
+/// thread's stack.
+async fn change_every_way(world: &World, project: &str, member: Uuid, ticket: Uuid) {
+    let (pool, owner) = (&world.pool, world.owner_id);
+    let key = || Uuid::new_v4().to_string();
+    let a: Uuid = project.parse().unwrap();
+    let revision = async |id: Uuid| -> i64 {
+        sqlx::query_scalar("SELECT revision_no FROM penfii.tickets WHERE id=$1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    settle(world).await;
+
+    retitle(
+        world,
+        ticket,
+        revision(ticket).await,
+        "Everything, retitled",
+    )
+    .await;
+    settle(world).await;
+    move_to(
+        world,
+        ticket,
+        status_of(world, project, "IN_PROGRESS").await,
+    )
+    .await;
+    settle(world).await;
+    update_ticket(
+        pool,
+        owner,
+        ticket,
+        revision(ticket).await,
+        TicketUpdate {
+            requester_id: Some(member),
+            ..Default::default()
+        },
+        &key(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+    penfii_core::work::create_comment(pool, owner, ticket, "hello".into(), &[], None)
+        .await
+        .unwrap();
+    settle(world).await;
+    penfii_core::work::restore_ticket(
+        pool,
+        owner,
+        ticket,
+        revision(ticket).await,
+        penfii_core::work::RestoreInput {
+            source_revision: 1,
+            fields: vec!["title".into()],
+        },
+        &key(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+    penfii_core::work::copy_ticket(
+        pool,
+        None,
+        owner,
+        ticket,
+        penfii_core::work::CopyInput {
+            target_project_id: a,
+            title: None,
+            include: Default::default(),
+            status_id: None,
+        },
+        &key(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+}
+
+/// One step of `every_trigger_kind_starts_a_run_and_finishes_it`; apart, so that no future is too big for a test
+/// thread's stack.
+async fn link_every_way(world: &World, project: &str, ticket: Uuid) {
+    use penfii_core::planning::{add_dependency, remove_dependency};
+    let (pool, owner) = (&world.pool, world.owner_id);
+    let key = || Uuid::new_v4().to_string();
+    let (linked, _) = ticket_in(world, project, "Linked").await;
+    for relation in ["RELATED", "BLOCKS"] {
+        add_dependency(pool, owner, ticket, linked, relation, &key())
+            .await
+            .unwrap();
+        settle(world).await;
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM penfii.ticket_dependencies WHERE successor_id=$1 AND predecessor_id=$2",
+        )
+        .bind(ticket)
+        .bind(linked)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        remove_dependency(pool, owner, id).await.unwrap();
+        settle(world).await;
+    }
+}
+
+/// One step of `every_trigger_kind_starts_a_run_and_finishes_it`; apart, so that no future is too big for a test
+/// thread's stack.
+async fn plan_every_way(world: &World, project: &str, ticket: Uuid) {
+    use penfii_core::planning::{
+        CloseChoice, SprintCommand, SprintInput, assign_sprint, create_milestone, create_sprint,
+        set_milestones, sprint_command,
+    };
+    let (pool, owner) = (&world.pool, world.owner_id);
+    let key = || Uuid::new_v4().to_string();
+    let a: Uuid = project.parse().unwrap();
+    let milestone = create_milestone(
+        pool,
+        owner,
+        a,
+        penfii_core::planning::MilestoneInput {
+            name: "M1".into(),
+            description: None,
+            target_on: None,
+        },
+        &key(),
+    )
+    .await
+    .unwrap();
+    set_milestones(pool, owner, ticket, vec![milestone.id], &key())
+        .await
+        .unwrap();
+    settle(world).await;
+    let sprint = create_sprint(
+        pool,
+        owner,
+        a,
+        SprintInput {
+            name: "S1".into(),
+            goal: None,
+            starts_on: "2027-01-04".parse().unwrap(),
+            ends_on: "2027-01-15".parse().unwrap(),
+            time_zone: None,
+            estimate_unit: None,
+        },
+        &key(),
+    )
+    .await
+    .unwrap();
+    assign_sprint(pool, owner, ticket, Some(sprint.id), &key())
+        .await
+        .unwrap();
+    settle(world).await;
+    let mut version = sprint.version;
+    for command in [SprintCommand::Start, SprintCommand::Complete] {
+        let (changed, _) = sprint_command(
+            pool,
+            owner,
+            sprint.id,
+            version,
+            command,
+            CloseChoice::default(),
+            &key(),
+        )
+        .await
+        .unwrap();
+        version = changed.version;
+        settle(world).await;
+    }
+}
+
+/// One step of `every_trigger_kind_starts_a_run_and_finishes_it`; apart, so that no future is too big for a test
+/// thread's stack.
+async fn place_every_way(world: &World, project: &str, other: &str, ticket: Uuid) {
+    use penfii_core::planning::Placement;
+    use penfii_core::work::mirror::{
+        MirrorAdd, MirrorPlace, add_mirror, place_mirror, remove_mirror,
+    };
+    let (pool, owner) = (&world.pool, world.owner_id);
+    let key = || Uuid::new_v4().to_string();
+    let b: Uuid = other.parse().unwrap();
+    let (mirror, _) = add_mirror(
+        pool,
+        owner,
+        ticket,
+        MirrorAdd {
+            project_id: b,
+            status_id: status_of(world, other, "NOT_STARTED").await,
+            placement: Placement::Last,
+        },
+        &key(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+    place_mirror(
+        pool,
+        owner,
+        ticket,
+        mirror.id,
+        MirrorPlace {
+            status_id: Some(status_of(world, other, "IN_PROGRESS").await),
+            placement: Placement::Last,
+            expected_version: None,
+        },
+        &key(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+    remove_mirror(pool, owner, ticket, mirror.id, &key())
+        .await
+        .unwrap();
+    settle(world).await;
+
+    penfii_core::work::ticket_lifecycle::archive_ticket(pool, owner, ticket)
+        .await
+        .unwrap();
+    settle(world).await;
+    penfii_core::work::ticket_lifecycle::unarchive_ticket(pool, owner, ticket)
+        .await
+        .unwrap();
+    settle(world).await;
+    penfii_core::work::ticket_lifecycle::trash_ticket(pool, owner, ticket)
+        .await
+        .unwrap();
+    settle(world).await;
+    penfii_core::work::ticket_lifecycle::restore_from_trash(pool, owner, ticket)
+        .await
+        .unwrap();
+    settle(world).await;
+
+    let (moved, moved_revision) = ticket_in(world, project, "Moved").await;
+    let from: Uuid = sqlx::query_scalar("SELECT status_id FROM penfii.tickets WHERE id=$1")
+        .bind(moved)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    penfii_core::work::move_to_project(
+        pool,
+        owner,
+        moved,
+        penfii_core::work::MoveInput {
+            target_project_id: b,
+            expected_revision: moved_revision,
+            hierarchy_mode: None,
+            status_map: [(from, status_of(world, other, "NOT_STARTED").await)]
+                .into_iter()
+                .collect(),
+            type_map: Default::default(),
+            label_map: Default::default(),
+            estimate: None,
+            assignee: None,
+            acknowledge_loss: true,
+            dry_run: false,
+        },
+        &key(),
+    )
+    .await
+    .unwrap();
+    settle(world).await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn every_trigger_kind_starts_a_run_and_finishes_it(pool: PgPool) {
+    use penfii_core::automation::definition::EVENT_KINDS;
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Every").await;
+    let (other, _) = new_project(world, world.workspace_id, "Else").await;
+    let (member, _) = invite_member(world, world.workspace_id, "MEMBER").await;
+    grant(world, &project, member, "EDITOR").await;
+
+    // One rule for every kind the server accepts, so a new kind cannot be added without being seen here.
+    let mut rules = Vec::new();
+    for kind in EVENT_KINDS {
+        // A Sprint event has no ticket, and an archived one takes no change: those rules act elsewhere.
+        let action = if kind.starts_with("sprint.") || *kind == "ticket.archived" {
+            json!({"kind": "create_ticket", "params": {"title": "made", "projectId": project}})
+        } else {
+            json!({"kind": "comment", "params": {"text": "seen"}})
+        };
+        let definition = json!({"schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": kind},
+            "branches": [{"actions": [action]}],
+            "scope": {"projectIds": [project, other], "channelIds": []}});
+        // A move is an event of the Project the ticket arrives in.
+        let home = if *kind == "ticket.project_moved" {
+            &other
+        } else {
+            &project
+        };
+        rules.push((*kind, active_rule(world, home, definition).await));
+    }
+
+    let (status, made) = make_ticket(
+        world,
+        &project,
+        "every-1",
+        json!({"title": "Everything", "assigneeId": world.owner_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let ticket: Uuid = made["id"].as_str().unwrap().parse().unwrap();
+    settle(world).await;
+
+    Box::pin(change_every_way(world, &project, member, ticket)).await;
+    Box::pin(link_every_way(world, &project, ticket)).await;
+    Box::pin(plan_every_way(world, &project, ticket)).await;
+    Box::pin(place_every_way(world, &project, &other, ticket)).await;
+
+    let mut wrong = Vec::new();
+    for (kind, rule) in rules {
+        let seen = runs(world, rule).await;
+        // A rule cannot act on a trashed ticket: the builder does not offer that trigger.
+        let ok = if kind == "ticket.trashed" {
+            seen.iter().all(|(state, _)| state == "SKIPPED") && !seen.is_empty()
+        } else {
+            seen.iter().any(|(state, _)| state == "SUCCEEDED")
+        };
+        if !ok {
+            wrong.push((kind, seen));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
 async fn a_condition_on_the_description_reads_its_text(pool: PgPool) {
     let world = &World::new(pool).await;
     let (project, _) = new_project(world, world.workspace_id, "Engine description").await;
@@ -450,7 +1390,9 @@ async fn a_schedule_runs_once_for_the_latest_occurrence_and_records_the_missed_o
             "schema": 1,
             "trigger": {"kind": "SCHEDULE", "every": {"kind": "DAILY"}, "time": "00:00",
                 "targetFilter": {"field": "priority", "operator": "is", "value": "HIGH"}},
-            "branches": [{"actions": [{"kind": "comment", "params": {"text": "Daily check of {{ticket.key}}"}}]}],
+            // The branch condition is judged on the ticket as it is: a scheduled run has no event values.
+            "branches": [{"when": {"field": "priority", "operator": "is", "value": "HIGH"},
+                "actions": [{"kind": "comment", "params": {"text": "Daily check of {{ticket.key}}"}}]}],
             "scope": {"projectIds": [project], "channelIds": []},
             "settings": {"timeZone": "UTC"}
         }),
@@ -799,7 +1741,7 @@ async fn disabling_the_approvers_account_suspends_the_rule(pool: PgPool) {
         0,
         "an active approver keeps the rule"
     );
-    penfii_core::admin::set_account_disabled(
+    penfii_core::accounts::set_account_disabled(
         &world.pool,
         world.owner_id,
         world.workspace_id,
@@ -2803,7 +3745,7 @@ async fn a_trashed_or_purged_run_target_stays_readable_to_its_readers_in_list_an
     };
     let (open_key, secret_key) = (key_of(open).await, key_of(secret).await);
     for ticket in [open, secret] {
-        penfii_core::ticket_lifecycle::trash_ticket(&world.pool, world.owner_id, ticket)
+        penfii_core::work::ticket_lifecycle::trash_ticket(&world.pool, world.owner_id, ticket)
             .await
             .unwrap();
     }
@@ -2868,7 +3810,7 @@ async fn a_trashed_or_purged_run_target_stays_readable_to_its_readers_in_list_an
     check(admin, secret_run, (true, false, None, true)).await;
 
     // Purged: the same answers in the list and the detail.
-    penfii_core::ticket_lifecycle::purge_ticket(&world.pool, None, world.owner_id, open)
+    penfii_core::work::ticket_lifecycle::purge_ticket(&world.pool, world.owner_id, open)
         .await
         .unwrap();
     check(
@@ -4078,14 +5020,15 @@ async fn five_runs_blocked_by_their_audience_stop_the_rule_and_tell_its_owner(po
     );
 }
 
-/// R3: the audience check asks the ticket read rule of many people in one query. It must answer exactly as
-/// `visibility::tickets` does, for every way of being in a Project (direct, Team, group, none, inactive) and every kind
-/// of origin channel (none, public, private, a Team's public channel, workspace-wide).
-#[sqlx::test(migrator = "crate::common::GUARD")]
-async fn the_set_rule_for_reading_a_ticket_is_visibility_tickets(pool: PgPool) {
-    use penfii_core::automation::audience::{Audience, check};
-    use penfii_core::automation::definition::Scope;
-    let world = &World::new(pool).await;
+/// One person of every kind a Ticket's readers come in, and Tickets of one Project with each kind of origin channel.
+struct Readers {
+    people: Vec<Uuid>,
+    tickets: Vec<Uuid>,
+    project: Uuid,
+    group: Uuid,
+}
+
+async fn every_kind_of_reader(world: &World) -> Readers {
     let ws = world.workspace_id;
     let (project, _) = new_project(world, ws, "SetRule").await;
     let project_id: Uuid = project.parse().unwrap();
@@ -4206,18 +5149,179 @@ async fn the_set_rule_for_reading_a_ticket_is_visibility_tickets(pool: PgPool) {
         in_channel(world, ticket, room).await;
         tickets.push(ticket);
     }
-    let mut readable_somewhere = 0;
-    for person in [
-        world.owner_id,
-        direct,
-        by_team,
-        by_group,
-        team_no_role,
-        none,
-        inactive,
-        in_private,
-        in_team,
+    Readers {
+        people: vec![
+            world.owner_id,
+            direct,
+            by_team,
+            by_group,
+            team_no_role,
+            none,
+            inactive,
+            in_private,
+            in_team,
+        ],
+        tickets,
+        project: project_id,
+        group,
+    }
+}
+
+/// The people a Ticket change is told to are asked for all at once (`work_live`), by the set form of the rule. Told
+/// exactly: whoever `visibility::tickets_in_any_state` says may read the Ticket, asked one person at a time.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_work_notice_goes_to_exactly_those_who_may_read_the_ticket(pool: PgPool) {
+    use penfii_core::events::{EventRow, ExternalConsumer};
+    use penfii_core::work::work_live::WorkLiveConsumer;
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let Readers {
+        people,
+        tickets,
+        project,
+        group,
+    } = every_kind_of_reader(world).await;
+    sqlx::query(
+        "INSERT INTO penfii.subscriptions(user_id, workspace_id, target_kind, target_id, mode)
+         SELECT person, $3, 'TICKET', ticket, 'EXPLICIT' FROM unnest($1::uuid[]) person, unnest($2::uuid[]) ticket
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&people)
+    .bind(&tickets)
+    .bind(ws)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    // A follower who may read and has opted out.
+    let (muted, _) = invite_member(world, ws, "MEMBER").await;
+    grant(world, &project.to_string(), muted, "VIEWER").await;
+    sqlx::query(
+        "INSERT INTO penfii.subscriptions(user_id, workspace_id, target_kind, target_id, mode)
+         SELECT $1, $3, 'TICKET', ticket, 'OPT_OUT' FROM unnest($2::uuid[]) ticket",
+    )
+    .bind(muted)
+    .bind(&tickets)
+    .bind(ws)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert!(
+        !penfii_core::visibility::tickets_in_any_state(
+            &mut world.pool.acquire().await.unwrap(),
+            muted,
+            &tickets[..1],
+        )
+        .await
+        .unwrap()
+        .is_empty(),
+        "they may read, and are still not told"
+    );
+    let (sender, mut heard) = tokio::sync::broadcast::channel(64);
+    let consumer = WorkLiveConsumer::new(sender);
+    let mut told_in_all = Vec::new();
+    for (phase, change) in [
+        ("as built", None),
+        // Neither of these takes a reader away.
+        (
+            "a Ticket in the trash",
+            Some((
+                "UPDATE penfii.tickets SET trashed_at=now(), trashed_by=created_by WHERE id=$1",
+                tickets[0],
+            )),
+        ),
+        (
+            "the Project archived",
+            Some((
+                "UPDATE penfii.projects SET archived_at=now(), archived_by=(SELECT id FROM penfii.users LIMIT 1)
+                 WHERE id=$1",
+                project,
+            )),
+        ),
+        (
+            "the Group deleted",
+            Some((
+                "UPDATE penfii.groups SET deleted_at=now() WHERE id=$1",
+                group,
+            )),
+        ),
+        (
+            "the Project in the trash",
+            Some((
+                "UPDATE penfii.projects SET trashed_at=now(), trashed_by=(SELECT id FROM penfii.users LIMIT 1)
+                 WHERE id=$1",
+                project,
+            )),
+        ),
     ] {
+        if let Some((sql, id)) = change {
+            sqlx::query(sql)
+                .bind(id)
+                .execute(&world.pool)
+                .await
+                .unwrap();
+        }
+        let mut told_now = 0;
+        for ticket in &tickets {
+            let event = EventRow {
+                event_id: Uuid::new_v4(),
+                seq: 1,
+                workspace_id: ws,
+                target_kind: "TICKET".into(),
+                target_id: *ticket,
+                target_version: None,
+                kind: "ticket.updated".into(),
+                actor_user_id: None,
+                command_id: Uuid::new_v4(),
+                facts: json!({}),
+                security_context: json!({}),
+                occurred_at: chrono::Utc::now(),
+            };
+            consumer.handle(&world.pool, &event).await.unwrap();
+            let mut told = std::collections::BTreeSet::new();
+            while let Ok(notice) = heard.try_recv() {
+                if let penfii_core::ChangeNotice::Work { user_ids, .. } = notice {
+                    told.extend(user_ids.iter().copied());
+                }
+            }
+            let mut expected = std::collections::BTreeSet::new();
+            let mut conn = world.pool.acquire().await.unwrap();
+            for person in &people {
+                if !penfii_core::visibility::tickets_in_any_state(&mut conn, *person, &[*ticket])
+                    .await
+                    .unwrap()
+                    .is_empty()
+                {
+                    expected.insert(*person);
+                }
+            }
+            assert_eq!(told, expected, "{phase}, ticket {ticket}");
+            told_now += told.len();
+        }
+        told_in_all.push(told_now);
+    }
+    // A trashed Ticket and an archived Project are told as before; the Group and the trashed Project take readers away.
+    assert!(
+        told_in_all[0] == told_in_all[1]
+            && told_in_all[1] == told_in_all[2]
+            && told_in_all[2] > told_in_all[3]
+            && told_in_all[3] > told_in_all[4],
+        "{told_in_all:?}"
+    );
+}
+
+/// R3: the audience check asks the ticket read rule of many people in one query. It must answer exactly as
+/// `visibility::tickets` does, for every way of being in a Project (direct, Team, group, none, inactive) and every kind
+/// of origin channel (none, public, private, a Team's public channel, workspace-wide).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_set_rule_for_reading_a_ticket_is_visibility_tickets(pool: PgPool) {
+    use penfii_core::automation::audience::{Audience, check};
+    use penfii_core::automation::definition::Scope;
+    let world = &World::new(pool).await;
+    let Readers {
+        people, tickets, ..
+    } = every_kind_of_reader(world).await;
+    let mut readable_somewhere = 0;
+    for person in people {
         for ticket in &tickets {
             // One connection at a time: a test that holds one while it asks for a second can starve on a busy runner
             // (every test pool draws from one parent pool of 20 connections; see `docs/development.md`).
@@ -4391,6 +5495,7 @@ async fn a_reader_added_between_the_check_and_the_write_never_gets_the_text(pool
         disclosure_channel_ids: Vec::new(),
     };
     let ctx = |idem: &'static str| actions::StepContext {
+        sources: &[],
         pool: &world.pool,
         workspace_id: world.workspace_id,
         approver: world.owner_id,
@@ -4905,4 +6010,511 @@ async fn a_status_name_variable_writes_the_name_and_the_status_variable_still_wr
         after = name_of(done).await
     );
     assert_eq!(body.replace('\\', ""), expected);
+}
+
+/// Lets the worker die after the first step's write has committed and before its record: the run stays RUNNING with
+/// that step RUNNING and the next one PENDING, until its lease runs out.
+async fn run_and_lose_the_first_step_record(world: &World) {
+    sqlx::query("CREATE OR REPLACE FUNCTION penfii.lose_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the worker died'; END $$")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TRIGGER lose_record BEFORE UPDATE ON penfii.automation_run_steps FOR EACH ROW WHEN (NEW.state = 'SUCCEEDED' AND NEW.step_no = 1) EXECUTE FUNCTION penfii.lose_record()")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    deliver(world).await;
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .expect_err("the step's record was lost");
+    sqlx::query("DROP TRIGGER lose_record ON penfii.automation_run_steps")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE penfii.automation_runs SET lease_until=now() - interval '1 second' WHERE state='RUNNING'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+}
+
+/// The run of a rule whose second matching branch comments twice, with `event` of its steps failing as `name` for the
+/// rows that satisfy `when`. The first branch does not match, so a plan is not simply every action of the rule.
+async fn interrupted_two_comments(world: &World, event: &str, when: &str) -> (Uuid, Uuid) {
+    let (project, _) = new_project(world, world.workspace_id, "Plan").await;
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated",
+                        "filter": {"field": "title", "operator": "changed"}},
+            "branchMode": "ALL",
+            "branches": [
+                {"when": {"field": "priority", "operator": "is", "value": "HIGH"},
+                 "actions": [{"kind": "comment", "params": {"text": "never"}}]},
+                {"actions": [
+                    {"kind": "comment", "params": {"text": "one"}},
+                    {"kind": "comment", "params": {"text": "two"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}
+        }),
+    )
+    .await;
+    let (ticket, revision) = ticket_in(world, &project, "Planned").await;
+    retitle(world, ticket, revision, "Planned 1").await;
+    for sql in [
+        "CREATE FUNCTION penfii.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$".to_owned(),
+        format!("CREATE TRIGGER interrupt BEFORE {event} ON penfii.automation_run_steps FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION penfii.interrupt()"),
+    ] {
+        sqlx::query(&sql)
+            .execute(&world.pool)
+            .await
+            .unwrap();
+    }
+    deliver(world).await;
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .expect_err("the run was interrupted");
+    sqlx::query("DROP TRIGGER interrupt ON penfii.automation_run_steps")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    (rule, ticket)
+}
+
+/// Takes the interrupted run again, once its lease has run out, and checks that both comments were made.
+async fn continue_and_expect_both_comments(world: &World, rule: Uuid, ticket: Uuid) {
+    sqlx::query("UPDATE penfii.automation_runs SET lease_until=now() - interval '1 second' WHERE rule_id=$1")
+        .bind(rule)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .unwrap();
+    assert_eq!(runs(world, rule).await, [("SUCCEEDED".to_owned(), None)]);
+    assert_eq!(comments_on(world, ticket).await, 2);
+    let steps: Vec<(i32, i32, String)> = sqlx::query_as(
+        "SELECT s.step_no, s.branch_index, s.state FROM penfii.automation_run_steps s
+         JOIN penfii.automation_runs r ON r.id=s.run_id WHERE r.rule_id=$1 ORDER BY s.step_no",
+    )
+    .bind(rule)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    let done = "SUCCEEDED".to_owned();
+    assert_eq!(steps, [(1, 1, done.clone()), (2, 1, done)]);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_run_interrupted_while_planning_still_runs_every_step(pool: PgPool) {
+    penfii_core::automation::actions::configure_limits(crate::common::limits());
+    let world = &World::new(pool).await;
+    let (rule, ticket) = interrupted_two_comments(world, "INSERT", "NEW.step_no = 2").await;
+    continue_and_expect_both_comments(world, rule, ticket).await;
+}
+
+/// Up to 0.7.2 the steps of a run were written one at a time: a run can be in the database with only the first of them.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_run_left_half_planned_by_an_earlier_version_is_completed(pool: PgPool) {
+    penfii_core::automation::actions::configure_limits(crate::common::limits());
+    let world = &World::new(pool).await;
+    let (rule, ticket) = interrupted_two_comments(world, "UPDATE", "NEW.state = 'RUNNING'").await;
+    sqlx::query("DELETE FROM penfii.automation_run_steps WHERE step_no = 2")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    continue_and_expect_both_comments(world, rule, ticket).await;
+}
+
+/// A failed step, the steps skipped after it and the run's end are recorded together: a run stopped between them would
+/// later try the failed step again and go on to steps already marked skipped.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_failed_step_is_recorded_with_the_end_of_its_run_or_not_at_all(pool: PgPool) {
+    penfii_core::automation::actions::configure_limits(crate::common::limits());
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Ending").await;
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated",
+                        "filter": {"field": "title", "operator": "changed"}},
+            // The Ticket has no parent, so the first step fails.
+            "branches": [{"actions": [
+                {"kind": "comment", "target": "parent", "params": {"text": "up"}},
+                {"kind": "comment", "params": {"text": "after"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}
+        }),
+    )
+    .await;
+    let (ticket, revision) = ticket_in(world, &project, "Ending").await;
+    retitle(world, ticket, revision, "Ending 1").await;
+    for sql in [
+        "CREATE FUNCTION penfii.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$",
+        "CREATE TRIGGER interrupt BEFORE UPDATE ON penfii.automation_runs FOR EACH ROW WHEN (NEW.finished_at IS NOT NULL) EXECUTE FUNCTION penfii.interrupt()",
+    ] {
+        sqlx::query(sql).execute(&world.pool).await.unwrap();
+    }
+    deliver(world).await;
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .expect_err("the run was interrupted");
+    let steps = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT s.state FROM penfii.automation_run_steps s
+             JOIN penfii.automation_runs r ON r.id=s.run_id WHERE r.rule_id=$1 ORDER BY s.step_no",
+        )
+        .bind(rule)
+        .fetch_all(&world.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(steps().await, ["RUNNING", "PENDING"]);
+
+    sqlx::query("DROP TRIGGER interrupt ON penfii.automation_runs")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE penfii.automation_runs SET lease_until=now() - interval '1 second' WHERE rule_id=$1")
+        .bind(rule)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .unwrap();
+    assert_eq!(steps().await[1], "SKIPPED");
+    assert_ne!(runs(world, rule).await[0].0, "RUNNING");
+    assert_eq!(comments_on(world, ticket).await, 0);
+}
+
+/// A ticket and a rule that runs `[kind, comment]` when its title changes; the title is changed, and the worker dies
+/// after `kind` applied. Gives the rule, the Ticket and the Ticket's revision before the run.
+async fn crashed_after_the_first_step(world: &World, kind: &str) -> (Uuid, Uuid, i64, Value) {
+    let (project, _) = new_project(world, world.workspace_id, &format!("replay-{kind}")).await;
+    let (target, _) = new_project(world, world.workspace_id, &format!("replay-{kind}-to")).await;
+    let (status, above) = make_ticket(
+        world,
+        &project,
+        &Uuid::new_v4().to_string(),
+        json!({"title": "above", "hierarchyKind": "EPIC"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{above}");
+    let params = match kind {
+        "change_status" => json!({"statusId": status_of(world, &project, "IN_PROGRESS").await}),
+        "assign" => json!({"assigneeId": world.owner_id}),
+        "unassign" => json!({}),
+        "update_fields" => json!({"priority": "HIGH"}),
+        "set_parent" => json!({"parentId": above["id"]}),
+        "move_ticket" => json!({"projectId": target}),
+        _ => unreachable!(),
+    };
+    let rule = active_workspace_rule(
+        world,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated",
+                        "filter": {"field": "title", "operator": "changed"}},
+            "branches": [{"actions": [
+                {"kind": kind, "params": params},
+                {"kind": "comment", "params": {"text": "after"}}]}],
+            "scope": {"projectIds": [project, target], "channelIds": []}
+        }),
+    )
+    .await;
+    let (ticket, mut revision) = ticket_in(world, &project, "Crashed").await;
+    if kind == "unassign" {
+        let (done, _) = update_ticket(
+            &world.pool,
+            world.owner_id,
+            ticket,
+            revision,
+            TicketUpdate {
+                assignee_id: Some(Some(world.owner_id)),
+                ..Default::default()
+            },
+            &Uuid::new_v4().to_string(),
+        )
+        .await
+        .unwrap();
+        revision = done.revision_no;
+    }
+    let revision = retitle(world, ticket, revision, "Crashed 1").await;
+    run_and_lose_the_first_step_record(world).await;
+    assert_eq!(
+        revision_of(world, ticket).await,
+        revision + 1,
+        "{kind} applied"
+    );
+    assert_eq!(comments_on(world, ticket).await, 0);
+    (rule, ticket, revision, above["id"].clone())
+}
+
+async fn revision_of(world: &World, ticket: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT revision_no FROM penfii.tickets WHERE id=$1")
+        .bind(ticket)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap()
+}
+
+/// What a step that wrote the Ticket answers must not depend on whether its record was lost on the way.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_step_replayed_after_its_write_applied_answers_from_the_write(pool: PgPool) {
+    penfii_core::automation::actions::configure_limits(crate::common::limits());
+    let world = &World::new(pool).await;
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for kind in [
+        "change_status",
+        "assign",
+        "unassign",
+        "update_fields",
+        "set_parent",
+        "move_ticket",
+    ] {
+        let (rule, ticket, before, above) = crashed_after_the_first_step(world, kind).await;
+        runner::run_pending(&world.pool, Some(world.workspace_id), None)
+            .await
+            .unwrap();
+        let refs: Value = sqlx::query_scalar(
+            "SELECT coalesce(s.result_refs, 'null') FROM penfii.automation_run_steps s
+             JOIN penfii.automation_runs r ON r.id=s.run_id WHERE r.rule_id=$1 AND s.step_no=1",
+        )
+        .bind(rule)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+        let steps: Vec<(String, Option<String>)> = steps_of(world, rule)
+            .await
+            .into_iter()
+            .map(|step| (step.2, step.3))
+            .collect();
+        seen.push((
+            kind,
+            runs(world, rule).await,
+            steps,
+            refs,
+            revision_of(world, ticket).await - before,
+            comments_on(world, ticket).await,
+        ));
+        let done = ("SUCCEEDED".to_owned(), None);
+        expected.push((
+            kind,
+            vec![done.clone()],
+            vec![done.clone(), done],
+            match kind {
+                "set_parent" => json!({"ticketId": ticket, "parentId": above}),
+                "move_ticket" => json!({"ticketId": ticket, "tickets": 1, "losses": 0}),
+                _ => json!({"ticketId": ticket, "revisionNo": before + 1}),
+            },
+            1,
+            1,
+        ));
+    }
+    assert_eq!(seen, expected);
+}
+
+/// The write stays; what comes after it is judged by what the approver may do now.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn after_a_replayed_step_the_next_one_is_refused_when_the_right_is_gone(pool: PgPool) {
+    penfii_core::automation::actions::configure_limits(crate::common::limits());
+    let world = &World::new(pool).await;
+    let (rule, ticket, before, _) = crashed_after_the_first_step(world, "update_fields").await;
+    // The Ticket goes into a private channel the approver is not in.
+    let room = super::channel(world, world.workspace_id, "replay-room", "PRIVATE").await;
+    sqlx::query("DELETE FROM penfii.channel_members WHERE channel_id=$1")
+        .bind(room)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE penfii.tickets SET channel_id=$2 WHERE id=$1")
+        .bind(ticket)
+        .bind(room)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .unwrap();
+    let steps: Vec<(String, Option<String>)> = steps_of(world, rule)
+        .await
+        .into_iter()
+        .map(|step| (step.2, step.3))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("SUCCEEDED".to_owned(), None),
+            ("BLOCKED".to_owned(), Some("not_found".to_owned()))
+        ]
+    );
+    assert_eq!(
+        runs(world, rule).await,
+        [(
+            "BLOCKED_PERMISSION".to_owned(),
+            Some("not_found".to_owned())
+        )]
+    );
+    assert_eq!(revision_of(world, ticket).await, before + 1);
+    assert_eq!(comments_on(world, ticket).await, 0);
+}
+
+/// A step's key is one any client can send. A receipt that the approver's own request left under it is taken for the
+/// step's only when it is about the step's Ticket.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_receipt_under_a_steps_key_for_another_ticket_does_not_stand_for_the_step(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Borrowed key").await;
+    let (other, revision) = ticket_in(world, &project, "Other").await;
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated",
+                        "filter": {"field": "title", "operator": "changed"}},
+            "branches": [{"actions": [{"kind": "update_fields", "params": {"priority": "HIGH"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}
+        }),
+    )
+    .await;
+    let (ticket, first) = ticket_in(world, &project, "Target").await;
+    retitle(world, ticket, first, "Target 1").await;
+    deliver(world).await;
+    let run: Uuid = sqlx::query_scalar("SELECT id FROM penfii.automation_runs WHERE rule_id=$1")
+        .bind(rule)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    update_ticket(
+        &world.pool,
+        world.owner_id,
+        other,
+        revision,
+        TicketUpdate {
+            priority: Some(Some("LOW".into())),
+            ..Default::default()
+        },
+        &format!("auto:{run}:1"),
+    )
+    .await
+    .unwrap();
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        runs(world, rule).await,
+        [("FAILED".to_owned(), Some("idempotency_conflict".to_owned()))]
+    );
+    assert_eq!(revision_of(world, ticket).await, first + 1);
+}
+
+/// A run that continues (after its worker died, or a retry) fills its steps' texts as the first attempt did: who
+/// triggered it and what the event changed come from the run.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_continued_run_still_knows_the_event_it_came_from(pool: PgPool) {
+    penfii_core::automation::actions::configure_limits(crate::common::limits());
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Continued").await;
+    let text = "{{actor.name}} renamed {{event.before.title}} to {{event.after.title}}";
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated",
+                        "filter": {"field": "title", "operator": "changed"}},
+            "branches": [{"actions": [
+                {"kind": "update_fields", "params": {"priority": "HIGH"}},
+                {"kind": "comment", "params": {"text": text}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}
+        }),
+    )
+    .await;
+    let (ticket, revision) = ticket_in(world, &project, "Old name").await;
+    retitle(world, ticket, revision, "New name").await;
+    run_and_lose_the_first_step_record(world).await;
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .unwrap();
+    assert_eq!(runs(world, rule).await, [("SUCCEEDED".to_owned(), None)]);
+    let written: String = sqlx::query_scalar(
+        "SELECT s.params_resolved->>'text' FROM penfii.automation_run_steps s
+         JOIN penfii.automation_runs r ON r.id=s.run_id WHERE r.rule_id=$1 AND s.step_no=2",
+    )
+    .bind(rule)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    let owner: String = sqlx::query_scalar("SELECT display_name FROM penfii.users WHERE id=$1")
+        .bind(world.owner_id)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(written, format!("{owner} renamed Old name to New name"));
+}
+
+/// The values an event recorded of a Ticket are filled in only while the approver may read that Ticket.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_continued_run_does_not_fill_in_a_ticket_the_approver_no_longer_reads(pool: PgPool) {
+    penfii_core::automation::actions::configure_limits(crate::common::limits());
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Hidden").await;
+    let say = super::channel(world, world.workspace_id, "hidden-say", "PUBLIC").await;
+    sqlx::query("UPDATE penfii.channels SET project_id=$2 WHERE id=$1")
+        .bind(say)
+        .bind(project.parse::<Uuid>().unwrap())
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.updated",
+                        "filter": {"field": "title", "operator": "changed"}},
+            "branches": [{"actions": [
+                {"kind": "update_fields", "params": {"priority": "HIGH"}},
+                {"kind": "send_channel_message",
+                 "params": {"channelId": say, "text": "was {{event.before.title}}"}}]}],
+            "scope": {"projectIds": [project], "channelIds": [say]}
+        }),
+    )
+    .await;
+    let (ticket, revision) = ticket_in(world, &project, "Secret name").await;
+    retitle(world, ticket, revision, "Secret name 2").await;
+    run_and_lose_the_first_step_record(world).await;
+    let room = super::channel(world, world.workspace_id, "hidden-room", "PRIVATE").await;
+    sqlx::query("DELETE FROM penfii.channel_members WHERE channel_id=$1")
+        .bind(room)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE penfii.tickets SET channel_id=$2 WHERE id=$1")
+        .bind(ticket)
+        .bind(room)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    runner::run_pending(&world.pool, Some(world.workspace_id), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        runs(world, rule).await,
+        [(
+            "PARTIAL".to_owned(),
+            Some("missing_variable:event.before.title".to_owned())
+        )]
+    );
+    let sent: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM penfii.messages WHERE conversation_id=$1")
+            .bind(say)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(sent, 0);
 }

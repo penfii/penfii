@@ -1,17 +1,18 @@
 import { act, cleanup, fireEvent, screen, waitFor, within, render } from '@testing-library/react'
-import { createQueryClient } from '../../app/queryClient'
+import { createQueryClient } from '../../data/queryClient'
 import { I18nProvider } from '../../i18n/I18nProvider'
+import { en } from '../../i18n/messages.en'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), listWorkspaces: vi.fn(), getSpace: vi.fn(),
   listMembers: vi.fn(), changeMemberRole: vi.fn(), removeMember: vi.fn(), setAccountDisabled: vi.fn(),
   listInvitations: vi.fn(), revokeInvitation: vi.fn(),
-  listTeamMembers: vi.fn(), addTeamMember: vi.fn(), removeTeamMember: vi.fn(), searchDirectory: vi.fn(),
-  listAudit: vi.fn(), serverInfo: vi.fn(), mcpPolicy: vi.fn(),
+  listTeamMembers: vi.fn(), updateWorkspace: vi.fn(), addTeamMember: vi.fn(), removeTeamMember: vi.fn(), searchDirectory: vi.fn(),
+  listAudit: vi.fn(), serverInfo: vi.fn(), mcpPolicy: vi.fn(), workspaceStorage: vi.fn(),
   getOffboardingImpact: vi.fn(), listProjectsWithoutAdmin: vi.fn(), recoverProjectAdmin: vi.fn(),
   listChannelsWithoutManager: vi.fn(), recoverChannelManager: vi.fn(),
   listDocsWithoutManager: vi.fn(), recoverDocManager: vi.fn(),
@@ -56,6 +57,8 @@ function mount(role: 'OWNER' | 'ADMIN' | 'MEMBER', meId = 'u1', element?: React.
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   for (const fn of Object.values(api)) fn.mockReset()
+  // The general page also shows what the files take (PFI-266).
+  api.workspaceStorage.mockResolvedValue({ measuredAt: '2026-12-24T00:00:00Z', files: { totalCount: 0, totalBytes: 0, byUse: [] }, limits: { fileMaxBytes: null, messageFileMaxCount: null, messageFileMaxBytes: null, ticketTrashDays: null, spaceCleanupDays: null } })
   api.listMembers.mockResolvedValue(people)
   api.listInvitations.mockResolvedValue([])
   api.getSpace.mockResolvedValue({ teams: [{ id: 't1', name: 'Core' }], projects: [], channels: [] })
@@ -106,6 +109,19 @@ describe('workspace administration', () => {
     expect(await screen.findByRole('heading', { name: 'Manage W' })).toBeTruthy()
   })
 
+  it('does not offer to save Workspace settings nobody changed, and sends only what was (PFI-239)', async () => {
+    mount('OWNER', 'u1', undefined, 'general')
+    const name = await screen.findByRole('textbox', { name: 'Name' }) as HTMLInputElement
+    const save = screen.getByRole('button', { name: /^Save/ }) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    fireEvent.submit(name.closest('form')!)
+    expect(api.updateWorkspace).not.toHaveBeenCalled()
+    fireEvent.change(name, { target: { value: 'W2' } })
+    api.updateWorkspace.mockResolvedValue({})
+    fireEvent.click(save)
+    await waitFor(() => expect(api.updateWorkspace).toHaveBeenCalledWith(W, { name: 'W2', expected: { name: 'W' } }))
+  })
+
   it('confirms every role change, with more words when ownership changes hands, and says the result stays', async () => {
     mount('OWNER')
     await screen.findByText('Mina')
@@ -139,6 +155,17 @@ describe('workspace administration', () => {
     await answer('Confirm')
     await waitFor(() => expect(api.changeMemberRole).toHaveBeenCalledTimes(2))
     expect(await screen.findByText('Mina is now Admin')).toBeTruthy()
+  })
+
+  it('reads the list again when a removal is refused: the person was changed meanwhile (UI-3 R-4)', async () => {
+    api.removeMember.mockRejectedValueOnce(new ApiError(403, 'forbidden', 'no'))
+    mount('OWNER')
+    await screen.findByText('Mina')
+    const reads = api.listMembers.mock.calls.length
+    await choose('Mina', 'Remove')
+    await answer('Remove')
+    expect(await screen.findByText('The change for Mina was not applied')).toBeTruthy()
+    await waitFor(() => expect(api.listMembers.mock.calls.length).toBeGreaterThan(reads))
   })
 
   it('lets an owner change a role, remove a member and disable an account, but not touch themself', async () => {
@@ -277,7 +304,10 @@ describe('workspace administration', () => {
   })
 
   it('names a manager for a Doc without one, listing only title, creator and date', async () => {
-    const doc = { id: 'd1', title: 'Plan', visibility: 'RESTRICTED', createdBy: 'u9', createdByName: 'Lena', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-02T00:00:00Z' }
+    // Created on 1 November where the reader is, and still 31 October in UTC.
+    vi.stubEnv('TZ', 'Asia/Seoul')
+    onTestFinished(() => { vi.unstubAllEnvs() })
+    const doc = { id: 'd1', title: 'Plan', visibility: 'RESTRICTED', createdBy: 'u9', createdByName: 'Lena', createdAt: '2026-10-31T18:00:00Z', updatedAt: '2026-11-02T00:00:00Z' }
     api.listDocsWithoutManager.mockResolvedValueOnce([doc]).mockResolvedValue([])
     api.recoverDocManager.mockResolvedValue({ newAccess: true })
     mount('OWNER', 'u1', undefined, 'recovery')
@@ -313,8 +343,8 @@ describe('workspace administration', () => {
     mount('OWNER', 'u1', undefined, 'recovery')
     expect(await screen.findByText('Private channels without a manager')).toBeTruthy()
     expect(screen.getByText('Former managers: Lena')).toBeTruthy()
-    expect(screen.getByText('Workspace-wide channel · 3 members')).toBeTruthy()
-    expect(screen.getByText('Channel of the project Alpha · 1 members')).toBeTruthy()
+    expect(screen.getByText('Workspace-wide channel · members: 3')).toBeTruthy()
+    expect(screen.getByText('Channel of the project Alpha · members: 1')).toBeTruthy()
     const pick = screen.getByLabelText('Person to name manager: leads') as HTMLSelectElement
     const labels = Array.from(pick.options).map((option) => option.textContent)
     expect(labels).toContain('Mina (mina@example.com)')
@@ -494,11 +524,35 @@ describe('workspace administration', () => {
     expect(await within(teamCard).findByRole('button', { name: /Olivia/ })).toBeTruthy()
     expect(within(teamCard).queryByRole('button', { name: 'Mina' })).toBeNull()
     fireEvent.click(within(teamCard).getByRole('button', { name: /Olivia/ }))
-    await waitFor(() => expect(api.addTeamMember).toHaveBeenCalledWith(W, 't1', 'u1', 'MEMBER'))
+    await waitFor(() => expect(api.addTeamMember).toHaveBeenCalledWith(W, 't1', 'u1', 'MEMBER', null))
     fireEvent.change(within(teamCard).getByLabelText('Mina: Role'), { target: { value: 'MANAGER' } })
-    await waitFor(() => expect(api.addTeamMember).toHaveBeenCalledWith(W, 't1', 'u2', 'MANAGER'))
+    await waitFor(() => expect(api.addTeamMember).toHaveBeenCalledWith(W, 't1', 'u2', 'MANAGER', 'MEMBER'))
     fireEvent.click(within(teamCard).getByRole('button', { name: 'Remove Mina' }))
     await waitFor(() => expect(api.removeTeamMember).toHaveBeenCalledWith(W, 't1', 'u2'))
+  })
+
+  it('says the save failed when a refused Workspace save has nothing new to show (PFI-239 review)', async () => {
+    api.updateWorkspace.mockRejectedValue(new ApiError(409, 'version_conflict', 'version conflict'))
+    mount('OWNER', 'u1', undefined, 'general')
+    const name = await screen.findByRole('textbox', { name: 'Name' }) as HTMLInputElement
+    fireEvent.change(name, { target: { value: 'W2' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(await screen.findByText(en['error.generic'])).toBeTruthy()
+    expect(name.value).toBe('W2')
+    expect(screen.queryByText('Saved.')).toBeNull()
+  })
+
+  it('reads the members again and says so when a role was changed by somebody else first (PFI-239)', async () => {
+    api.listTeamMembers.mockResolvedValue([{ userId: 'u2', displayName: 'Mina', email: 'mina@example.com', role: 'MEMBER' }])
+    api.addTeamMember.mockRejectedValue(new ApiError(409, 'version_conflict', 'version conflict'))
+    api.searchDirectory.mockResolvedValue({ results: [] })
+    mount('OWNER', 'u1', undefined, 'teams')
+    const teamCard = (await screen.findByRole('heading', { name: 'Team members' })).closest('div') as HTMLElement
+    const role = await within(teamCard).findByLabelText('Mina: Role')
+    const reads = api.listTeamMembers.mock.calls.length
+    fireEvent.change(role, { target: { value: 'MANAGER' } })
+    expect((await within(teamCard).findByText('Someone else changed this first. The latest values are loaded. Try again.')).className).toBe('conflict')
+    expect(api.listTeamMembers.mock.calls.length).toBeGreaterThan(reads)
   })
 
   it('says why the last team manager cannot be demoted or removed', async () => {

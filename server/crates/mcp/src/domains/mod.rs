@@ -24,6 +24,7 @@ mod plan;
 mod project;
 mod search;
 mod tickets;
+mod workspace;
 
 /// The operation slices of every domain module.
 pub fn operations() -> Vec<&'static [Operation]> {
@@ -42,11 +43,13 @@ pub fn operations() -> Vec<&'static [Operation]> {
     ]
 }
 
-pub(crate) type Handled = Option<Result<Done, Failure>>;
-
-/// Runs an operation in the module of its domain. `None`: no domain module handles it (the first
-/// release's operations, which `tools::run` holds).
-pub async fn run(ctx: &McpContext, principal: &Principal, op: &Operation, args: &Value) -> Handled {
+/// Runs an operation in the module of its domain.
+pub(crate) async fn run(
+    ctx: &McpContext,
+    principal: &Principal,
+    op: &Operation,
+    args: &Value,
+) -> Result<Done, Failure> {
     match op.domain {
         "admin" => admin::run(ctx, principal, op, args).await,
         "automation" => automation::run(ctx, principal, op, args).await,
@@ -59,8 +62,17 @@ pub async fn run(ctx: &McpContext, principal: &Principal, op: &Operation, args: 
         "project" => project::run(ctx, principal, op, args).await,
         "search" => search::run(ctx, principal, op, args).await,
         "ticket" => tickets::run(ctx, principal, op, args).await,
-        _ => None,
+        "workspace" | "member" => workspace::run(ctx, principal, op, args).await,
+        _ => Err(no_handler(op.id)),
     }
+}
+
+/// An operation of the catalog that no module handles: a fault of this server.
+fn no_handler(op_id: &str) -> Failure {
+    Failure::new(
+        "internal_error",
+        format!("operation {op_id} has no handler"),
+    )
 }
 
 // Shared by the domains: lists the server returns whole, and answers that must stay bounded.
@@ -126,5 +138,108 @@ pub(super) fn cap_arrays(value: &mut Value, max: usize) {
         && let Value::Object(map) = value
     {
         map.insert("truncated".into(), Value::Object(cut));
+    }
+}
+
+/// PFI-239: the values the caller says it read (`expected`), if it names any.
+fn expected<T: serde::de::DeserializeOwned>(args: &Value) -> Result<Option<T>, Failure> {
+    match args.get("expected") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|_| Failure::invalid("expected is not valid")),
+    }
+}
+
+/// `expectedRole`: absent compares nothing, `null` says there was no role.
+fn expected_role(args: &Value) -> Result<Option<Option<&str>>, Failure> {
+    match args.get("expectedRole") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(role)) => Ok(Some(Some(role))),
+        Some(_) => Err(Failure::invalid("expectedRole must be a role or null")),
+    }
+}
+
+fn expected_property(properties: Value) -> Value {
+    json!({"type": "object", "additionalProperties": false, "properties": properties,
+           "description": "The values you read of what you change. A value that someone else changed since is refused with version_conflict."})
+}
+
+fn expected_role_property(roles: &[&str]) -> Value {
+    let mut values: Vec<Value> = roles.iter().map(|role| json!(role)).collect();
+    values.push(Value::Null);
+    json!({"type": ["string", "null"], "enum": values,
+           "description": "The role you read; null: none."})
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use penfii_core::oauth::{HttpClientFetcher, OAuthConfig};
+    use sqlx::postgres::PgPoolOptions;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::{ListenTuning, Services};
+
+    /// A context that can do nothing: nothing listens at the database's address, and there is no search, object
+    /// store or mail server.
+    fn context() -> McpContext {
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(1))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap();
+        let oauth = OAuthConfig::from_lookup(
+            "https://penfii.test",
+            Arc::new(HttpClientFetcher::new()),
+            &|_| None,
+        )
+        .unwrap();
+        let services = Services {
+            knowledge: Default::default(),
+            objects: None,
+            limits: penfii_core::Limits::from_lookup(&|_| None).unwrap(),
+            mailer: None,
+            invite_links: penfii_core::invite_link::InviteLinks::from_public_url(None),
+            turns: Arc::new(penfii_core::fairness::UserGates::new(1)),
+        };
+        let changes = tokio::sync::broadcast::channel(1).0;
+        McpContext::new(
+            pool,
+            oauth,
+            None,
+            changes,
+            services,
+            ListenTuning::default(),
+        )
+    }
+
+    /// Whatever else an operation answers to no arguments and no rights, it is its handler that answers.
+    #[tokio::test]
+    async fn every_operation_of_the_catalog_reaches_a_handler() {
+        let ctx = context();
+        let principal = Principal {
+            user_id: Uuid::new_v4(),
+            grant_id: Uuid::new_v4(),
+            token_id: Uuid::new_v4(),
+            expires_at: chrono::Utc::now(),
+            client_pk: Uuid::new_v4(),
+            client_id: String::new(),
+            client_name: String::new(),
+            scopes: Vec::new(),
+            workspace_filter: None,
+        };
+        let mut unhandled = Vec::new();
+        for op in crate::catalog::all() {
+            if let Err(failure) = run(&ctx, &principal, op, &json!({})).await
+                && failure.message == no_handler(op.id).message
+            {
+                unhandled.push(op.id);
+            }
+        }
+        assert_eq!(unhandled, Vec::<&str>::new());
     }
 }

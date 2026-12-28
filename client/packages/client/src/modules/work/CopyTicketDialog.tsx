@@ -9,13 +9,14 @@ import { TICKET_TITLE_MAX } from '../../ui/fieldLimits'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
-import { queryKeys } from '../../queryKeys'
+import { queries } from '../../data/queries'
+import { queryKeys } from '../../data/queryKeys'
 import { api } from '../../api'
 import { useTicketPanel } from './panelParam'
 import { checkInput, checkRow } from './transferStyles'
 import { projectLabel } from '../../format'
-import { refreshOwn } from './ownWrites'
+import { refreshOwn } from '../../data/ownWrites'
+import { refusalKey } from '../../ui/errorText'
 import { liveProjects } from '../spaces/lifecycle'
 
 const DEFAULT_INCLUDE: CopyInclude = { priority: true, ticketType: true, labels: true, assignee: false, estimate: false, schedule: false, attachments: false }
@@ -28,13 +29,12 @@ function excludedText({ t, has }: Pick<ReturnType<typeof useI18n>, 't' | 'has'>,
   return `${has(field) ? t(field) : item.field}${item.detail ? ` (${item.detail})` : ''}: ${has(reason) ? t(reason) : t('work.copy.excluded.reason.other')}`
 }
 
+const WORDED = ['channel_restricted', 'target_project_archived', 'attachments_too_large'] as const
 function errorKey(cause: unknown): MessageKey {
   const code = isApiError(cause) ? cause.code : ''
   // The chosen state is reached by a normal transition; the workflow said no to it.
   if (code === 'transition_not_allowed' || code === 'transition_forbidden' || code === 'transition_input_required') return 'work.copy.error.transition'
-  if (code === 'channel_restricted' || code === 'target_project_archived' || code === 'attachments_too_large') return `work.copy.error.${code}`
-  if (isApiError(cause) && (cause.status === 403 || cause.status === 404)) return 'work.copy.error.notAllowed'
-  return 'work.copy.error.generic'
+  return refusalKey(cause, 'work.copy.error', WORDED)
 }
 
 /** The Copy dialog, opened from the Ticket's More (⋯) menu. */
@@ -100,7 +100,7 @@ export function CopyTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
           </div>
         </div>
       ) : (
-        <form onSubmit={(event) => void submit(event)}>
+        <form className="stack" onSubmit={(event) => void submit(event)}>
           <p className="hint">{t('work.copy.lead')}</p>
           <Field label={t('work.copy.target')}>
             <Select value={target} disabled={busy} onChange={(event) => { setTarget(event.target.value); setStatusId('') }}>

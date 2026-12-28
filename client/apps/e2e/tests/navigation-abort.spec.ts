@@ -1,7 +1,8 @@
-import type { Page, Route } from '@playwright/test'
+import type { Page, Request, Route } from '@playwright/test'
 import { test, expect } from '../support/test'
 import { accountA } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
+import { LazyModules } from '../support/browserProblems'
 
 test('a reload classifies an in-flight workspace request abort as navigation cancellation', async ({ page, request }) => {
   const api = await apiAs(request, accountA.email)
@@ -55,8 +56,25 @@ async function openHomeWithItsModuleHeld(page: Page, onRequest: (route: Route, n
   return { requested: () => requested }
 }
 
+test('Firefox\'s warning of a module load counts as a navigation cancellation only for a load a navigation cut off', () => {
+  const url = 'http://127.0.0.1/assets/HomePage-abc.js'
+  const warning = `[JavaScript Warning: "Loading failed for the module with source “${url}”." {file: "http://127.0.0.1/assets/index.js" line: 0}]`
+  const module = { method: () => 'GET', url: () => url } as unknown as Request
+  const modules = new LazyModules()
+  modules.requested(module)
+  expect(modules.isCutOffWarning(warning)).toBe(false)
+  modules.navigationStarts()
+  modules.navigationArrived()
+  expect(modules.isCutOffWarning(warning)).toBe(true)
+  // One warning for each cut-off load.
+  expect(modules.isCutOffWarning(warning)).toBe(false)
+})
+
 test('a reload that cuts off a lazy module on the wire is a navigation cancellation', async ({ page, browserName, expectProblem }) => {
-  if (browserName === 'firefox') expectProblem(new RegExp(`^navigation cancellation: ${moduleWarning}`))
+  // Firefox may also warn that the module did not load; whether the page being left still says so is the engine's timing
+  // (never, in 20 of 20 runs of 0.8.0). A warning that does arrive and is not classified fails the test as a problem, and
+  // the rule that classifies it is checked below without an engine.
+  if (browserName === 'firefox') expectProblem(/^navigation cancellation: GET \S+\/assets\/HomePage-\S+\.js \(NS_BINDING_ABORTED\)$/)
   // The first request is never answered; the next document's is.
   await openHomeWithItsModuleHeld(page, (route, nth) => (nth > 1 ? route.continue() : undefined))
   await page.reload()

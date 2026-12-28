@@ -94,7 +94,7 @@ impl Diag {
 
     /// From `PENFII_DIAG_CLIENT_INFO`; unset is off.
     pub fn from_env() -> Self {
-        // A value that is not a switch was refused when the process started (`config::startup_checks`).
+        // A value that is not a switch was refused when the process started (`config::Settings::read`).
         let on = penfii_core::config::boolean(
             &penfii_core::config::process_env,
             "PENFII_DIAG_CLIENT_INFO",

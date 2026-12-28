@@ -171,6 +171,9 @@ test('the send key is the person’s choice: Ctrl+Enter always sends, and Enter 
   await expect(page.locator('.message', { hasText: `second line ${tag}` })).toHaveCount(0)
   await page.keyboard.press('Control+Enter')
   await expect(page.locator('.message', { hasText: `second line ${tag}` })).toBeVisible()
+  // The row of a message still being sent is a .message too; the box empties once the server has it. A reload before
+  // that asks the server about the text that was going out, which it refuses (409), as it should.
+  await expect(box).toHaveValue('')
   // The default is kept for the next person: Enter sends again once the choice is put back.
   await page.goto(`/w/${workspace}/settings/appearance`)
   await page.getByRole('radio', { name: /Send with Enter/ }).check()

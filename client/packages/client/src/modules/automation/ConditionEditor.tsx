@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Button, Field, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { PersonPicker } from '../spaces/PersonPicker'
 import {
   CHANGE_OPERATORS, CONTEXTS, FIELDS, LIST_OPERATORS, MULTI_CONTEXTS, OPERATORS, VALUELESS, emptyLeaf, fieldSpec, isGroup, isNot, retarget,
@@ -16,6 +16,8 @@ type Props = {
   /** Event triggers can compare before and after; others cannot. */
   allowChange: boolean
   variables: readonly string[]
+  /** The contexts a condition may be about; all of them when not said. */
+  contexts?: readonly Context[]
   condition: Condition
   onChange: (next: Condition) => void
   onRemove?: () => void
@@ -28,6 +30,7 @@ const MAX_DEPTH = 3
 export function ConditionEditor(props: Props) {
   const { condition, onChange, onRemove, depth = 0 } = props
   const { t } = useI18n()
+  const added = () => (props.contexts ? { ...emptyLeaf(), context: props.contexts[0]!, quantifier: 'ALL' as const } : emptyLeaf())
   if (isGroup(condition)) {
     return (
       <div className="automation-group" role="group" aria-label={t(`automation.group.${condition.op}` as MessageKey)}>
@@ -51,9 +54,9 @@ export function ConditionEditor(props: Props) {
             />
           ))}
           <div className="automation-row-actions">
-            <Button variant="secondary" onClick={() => onChange({ ...condition, children: [...condition.children, emptyLeaf()] })}>{t('automation.condition.add')}</Button>
+            <Button variant="secondary" onClick={() => onChange({ ...condition, children: [...condition.children, added()] })}>{t('automation.condition.add')}</Button>
             {depth < MAX_DEPTH ? (
-              <Button variant="ghost" onClick={() => onChange({ ...condition, children: [...condition.children, { op: 'any', children: [emptyLeaf()] }] })}>{t('automation.condition.addGroup')}</Button>
+              <Button variant="ghost" onClick={() => onChange({ ...condition, children: [...condition.children, { op: 'any', children: [added()] }] })}>{t('automation.condition.addGroup')}</Button>
             ) : null}
           </div>
         </div>
@@ -71,7 +74,7 @@ export function ConditionEditor(props: Props) {
   return <LeafEditor {...props} leaf={condition} onChange={onChange} />
 }
 
-function LeafEditor({ leaf, onChange, onRemove, workspaceId, projectIds, allowChange, variables }: Props & { leaf: Leaf }) {
+function LeafEditor({ leaf, onChange, onRemove, workspaceId, projectIds, allowChange, variables, contexts }: Props & { leaf: Leaf }) {
   const { t } = useI18n()
   const spec = fieldSpec(leaf.field)
   const context: Context = leaf.context ?? 'CURRENT'
@@ -97,7 +100,7 @@ function LeafEditor({ leaf, onChange, onRemove, workspaceId, projectIds, allowCh
     <div className="automation-leaf">
       <Field label={t('automation.condition.target')}>
         <Select value={context} onChange={(event) => set({ context: event.target.value as Context, quantifier: MULTI_CONTEXTS.has(event.target.value as Context) ? (leaf.quantifier ?? 'ALL') : undefined })}>
-          {CONTEXTS.map((c) => <option key={c} value={c}>{t(`automation.context.${c}` as MessageKey)}</option>)}
+          {CONTEXTS.filter((c) => !contexts || contexts.includes(c) || c === context).map((c) => <option key={c} value={c}>{t(`automation.context.${c}` as MessageKey)}</option>)}
         </Select>
       </Field>
       {MULTI_CONTEXTS.has(context) ? (

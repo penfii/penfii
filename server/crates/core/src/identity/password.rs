@@ -102,10 +102,7 @@ fn is_weak(password: &str, email: &str) -> bool {
             rest = rest.replace(&known, "");
         }
     }
-    if rest.chars().count() < 8 {
-        return true;
-    }
-    false
+    rest.chars().count() < 8
 }
 
 /// Every character is the previous one plus or minus one (digits wrap around: `...890123...`).

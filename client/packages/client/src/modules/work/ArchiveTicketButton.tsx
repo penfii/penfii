@@ -5,8 +5,8 @@ import { api } from '../../api'
 import { Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queryKeys } from '../../queryKeys'
-import { refreshOwn } from './ownWrites'
+import { queryKeys } from '../../data/queryKeys'
+import { refreshOwn } from '../../data/ownWrites'
 
 /** "Archive" / "Unarchive" on a Ticket, shown to the Project admin. */
 export function ArchiveTicketButton({ ticketId, ticketKey, projectId, archived }: { ticketId: string; ticketKey: string; projectId: string; archived: boolean }) {
@@ -36,7 +36,7 @@ export function ArchiveTicketButton({ ticketId, ticketKey, projectId, archived }
   return (
     <>
       <Button variant="ghost" disabled={busy} onClick={() => void run()}>{archived ? t('archive.unarchive') : t('archive.button')}</Button>
-      {error ? <span className="form-error" role="alert">{t(error.key, { count: String(error.count ?? 0) })}</span> : null}
+      {error ? <span className="form-error" role="alert">{t(error.key, { count: error.count ?? 0 })}</span> : null}
       {dialog}
     </>
   )

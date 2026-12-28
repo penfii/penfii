@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
-import { queryKeys } from '../../queryKeys'
+import { queryKeys } from '../../data/queryKeys'
 import { clearProjectGone, settleProjectStop } from './projectGone'
 
 // A Project whose live feed ends with "not found" (PFI-178): another session moved it to the trash. Its own reads must not be made

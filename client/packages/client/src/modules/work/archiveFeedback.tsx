@@ -7,12 +7,12 @@ import { restoreArchived, type ArchivePlan } from './bulkLifecycle'
 export function ArchiveExcluded({ plan, count }: { plan: ArchivePlan; count: number }) {
   const { t } = useI18n()
   const reasons = [
-    plan.openChildren > 0 ? t('bulk.lifecycle.reason.openChildren', { count: String(plan.openChildren) }) : '',
-    plan.noPermission > 0 ? t('bulk.lifecycle.reason.noPermission', { count: String(plan.noPermission) }) : '',
-    plan.unfinished > 0 ? t('bulk.lifecycle.reason.unfinished', { count: String(plan.unfinished) }) : '',
+    plan.openChildren > 0 ? t('bulk.lifecycle.reason.openChildren', { count: plan.openChildren }) : '',
+    plan.noPermission > 0 ? t('bulk.lifecycle.reason.noPermission', { count: plan.noPermission }) : '',
+    plan.unfinished > 0 ? t('bulk.lifecycle.reason.unfinished', { count: plan.unfinished }) : '',
   ].filter(Boolean)
   if (count === 0 || reasons.length === 0) return null
-  return <p className="bulk-excluded" role="note">{t('bulk.lifecycle.excluded', { count: String(count - plan.ids.length), reasons: reasons.join(', ') })}</p>
+  return <p className="bulk-excluded" role="note">{t('bulk.lifecycle.excluded', { count: count - plan.ids.length, reasons: reasons.join(', ') })}</p>
 }
 
 /**
@@ -23,13 +23,13 @@ export function announceArchived(t: ReturnType<typeof useI18n>['t'], outcome: Bu
   const archived = outcome.items.filter((item) => item.ok).map((item) => item.ticketId)
   if (archived.length === 0 || outcome.failed > 0) return
   notify({
-    message: t('bulk.lifecycle.archiveDone', { total: String(outcome.total) }),
+    message: t('bulk.lifecycle.archiveDone', { total: outcome.total }),
     action: {
       label: t('notice.undo'),
       run: () => void restoreArchived(archived).then(({ ok, failed }) => {
         onUndone(ok)
-        if (failed === 0) notify({ message: t('bulk.lifecycle.unarchived', { count: String(ok) }) })
-        else notify({ kind: 'error', message: t('bulk.lifecycle.unarchivePartial', { total: String(archived.length), ok: String(ok), failed: String(failed) }) })
+        if (failed === 0) notify({ message: t('bulk.lifecycle.unarchived', { count: ok }) })
+        else notify({ kind: 'error', message: t('bulk.lifecycle.unarchivePartial', { total: archived.length, ok: ok, failed: failed }) })
       }),
     },
   })

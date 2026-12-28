@@ -2,6 +2,8 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import { useQueryClient } from '@tanstack/react-query'
 import type { ConversationChange, Message } from '@penfii/contracts'
 import { isApiError, isNotFound, newIdempotencyKey } from '@penfii/api-client'
+import { readUntilAnswered } from '../../realtime/retryRead'
+import { LoadFailed } from './LoadFailed'
 import { api } from '../../api'
 import { dayLabel } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -26,7 +28,7 @@ import { useAutoRead } from './useAutoRead'
 import { applyCounts } from '../attention/spaceCounts'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { continuesGroup } from './group'
-import { centerMessage, focusRow, revealMessage, startAtMessage, useFollowScroll, useKeepPlace } from './scroll'
+import { centerMessage, focusRow, revealMessage, startAtMessage, useFollowScroll, useKeepPlace, useShowOwnSend } from './scroll'
 import { useChatDensity } from './chatPreferences'
 import { useVisibleSeqs } from './useVisibleSeqs'
 import { useShown } from './useShown'
@@ -61,6 +63,7 @@ export function Timeline({
   activeThreadId = null,
   attempt,
   onRetry,
+  onMessages,
   onNotFound,
   targetMessageId = null,
   onLeaveTarget,
@@ -82,6 +85,8 @@ export function Timeline({
   activeThreadId?: string | null
   attempt: OutboundAttempt | null
   onRetry: () => void
+  /** Told what is on screen, each time it changes. */
+  onMessages?: (messages: Message[]) => void
   onNotFound: () => void
   /** A message to open in place (from a link aimed at it); a reply opens around its thread root. */
   targetMessageId?: string | null
@@ -99,6 +104,7 @@ export function Timeline({
   const onNotFoundRef = useRef(onNotFound)
   onNotFoundRef.current = onNotFound
   const [messages, setMessages] = useState<Message[]>([])
+  useEffect(() => { onMessages?.(messages) }, [messages, onMessages])
   const messagesRef = useRef<Message[]>([])
   messagesRef.current = messages
   const [hasOlder, setHasOlder] = useState(false)
@@ -120,6 +126,11 @@ export function Timeline({
   onLeaveTargetRef.current = onLeaveTarget
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [historyAttempt, setHistoryAttempt] = useState(0)
+  /** The person pressed retry: what follows takes the keyboard, the messages or the button again. */
+  const pressedRetry = useRef(false)
+  const abortReads = useRef(new AbortController())
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   // L29: the way back to the first unread message is offered only while its line is out of view above.
   const [unreadLine, setUnreadLine] = useState<HTMLElement | null>(null)
@@ -153,6 +164,7 @@ export function Timeline({
   const follow = useFollowScroll(scrollRoot, messages.length, conversationId)
   const followRef = useRef(follow)
   followRef.current = follow
+  useShowOwnSend(follow, conversationId, attempt?.phase)
   // Switching the chat density changes every row's height: the reader stays on the message they were reading.
   useKeepPlace(scrollRoot, useChatDensity()[0])
 
@@ -204,8 +216,9 @@ export function Timeline({
 
   const applyBatch = useCallback((batch: readonly ConversationChange[], gen: number) => {
     if (batch.length === 0 || gen !== loadGeneration.current) return Promise.resolve()
-    return (async () => {
-      try {
+    const { signal } = abortReads.current
+    // The whole batch is done again until it has been read: the chain keeps the batches behind it in order.
+    return readUntilAnswered(async () => {
         if (hasNewerRef.current) {
           // An older stretch is open: only the messages on screen are refreshed; new ones wait for the way back to the latest.
           const loaded = messagesRef.current
@@ -238,10 +251,9 @@ export function Timeline({
         if (gen !== loadGeneration.current) return
         const incoming = dedupeMessages([...fetched, ...extra])
         setMessages((current) => mergeMessages(current, incoming))
-      } catch (caught) {
-        if (isNotFound(caught)) onNotFoundRef.current()
-      }
-    })()
+    }, signal).catch((caught: unknown) => {
+      if (!signal.aborted && isNotFound(caught)) onNotFoundRef.current()
+    })
   }, [conversationId])
 
   const schedule = useCallback((batch: readonly ConversationChange[]) => {
@@ -251,6 +263,9 @@ export function Timeline({
 
   useEffect(() => {
     const gen = ++loadGeneration.current
+    abortReads.current.abort()
+    const abort = new AbortController()
+    abortReads.current = abort
     historyReady.current = false
     olderRequested.current = null
     newerRequested.current = null
@@ -263,14 +278,15 @@ export function Timeline({
     setUnreadLineId(null)
     setLoading(true)
     setError(null)
+    setLoadFailed(false)
     const conversation = live.snapshot
     if (live.snapshotError) {
       if (isNotFound(live.snapshotError)) onNotFoundRef.current()
-      else setError(errorText(live.snapshotError, t('error.generic'), t('error.dbUnavailable')))
+      else setLoadFailed(true)
       setLoading(false)
-      return
+      return () => abort.abort()
     }
-    if (!conversation || conversation.id !== conversationId) return
+    if (!conversation || conversation.id !== conversationId) return () => abort.abort()
     let cancelled = false
     const requestEpoch = snapshotEpoch.current
     setTitle(conversation.title)
@@ -289,10 +305,16 @@ export function Timeline({
       : conversation.readThroughSeq != null
         ? { fromSeq: conversation.readThroughSeq + 1, manual: false, userId: currentUserId }
         : null
-    void openTimeline(conversationId, targetMessageId, unreadStart)
+    const failed = () => {
+      if (gen !== loadGeneration.current) return
+      setLoadFailed(true)
+      setLoading(false)
+    }
+    void readUntilAnswered(() => openTimeline(conversationId, targetMessageId, unreadStart), abort.signal, failed)
       .then((opened) => {
         if (cancelled || gen !== loadGeneration.current) return
         const loaded = opened.messages
+        setLoadFailed(false)
         setMessages((current) => (requestEpoch === snapshotEpoch.current ? loaded : mergeMessages(current, loaded)))
         setHasOlder(opened.hasOlder)
         setHasNewer(opened.hasNewer)
@@ -313,13 +335,29 @@ export function Timeline({
       .catch((caught: unknown) => {
         if (cancelled || gen !== loadGeneration.current) return
         if (isNotFound(caught)) onNotFoundRef.current()
-        else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
-        setLoading(false)
+        else failed()
       })
     return () => {
       cancelled = true
+      abort.abort()
     }
-  }, [conversationId, currentUserId, live.snapshot, live.snapshotError, schedule, setHasNewer, t, targetMessageId])
+  }, [conversationId, currentUserId, historyAttempt, live.snapshot, live.snapshotError, schedule, setHasNewer, t, targetMessageId])
+
+  // After the person's own retry the focus goes to the messages, once they are there.
+  useEffect(() => {
+    if (!pressedRetry.current || loading || loadFailed || !scrollRoot) return
+    pressedRetry.current = false
+    const last = messagesRef.current[messagesRef.current.length - 1]
+    if (last) focusRow(scrollRoot, last.id)
+  }, [loading, loadFailed, messages, scrollRoot])
+
+  function retryLoad() {
+    pressedRetry.current = true
+    setLoadFailed(false)
+    setLoading(true)
+    if (live.snapshot) setHistoryAttempt((count) => count + 1)
+    else live.retrySnapshot()
+  }
 
   useEffect(() => {
     if (!historyReady.current) return
@@ -336,14 +374,14 @@ export function Timeline({
     // An older stretch that is open is not joined to the newest page (that would leave a gap in the list).
     if (live.resyncCount === 0 || !historyReady.current || hasNewerRef.current) return
     const gen = loadGeneration.current
-    void api
-      .listMessages(conversationId, { limit: 50 })
+    const { signal } = abortReads.current
+    void readUntilAnswered(() => api.listMessages(conversationId, { limit: 50 }), signal)
       .then((page) => {
         if (gen !== loadGeneration.current) return
         setMessages((current) => mergeMessages(current, page))
       })
       .catch((caught: unknown) => {
-        if (isNotFound(caught)) onNotFoundRef.current()
+        if (!signal.aborted && isNotFound(caught)) onNotFoundRef.current()
       })
   }, [conversationId, live.resyncCount])
 
@@ -488,7 +526,7 @@ export function Timeline({
         onNotFound()
         return
       }
-      if (isApiError(caught)) setError(caught.message)
+      if (isApiError(caught)) setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
     })
   }
 
@@ -528,7 +566,8 @@ export function Timeline({
           <PageSentinel key={messages[0]?.id} root={scrollRoot} onReach={reachTop} />
         ) : null}
         {loading ? <p>{t('loading')}</p> : null}
-        {!loading && messages.length === 0 ? <p>{t('timeline.empty')}</p> : null}
+        {loadFailed && !loading ? <LoadFailed refocus={pressedRetry.current} onRetry={retryLoad} /> : null}
+        {!loading && !loadFailed && messages.length === 0 ? <p>{t('timeline.empty')}</p> : null}
         {messages.map((message, index) => {
           const day = dayLabel(message.createdAt, locale)
           const separator = day && day !== previousDay
@@ -574,7 +613,7 @@ export function Timeline({
         </button>
       ) : follow.pending > 0 ? (
         <button type="button" className="jump-latest" onClick={follow.jump}>
-          {t('timeline.newerBelow', { count: String(follow.pending) })}
+          {t('timeline.newerBelow', { count: follow.pending })}
         </button>
       ) : null}
       {error ? <p className="form-error">{error}</p> : null}

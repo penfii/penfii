@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
+import { queryKeys } from '../../data/queryKeys'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -128,6 +129,45 @@ describe('signing out with unsent writing kept in this browser (M62)', () => {
     expect(logout).toHaveBeenCalledTimes(1)
     expect(localStorage.getItem('penfii.doc.editDraft.v2:u1:d1:tabA')).toBeNull()
     expect(localStorage.getItem('penfii.signedOut')).not.toBeNull()
+  })
+})
+
+// UI-2: failed and unanswered sends are lost with a sign-out too.
+describe('signing out with messages not sent', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    completeUserSessionClear(new QueryClient())
+    adoptUser('u1')
+    sessionStorage.clear()
+    localStorage.clear()
+  })
+
+  const kept = (...targets: string[]) => sessionStorage.setItem('penfii.outbox.v1:u1', JSON.stringify(targets.map((target) => (
+    { target, text: 'not sent', idempotencyKey: target, keys: [], fileIds: [] }
+  ))))
+  const signedIn = () => {
+    adoptUser('u1')
+    const client = new QueryClient()
+    client.setQueryData(queryKeys.me, { id: 'u1' })
+    return client
+  }
+
+  it.each([[false], [true]])('counts them in the question (with drafts too: %s)', async (drafts) => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue(undefined)
+    const client = signedIn()
+    kept('u1/w/c/', 'u1/w/c/root')
+    if (drafts) localStorage.setItem('penfii.ticketDraft.v1:u1:w:p:project', '{}')
+    mount(client)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('Messages that failed or are not answered yet: 2.')
+    expect(dialog.textContent?.includes('1 new ticket(s)')).toBe(drafts)
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
+    expect(logout).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove and sign out' }))
+    expect(await screen.findByText('sign-in page')).toBeTruthy()
+    expect(sessionStorage.getItem('penfii.outbox.v1:u1')).toBeNull()
   })
 })
 

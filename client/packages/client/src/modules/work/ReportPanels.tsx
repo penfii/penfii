@@ -3,10 +3,11 @@ import type { BurndownPoint, EstimateUnit, ReportAmount, Sprint, SprintReport, V
 import { formatStamp } from '../../format'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { ChartScroll } from '../../ui/ChartScroll'
 import { useChartScale } from '../../ui/chartScale'
 import { useTicketPanel } from './panelParam'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -19,8 +20,8 @@ export function amountText(amount: ReportAmount, unit: EstimateUnit | undefined,
 function AmountNotes({ amount }: { amount: ReportAmount }) {
   const { t } = useI18n()
   const notes = [
-    amount.unestimated > 0 ? t('report.note.unestimated', { count: String(amount.unestimated) }) : '',
-    amount.otherUnit > 0 ? t('report.note.otherUnit', { count: String(amount.otherUnit) }) : '',
+    amount.unestimated > 0 ? t('report.note.unestimated', { count: amount.unestimated }) : '',
+    amount.otherUnit > 0 ? t('report.note.otherUnit', { count: amount.otherUnit }) : '',
   ].filter(Boolean)
   return <dd className="report-notes">{notes.length > 0 ? notes.join(' · ') : t('report.note.none')}</dd>
 }
@@ -195,7 +196,7 @@ export function SprintReportPanel({ sprint }: { sprint: Sprint }) {
   const { t, locale } = useI18n()
   const report = useQuery(queries.sprintReport(sprint.id))
   if (report.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (report.isError) return <p className="board-error" role="alert">{t('report.loadError')}</p>
+  if (lostRead(report) || !report.data) return <QueryError query={report} message={t('report.loadError')} compact />
   const data = report.data
   if (!data.availability.available) {
     // A Sprint that never started has nothing to say; one that started before baselines did says why.
@@ -239,7 +240,7 @@ export function SprintReportPanel({ sprint }: { sprint: Sprint }) {
           <div>
             <dt>{t('report.figure.remaining')}</dt>
             <dd>{amountText(remaining, unit, t)}</dd>
-            <dd className="report-notes">{t('report.tasks', { count: String(remaining.tasks) })}</dd>
+            <dd className="report-notes">{t('report.tasks', { count: remaining.tasks })}</dd>
           </div>
         </dl>
       ) : null}
@@ -307,7 +308,7 @@ export function SprintSummaryStrip({ sprint }: { sprint: Sprint }) {
         plan: amountText(data.startPlan, unit, t),
         done: amountText(data.completed, unit, t),
         remaining: amountText(data.remaining, unit, t),
-        changes: String(data.changes.length),
+        changes: data.changes.length,
       })}
     </p>
   )
@@ -318,7 +319,7 @@ export function VelocityPanel({ projectId }: { projectId: string }) {
   const { t } = useI18n()
   const velocity = useQuery(queries.projectVelocity(projectId))
   if (velocity.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (velocity.isError) return <p className="board-error" role="alert">{t('velocity.loadError')}</p>
+  if (lostRead(velocity) || !velocity.data) return <QueryError query={velocity} message={t('velocity.loadError')} compact />
   const data = velocity.data
   const included = data.sprints.filter((entry) => entry.included).reverse()
   const left = data.sprints.filter((entry) => !entry.included)
@@ -330,7 +331,7 @@ export function VelocityPanel({ projectId }: { projectId: string }) {
       {included.length > 0 && data.unit ? (
         <>
           <p className="hint">{t('velocity.lead', { unit: t(`velocity.unit.${data.unit}`) })} · {t('velocity.average', { value: amountText({ value: String(velocityAverage(included) ?? 0), tasks: included.length, unestimated: 0, otherUnit: 0 }, data.unit, t) })} · {t('report.scope')}</p>
-          <VelocityBars entries={included} label={t('velocity.chart', { count: String(included.length) })} />
+          <VelocityBars entries={included} label={t('velocity.chart', { count: included.length })} />
           <table className="record-table report-table">
             <thead>
               <tr>
@@ -378,7 +379,7 @@ function StatusSummaryBody({ projectId }: { projectId: string }) {
   const { t, locale } = useI18n()
   const summary = useQuery(queries.projectStatusSummary(projectId))
   if (summary.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (summary.isError) return <p className="board-error" role="alert">{t('status.loadError')}</p>
+  if (lostRead(summary) || !summary.data) return <QueryError query={summary} message={t('status.loadError')} compact />
   const { distribution, blocked, dueSoon, today, dueWithinDays } = summary.data
   return (
     <section className="status-summary" aria-label={t('status.title')}>
@@ -386,13 +387,13 @@ function StatusSummaryBody({ projectId }: { projectId: string }) {
       <div className="metric-row">
         <article className="metric">
           <span>{t('status.distribution')}</span>
-          <strong>{t('status.total', { count: String(distribution.total) })}</strong>
+          <strong>{t('status.total', { count: distribution.total })}</strong>
           <small>
             {[
-              t('status.notStarted', { count: String(distribution.notStarted) }),
-              t('status.inProgress', { count: String(distribution.inProgress) }),
-              t('status.done', { count: String(distribution.done) }),
-              t('status.canceled', { count: String(distribution.canceled) }),
+              t('status.notStarted', { count: distribution.notStarted }),
+              t('status.inProgress', { count: distribution.inProgress }),
+              t('status.done', { count: distribution.done }),
+              t('status.canceled', { count: distribution.canceled }),
             ].join(' · ')}
           </small>
         </article>

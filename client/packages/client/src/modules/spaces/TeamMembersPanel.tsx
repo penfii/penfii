@@ -5,13 +5,14 @@ import type { TeamMember, TeamRole, WorkspacePerson } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { queryKeys } from '../../queryKeys'
-import { queries } from '../../queries'
+import { queryKeys } from '../../data/queryKeys'
+import { queries } from '../../data/queries'
 import { AddImpact } from './AddImpact'
 import { useAdminAction } from '../admin/useAdminAction'
 import { PersonButton } from '../people/PersonButton'
 import { PersonPicker } from './PersonPicker'
 import { refreshTeamData } from './teamState'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 export const TEAM_ROLES: TeamRole[] = ['MANAGER', 'MEMBER']
 
@@ -64,7 +65,7 @@ export function TeamMembersPanel({
       return
     }
     setNotice(null)
-    if (!(await confirm({ title: t('batch.removeTitle', { count: String(rows.length) }), body: t('batch.removeBody'), confirmLabel: t('batch.remove') }))) return
+    if (!(await confirm({ title: t('batch.removeTitle', { count: rows.length }), body: t('batch.removeBody'), confirmLabel: t('batch.remove') }))) return
     const lines: Array<{ name: string; text: string }> = []
     for (const member of rows) {
       try {
@@ -79,7 +80,7 @@ export function TeamMembersPanel({
     await refresh()
   }
   if (members.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (members.isError) return <p className="form-error" role="alert">{t('error.generic')}</p>
+  if (lostRead(members) || !members.data) return <QueryError query={members} message={t('error.generic')} compact />
   const needle = search.trim().toLowerCase()
   const shown = members.data.filter((member) => needle === '' || member.displayName.toLowerCase().includes(needle) || member.email.toLowerCase().includes(needle))
   return (
@@ -87,7 +88,8 @@ export function TeamMembersPanel({
       <h4 id={`team-members-${teamId}`}>{t('admin.teams.membersTitle')}</h4>
       <p className="hint">{t('admin.teams.accessHint')}</p>
       <p className="hint">{t('teams.rosterHint')}</p>
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {/* Somebody else's change is not a failure of this one: the yellow note of board E4. */}
+      {error ? <p className={error === t('conflict.reloaded') ? 'conflict' : 'form-error'} role="alert">{error}</p> : null}
       {archived ? <p className="hint">{t('teams.archived.noMembers')}</p> : null}
       <label className="field team-roster-search">
         <span>{t('teamPage.search')}</span>
@@ -95,7 +97,7 @@ export function TeamMembersPanel({
       </label>
       {editable && picked.size > 0 ? (
         <div className="batch-bar" role="group" aria-label={t('batch.remove')}>
-          <span>{t('batch.selected', { count: String(picked.size) })}</span>
+          <span>{t('batch.selected', { count: picked.size })}</span>
           <Button type="button" variant="secondary" onClick={() => setPicked(new Set())}>{t('batch.clear')}</Button>
           <Button type="button" variant="danger" disabled={busy} onClick={() => void removePicked()}>{t('batch.remove')}</Button>
         </div>
@@ -141,7 +143,7 @@ export function TeamMembersPanel({
                       />
                     </td>
                   ) : null}
-                  <td data-label={t('admin.members.name')}>
+                  <td className="cell-names" data-label={t('admin.members.name')}>
                     {known ? <PersonButton workspaceId={workspaceId} person={person ?? rosterPerson(member)} /> : member.displayName}
                   </td>
                   <td className="cell-nowrap" data-label={t('teamPage.col.teamRole')}>
@@ -153,14 +155,14 @@ export function TeamMembersPanel({
                         holdChosen
                         onChoose={(next) => {
                           const role = next as TeamRole
-                          void perform(() => api.addTeamMember(workspaceId, teamId, member.userId, role), refresh)
+                          void perform(() => api.addTeamMember(workspaceId, teamId, member.userId, role, member.role as TeamRole), refresh)
                         }}
                       >
                         {TEAM_ROLES.map((role) => <option key={role} value={role}>{t(`team.role.${role}`)}</option>)}
                       </ChosenSelect>
                     ) : t(`team.role.${member.role as TeamRole}`)}
                   </td>
-                  <td data-label={t('teamPage.col.other')}>{known ? (others.length > 0 ? others.map((team) => team.name).join(', ') : t('teamPage.none')) : t('loading')}</td>
+                  <td className="cell-names" data-label={t('teamPage.col.other')}>{known ? (others.length > 0 ? others.map((team) => team.name).join(', ') : t('teamPage.none')) : t('loading')}</td>
                   {showWorkspaceRole ? <td className="cell-nowrap" data-label={t('teamPage.col.workspaceRole')}>{known ? (person ? t(`admin.role.${person.role as 'OWNER' | 'ADMIN' | 'MEMBER'}`) : t('teamPage.none')) : t('loading')}</td> : null}
                   {editable ? (
                     <td>
@@ -182,7 +184,7 @@ export function TeamMembersPanel({
           taken={inTeam}
           label={t('teamPage.addMembers')}
           preferUnaffiliated
-          onPick={(person) => void perform(() => api.addTeamMember(workspaceId, teamId, person.id, 'MEMBER'), refresh)}
+          onPick={(person) => void perform(() => api.addTeamMember(workspaceId, teamId, person.id, 'MEMBER', null), refresh)}
         />
       ) : null}
       {dialog}

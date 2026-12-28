@@ -1,6 +1,7 @@
 //! Project workflow, Ticket, revision, activity and basic Board operations.
 
 mod activity;
+pub(crate) use activity::client_names;
 pub mod automation_hooks;
 mod board;
 mod changes;
@@ -10,13 +11,22 @@ mod copy;
 pub mod label_groups;
 pub mod mirror;
 mod move_project;
+pub mod plan_fields;
 mod restore;
 mod states;
 mod templates;
+pub mod ticket_fields;
+pub mod ticket_files;
+pub mod ticket_key;
+pub mod ticket_lifecycle;
+mod ticket_lists;
+pub mod ticket_watchers;
 mod tickets;
 pub mod transition;
 pub mod transition_options;
 pub mod transition_rules;
+pub mod work_history;
+pub mod work_live;
 pub mod workflow_definition;
 
 pub use activity::{activity, revision_detail, revisions, ticket_activity};
@@ -26,10 +36,11 @@ pub use board::{
     project_ticket_types, ticket_announceable, ticket_change_visible, ticket_readable,
 };
 pub use changes::{ProjectChange, ProjectChanges, project_changes_since};
-pub(crate) use changes::{project_change, record_change, record_status_category};
+pub(crate) use changes::{project_change, record_change, record_status_category, unchanged_values};
 pub(crate) use comments::comment_change;
 pub use comments::{
-    comments, create_comment, delete_comment, edit_comment, edit_comment_versioned,
+    comments, create_comment, delete_comment, delete_comment_reporting, edit_comment,
+    edit_comment_versioned,
 };
 pub(crate) use copy::readable_copy_source;
 pub use copy::{CopyInclude, CopyInput, CopyResult, Excluded, copy_ticket};
@@ -42,6 +53,7 @@ pub use templates::{
     MAX_TEMPLATES_PER_PROJECT, TemplateInput, TemplateUpdate, create_template, delete_template,
     get_template, list_templates, update_template,
 };
+pub(crate) use tickets::load_event_ticket;
 pub use tickets::{
     AssigneeProblem, TicketInput, TicketUpdate, assignee_problem, change_status,
     check_system_rules, children, create_ticket, get_ticket, move_ticket, move_ticket_with,
@@ -63,7 +75,6 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::error::CoreError;
-use crate::plan_fields;
 use crate::planning;
 use crate::project_role::{channel_allowed, require_project_role};
 
@@ -338,6 +349,8 @@ struct ReadAccess {
     role: String,
     channel_id: Option<Uuid>,
     live: bool,
+    /// The Project takes writes: neither archived nor in the trash.
+    project_open: bool,
 }
 
 /// Read boundary shared by comments, children, Activity and History. A Ticket in the trash (or purged)
@@ -349,7 +362,9 @@ async fn read_access(
     ticket_id: Uuid,
 ) -> Result<ReadAccess, CoreError> {
     let row = sqlx::query(
-        "SELECT project_id,channel_id,(archived_at IS NULL) AS live FROM penfii.tickets WHERE id=$1 AND trashed_at IS NULL AND purged_at IS NULL",
+        "SELECT t.project_id,t.channel_id,(t.archived_at IS NULL) AS live,(p.archived_at IS NULL AND p.trashed_at IS NULL) AS project_open
+           FROM penfii.tickets t JOIN penfii.projects p ON p.id=t.project_id
+          WHERE t.id=$1 AND t.trashed_at IS NULL AND t.purged_at IS NULL",
     )
     .bind(ticket_id)
     .fetch_optional(&mut *conn)
@@ -366,5 +381,6 @@ async fn read_access(
         role,
         channel_id,
         live: row.try_get("live")?,
+        project_open: row.try_get("project_open")?,
     })
 }

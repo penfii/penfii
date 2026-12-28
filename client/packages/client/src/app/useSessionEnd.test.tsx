@@ -69,7 +69,7 @@ describe('the end of a session in this tab (M53, M62)', () => {
     expect(await screen.findByText('sign-in page')).toBeTruthy()
     expect(signedOutNotice()).toBe(true)
     expect(sessionExpired()).toBe(false)
-    expect(keptDrafts()).toEqual({ docs: 0, tickets: 0, comments: 0 })
+    expect(keptDrafts()).toEqual({ docs: 0, tickets: 0, comments: 0, messages: 0, descriptions: 0, fields: 0 })
   })
 
   it('the sign-in page does not walk back in while the other tab\'s sign-out is still on its way to the server', async () => {
@@ -90,7 +90,7 @@ describe('the end of a session in this tab (M53, M62)', () => {
     expect(await screen.findByText('sign-in page')).toBeTruthy()
     expect(sessionExpired()).toBe(true)
     expect(signedOutNotice()).toBe(false)
-    expect(keptDrafts()).toEqual({ docs: 1, tickets: 0, comments: 1 })
+    expect(keptDrafts()).toEqual({ docs: 1, tickets: 0, comments: 1, messages: 0, descriptions: 0, fields: 0 })
   })
 
   it('a browser that never had a session is sent to the plain sign-in page, not told its session expired (PFI-177)', async () => {
@@ -121,13 +121,13 @@ describe('the next person on this browser (M62)', () => {
     localStorage.setItem('penfii.commentDraft.v2:u1:ticket:t9:tabC', '{"v":2}')
     localStorage.removeItem('penfii.lastUserId')
     adoptUser('u2')
-    expect(keptDrafts()).toEqual({ docs: 0, tickets: 0, comments: 0 })
+    expect(keptDrafts()).toEqual({ docs: 0, tickets: 0, comments: 0, messages: 0, descriptions: 0, fields: 0 })
     expect(localStorage.getItem('penfii.signedOut')).toBeNull()
   })
 
   it('the same person after an expiry finds their text', () => {
     adoptUser('u1')
-    expect(keptDrafts()).toEqual({ docs: 1, tickets: 0, comments: 1 })
+    expect(keptDrafts()).toEqual({ docs: 1, tickets: 0, comments: 1, messages: 0, descriptions: 0, fields: 0 })
   })
 })
 

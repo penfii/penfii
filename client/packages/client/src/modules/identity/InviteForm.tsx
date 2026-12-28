@@ -12,12 +12,13 @@ import { useSession } from './useSession'
 import { useReauth } from './reauth'
 import { JoinedCard } from './InviteJoined'
 import { ProviderButtons, useAuthRedirectError } from './ProviderButtons'
-import { queries } from '../../queries'
+import { queries } from '../../data/queries'
 import { Button } from '../../design/ui'
 import { holdUserReads, purgeUserStorage } from '../../app/userBoundary'
 import { signOutOfServer } from '../push/pushDevice'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { LABEL_MAX } from '../../ui/labelRule'
+import { QueryError, lostRead } from '../../ui/QueryError'
 
 /**
  * A link that opens no invitation: it ran out, was cancelled, was replaced by a newer link, or is not
@@ -56,8 +57,8 @@ export function InviteForm({ token }: { token: string }) {
   }, [signedIn])
 
   if (preview.isPending || session.isPending) return <p className="center-note">{t('loading')}</p>
-  if (preview.isError) {
-    return isApiError(preview.error) && preview.error.status === 404 ? <InviteUnusable /> : <p className="center-note">{t('error.generic')}</p>
+  if (lostRead(preview) || !preview.data) {
+    return isApiError(preview.error) && preview.error.status === 404 ? <InviteUnusable /> : <QueryError query={preview} />
   }
   const invitation = preview.data
   const forAccount = signedIn?.email.toLowerCase() === invitation.email.toLowerCase()
