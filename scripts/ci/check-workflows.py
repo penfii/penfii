@@ -42,7 +42,7 @@ PINS = {
         'docker/install/compose.yaml': r'image: pgsty/silo:(\S+)',
     },
     'OpenSearch': {
-        'docker/opensearch/Dockerfile': r'FROM opensearchproject/opensearch:(\S+)',
+        'docker/opensearch/Dockerfile': r'FROM opensearchproject/opensearch:([^\s@]+)',
         'server/Makefile': r'penfii-opensearch:(\S+)',
     },
     'Rust': {

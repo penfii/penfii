@@ -316,7 +316,7 @@ async fn an_event_filter_counts_today_in_the_rules_time_zone(pool: PgPool) {
         .unwrap();
     // A zone whose date is not UTC's at this hour: 14 hours ahead, or 12 hours behind. A Ticket due on the UTC day
     // is then overdue only in the first, and one due the day before is overdue in UTC but not in the second.
-    let (zone, due, overdue_there) = if (11..23).contains(&hour) {
+    let (zone, due, overdue_there) = if hour >= 11 {
         ("Pacific/Kiritimati", utc_today, true)
     } else {
         ("Etc/GMT+12", utc_today.pred_opt().unwrap(), false)
