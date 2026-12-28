@@ -14,17 +14,18 @@ Follow [From v0.7.2 to v0.8.0](docs/self-hosting.md#from-v072-to-v080); this upg
 - **Some automation rules act differently from their first run**, without a new approval: conditions that 0.7.2 judged on an empty Ticket are now judged on the Ticket, and three triggers that never fired now do, so rules that did nothing start to act and some that acted stop. [Look before you upgrade](docs/self-hosting.md#automation-rules-that-will-act-differently).
 - **Deleting a message now deletes its files**, and this cannot be undone. Files of messages deleted before 0.8.0 stay as they were.
 - **No new setting is required.** Optional: `PENFII_HTTP_USER_CONCURRENCY` (default `8`) and `PENFII_BACKUP_MAX_AGE_HOURS` (default `48`). The Compose files open an operator port inside their network and do not publish it; do not publish or proxy it in your own files.
-- **Erase what earlier releases left behind:** `admin-cli scrub-erased` counts the copies of permanently deleted content, `scrub-erased --apply` removes them.
+- **Erase what earlier releases left behind:** `admin-cli scrub-erased` counts the copies of permanently deleted content, `scrub-erased --apply` removes them for good: take a backup and review the counts first. Backups made before still hold the copies.
 - **A restore signs everybody out:** `scripts/restore.sh` ends every session (`admin-cli end-sessions`), so that no open tab goes on showing what the restore removed; `--keep-sessions` for a move with nothing lost. Web Push goes off with the sessions: each person turns it on again in each browser.
 - **Restores now ask about erasures:** keep a current `admin-cli erasures export` apart from the backups; `scripts/restore.sh` needs `--erasures FILE` or `--no-erasures`.
 - **External sign-in:** so that confirming through a provider keeps working for people who have a password, turn on *Session age claims* in the Google console or add the `auth_time` optional claim in Microsoft ([Configuration](docs/configuration.md#confirming-again-through-a-provider)). GitHub cannot be used for that.
 - **Ask people to reload every open Penfii tab.** A tab of 0.7.2 still overwrites settings that someone else changed, deletes a message's files without saying so, and a push subscription made before the upgrade belongs to its sign-in only after the app has been opened once in that browser.
-- **Going back is a restore, never a downgrade:** never start 0.7.2 on the upgraded volumes. What was permanently deleted under 0.8.0 comes back with the old backup.
+- **Going back is a restore, never a downgrade:** never start 0.7.2 on the upgraded volumes. Its `db-setup` stops there, but its core-api started by itself would run and accept writes. What was permanently deleted under 0.8.0 comes back with the old backup.
 
 ### Supported platforms and known limitations
 
 - Supported installations and upgrade paths are in [Self-hosting](docs/self-hosting.md#what-is-supported): `linux/amd64` with the bundled Compose files only.
 - The web app is tested with Chromium, Firefox and WebKit (Playwright) on desktop and phone sizes. Push delivery on real phones, Safari on an iPhone or iPad, Korean input with a real input method, screen readers and real Google, Microsoft or GitHub accounts were not tested for this release.
+- **Many accounts writing to one Project at the same moment are slower than in 0.7.2:** about 0.81 times as many writes with 20 accounts writing without a pause. The cause is not known yet.
 - See [Known limitations](docs/known-limitations.md) for the full list.
 
 ### Changed (API and MCP clients: read this)
@@ -171,7 +172,7 @@ Follow [From v0.7.2 to v0.8.0](docs/self-hosting.md#from-v072-to-v080); this upg
 - **What is read at the moment your access ends, or a Ticket moves, no longer includes what came after it** (also in 0.7.2).
   Each of these answers from one state of the data now: messages, threads and a conversation's changes; Tickets with their
   comments, history, sub-tickets and dependencies; Doc comments, templates and places that refer to a Doc; planning, Sprint
-  results and reports; automation rules and runs; the Inbox.
+  results and reports; automation rules and runs; the Inbox. A few single reads still check first and read after (PFI-306).
 - **Permanent deletion also erases the copies** kept in notifications, automation history, drafts and stored responses, and a restore can erase them again (PFI-232).
 - Signing out or ending a device's session also stops its push notifications, and a sign-out made offline is finished when the network returns (PFI-254).
 - **Confirming who you are through a provider** needs proof of a new sign-in for an account with a password; GitHub is not offered for it. A provider sign-in without that proof no longer counts as a recent one for such an account (PFI-282).
@@ -855,7 +856,7 @@ Sign-in and Docs release: *Keep me signed in* and other sign-in conveniences, Do
 ### Upgrading from 0.4.1 (or 0.4.0, 0.3.1, 0.3.0, 0.2.2, 0.2.1, 0.2.0)
 
 - Nothing has to be changed. Back up first, then check out `v0.5.0` and run `docker compose up -d --build` with the same `docker/.env`; an installation from the v0.4.1 release ZIP unpacks the v0.5.0 ZIP and follows its *Upgrade* steps (the same `.env`, `docker compose down` without `-v` in the old directory, `pull` and `up -d` in the new one). See [Self-hosting](docs/self-hosting.md#from-v041-to-v050). Coming from 0.4.0 or older, follow the 0.4.1 and 0.4.0 sections below as well.
-- `db-setup` applies one migration, `0004_after_v0_4_1.sql`, in one transaction: added columns only, existing rows keep their behaviour and signed-in people stay signed in. There is no down migration: v0.4.1 refuses to start on the upgraded database, so going back means restoring the backup.
+- `db-setup` applies one migration, `0004_after_v0_4_1.sql`, in one transaction: added columns only, existing rows keep their behaviour and signed-in people stay signed in. There is no down migration: v0.4.1's `db-setup` stops on the upgraded database, so going back means restoring the backup.
 - The new `PENFII_LONG_SESSION_*` settings are optional (defaults: on, 30 days, 7 days without activity).
 - The OpenSearch image is rebuilt without the plugins Penfii does not use (see *Security*); the data volume is compatible and is kept.
 

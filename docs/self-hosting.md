@@ -479,9 +479,19 @@ docker compose up -d --build
 3. In the new ZIP's directory, with the same project name and `.env`: `docker compose pull`, then `docker compose up -d --wait --wait-timeout 900`.
 4. Before people use it: `docker compose logs db-setup` shows the three `collation:` lines, and `docker compose run --rm --no-deps admin-cli doctor` shows `collation` `OK`. Sign in, search, and look at a list sorted by name.
 
+**If `db-setup` stops with `the unique index <name> holds duplicate values`,** the database already held the same value twice, and no data was changed. Keep core-api stopped, and do not start v0.7.2 on this volume: some indexes may already be rebuilt. The backup is no way out, because its restore stops at the same index (a [rehearsal](#restore-rehearsal) before the upgrade finds this early). Remove the duplicates in the database that is running, `docker compose exec postgres psql -U penfii -d penfii`:
+
+```sql
+SELECT pg_get_indexdef('penfii.<name>'::regclass);   -- its table, columns and condition
+SET enable_indexscan = off; SET enable_indexonlyscan = off; SET enable_bitmapscan = off;   -- read the table, not the index
+SELECT <columns>, count(*), array_agg(ctid) FROM penfii.<table> WHERE <condition> GROUP BY <columns> HAVING count(*) > 1;
+```
+
+Look at both rows and what refers to them, keep a copy, and change or remove the wrong one. Then run `docker compose up -d --wait --wait-timeout 900` again: `db-setup` repeats the rebuild. If you are not sure which row is right, ask in an issue before you change anything.
+
 - **Deleting a message now deletes its files** that nothing else uses, for good. Tell people before they use it; a tab opened under v0.7.2 does not warn about the files. Files of messages deleted before the upgrade stay ([Storage and retention](operations.md#storage-and-retention)).
 - **One database migration, `0012_after_v0_7_2.sql`,** runs in `db-setup`. It deletes no content.
-- **Copies of erased content that earlier releases left:** `docker compose run --rm admin-cli scrub-erased` counts them and `scrub-erased --apply` removes them ([Operations](operations.md#deleted-and-erased-content)).
+- **Copies of erased content that earlier releases left:** `docker compose run --rm admin-cli scrub-erased` counts them. `scrub-erased --apply` removes them and cannot be undone: take a backup, review the counts and get approval first ([Operations](operations.md#copies-left-by-earlier-releases)). Backups made before that still hold the copies until you delete the backups.
 - **External sign-in:** see [what a provider has to send](configuration.md#confirming-again-through-a-provider) before people with a password rely on it to confirm sensitive actions.
 
 - **Push subscriptions now belong to a sign-in.** Ending a session (sign-out, **Signed-in devices**, a password or e-mail change, two-step verification) also removes the push subscriptions it registered. A subscription made before the upgrade belongs to none until the app is opened once in that browser, which registers it again. Until then, ending that one device does not remove it: use **Sign out all other devices**, or remove the device under **Settings > Notifications**.
@@ -498,6 +508,11 @@ This affects rules with:
 - dates of creation, update or planned start compared by day: the day is now the one in the rule's time zone (UTC when it has none), no longer always the UTC day.
 
 **Rules that never ran start to run.** v0.7.2 offered the triggers *a ticket is assigned* and *a field changes*, and the API accepted *requester or watchers change* (`ticket.assigned`, `ticket.field_changed`, `ticket.stakeholders_changed`), but nothing started them. v0.8.0 does: every approved rule of these kinds begins to act on the first such change after the upgrade, without a new approval.
+
+**Two more changes that the query below does not find:**
+
+- A trigger condition is judged only for a Ticket that the rule's approver may read, in a Project the rule was approved for. For other Tickets the rule no longer starts.
+- A run that was interrupted, for example by a restart, does all its remaining steps when it continues. v0.7.2 did only the steps it had recorded and showed the run as succeeded.
 
 **Look before you upgrade.** This lists, across all Workspaces, the rules that may be affected (it only reads; a rule whose conditions are all about other Tickets or are unaffected may be listed too). Run it in the installation's directory, before or after the upgrade:
 
@@ -534,7 +549,7 @@ Then, for each rule, open it under the Project's or Workspace's Automation scree
 
 #### Going back
 
-**Going back** means restoring the backup of step 1 into v0.7.2, on empty volumes. **Never start v0.7.2 on the upgraded volumes**: its core-api refuses a migrated database, and its database image would read indexes rebuilt for Debian 13. With the v0.8.0 scripts copied into a new v0.7.2 directory (without `.env`):
+**Going back** means restoring the backup of step 1 into v0.7.2, on empty volumes. **Never start v0.7.2 on the upgraded volumes.** Its `db-setup` stops there (`migration 12 was previously applied but is missing in the resolved migrations`), but nothing else does: its core-api only checks that its own migrations are there, so started by itself it runs and accepts writes on the upgraded database, and its database image reads indexes rebuilt for Debian 13. With the v0.8.0 scripts copied into a new v0.7.2 directory (without `.env`):
 
 ```sh
 cp penfii-0.8.0/scripts/restore.sh penfii-0.8.0/scripts/restore-rehearsal.sh penfii-0.7.2/scripts/
@@ -710,7 +725,7 @@ v0.5.1 completes Favorites: channels, DMs, Docs, Teams and saved Views can be st
 
 v0.5.0 adds sign-in conveniences (*Keep me signed in*), Doc full width, live Doc page updates, the rich text comment editor and Markdown input for MCP (see the [changelog](../CHANGELOG.md#050)). Nothing new is required: back up ([Backup](#backup)), then check out `v0.5.0` and run `docker compose up -d --build` with the same `docker/.env`, or, for an installation from the release ZIP, unpack the v0.5.0 ZIP and follow its upgrade steps ([Install from the release zip](#install-from-the-release-zip)). Coming from v0.4.0 or older, read the sections below as well.
 
-- **Database:** one migration, `0004_after_v0_4_1.sql`, is applied by `db-setup` on the first start, in one transaction. It only adds columns (long sessions on `sessions` and `auth_attempts`, *Full width* on `doc_pages`) with defaults that keep existing rows as they were; people who are signed in stay signed in. There is no down migration: v0.4.1 does not start on the upgraded database (it does not know migration 4), so going back means restoring the backup.
+- **Database:** one migration, `0004_after_v0_4_1.sql`, is applied by `db-setup` on the first start, in one transaction. It only adds columns (long sessions on `sessions` and `auth_attempts`, *Full width* on `doc_pages`) with defaults that keep existing rows as they were; people who are signed in stay signed in. There is no down migration: v0.4.1's `db-setup` stops on the upgraded database (it does not know migration 4), so going back means restoring the backup.
 - **Settings:** `PENFII_LONG_SESSION_ENABLED`, `PENFII_LONG_SESSION_MAX_AGE_SECONDS` and `PENFII_LONG_SESSION_IDLE_SECONDS` are optional (on, 30 days, 7 days without activity). Set `PENFII_LONG_SESSION_ENABLED=0` to keep every sign-in an ordinary session. See [Long sessions](configuration.md#long-sessions).
 - **OpenSearch:** the image no longer has the security plugin and the other plugins Penfii does not use, so it has no authentication or TLS at all. Keep it on the internal `data` network, as the Compose files do. The data volume carries over unchanged; indices that the removed plugins made stay unused. If you run your own OpenSearch, nothing changes.
 

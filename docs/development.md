@@ -322,6 +322,10 @@ What follows is what the repository itself shows about how Penfii is released. I
 
 **Versions and tags.** Releases are numbered `MAJOR.MINOR.PATCH` and are all `0.x` for now: the API, the schema and the settings can change between them ([Known limitations](known-limitations.md#stability)). A release is an annotated Git tag `vX.Y.Z` (`v0.1.0` to `v0.3.1` so far) on a commit of `main`; from `v0.2.0` on that commit is named `Release vX.Y.Z`. The public repository on GitHub is a mirror that carries `main` and those tags (the working branch `dev` is not mirrored). The release notes are the [changelog](../CHANGELOG.md). People install from a tag ([Self-hosting](self-hosting.md#install)).
 
+**Before a squash merge into `main`,** `git log dev..origin/main` must be empty: a commit made on `main` alone is undone without a word when `main` takes the content of `dev`. Merge `main` into `dev` first.
+
+**Base images.** OpenSearch's base is pinned by digest in `docker/opensearch/Dockerfile`; change the tag and the digest together. The other bases are named by tag, so that a rebuild takes their security updates; a release resolves each to a digest once and records it (`NAME.inputs.txt`).
+
 **What a release commit changes.** Look at any `Release vX.Y.Z` commit (`git show --stat v0.3.0`):
 
 - `CHANGELOG.md` gets a `## X.Y.Z` section: an *Upgrading from …* part first (anything an operator has to do, such as a migration or a setting; "none" is said when none), then *Added*, *Changed*, *Fixed*, *Security* or *Development* as they apply.

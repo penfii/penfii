@@ -211,7 +211,7 @@ Do that in the web app, run the command again, and keep the service closed to ev
 
 ### Copies left by earlier releases
 
-Releases before 0.8.0 left some copies behind. To remove them: take a backup, run the command without `--apply`, review the counts, get approval, run it with `--apply`, and run it once more without (all counts 0). It changes only rows of things already erased or deleted, never anything live, in the trash, or a normally deleted message; it can run while core-api is up, and records `records.scrubbed` with counts in each workspace's audit log.
+Releases before 0.8.0 left some copies behind. To remove them: take a backup, run the command without `--apply`, review the counts, get approval, run it with `--apply`, and run it once more without (all counts 0). Backups made before still hold the copies until you delete the backups. The command changes only rows of things already erased or deleted, never anything live, in the trash, or a normally deleted message; it can run while core-api is up, and records `records.scrubbed` with counts in each workspace's audit log.
 
 ```sh
 docker compose run --rm admin-cli scrub-erased

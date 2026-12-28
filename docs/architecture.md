@@ -15,7 +15,7 @@ Penfii is a PostgreSQL-backed server, a single-page web app, and the services ar
 
 | Path | Role |
 |---|---|
-| `server/apps/core-api` | The server binary: HTTP API, WebSockets, event consumers, reminder scheduler, scheduled Sprint archive, trash sweep. Does not migrate: it checks that the schema is the one this build needs and refuses to start otherwise. |
+| `server/apps/core-api` | The server binary: HTTP API, WebSockets, event consumers, reminder scheduler, scheduled Sprint archive, trash sweep. Does not migrate: it checks that every migration of this build is applied and unchanged, and refuses to start otherwise. It does not notice the migrations of a newer release. |
 | `server/apps/admin-cli` | Operator commands (see [Operations](operations.md)). |
 | `server/crates/core` | Domain logic and all SQL, one module per area (identity, work, docs, search, files, ...). |
 | `server/crates/http-api` | The axum router and the mapping between HTTP and the domain. |
