@@ -25,7 +25,7 @@
     "ci": "npm run licenses && npm run contract:types:check && npm run typecheck && npm run lint && npm run knip && node scripts/unit-tests-ci.mjs && npm run build && npm run budget"
   },
   "devDependencies": {
-    "@tanstack/eslint-plugin-query": "5.108.9",
+    "@tanstack/eslint-plugin-query": "5.108.10",
     "@vitejs/plugin-react": "6.4.0",
     "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
