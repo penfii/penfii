@@ -1,5 +1,6 @@
 import type { MessageKey } from '../../i18n/messages'
 import { errorCode, errorDetails } from './ticketModel'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** The message key that explains why a State change or a move was refused. */
 export function moveErrorKey(cause: unknown): MessageKey {
@@ -19,5 +20,5 @@ export function moveErrorKey(cause: unknown): MessageKey {
   if (code === 'transition_validation_failed') return 'work.move.transitionValidation'
   if (code === 'transition_input_required') return 'work.move.transitionInput'
   if (code === 'transition_selection_required') return 'work.move.transitionChoose'
-  return 'work.move.error'
+  return noAnswer(cause) ? 'lost.done' : 'work.move.error'
 }

@@ -515,12 +515,23 @@ async fn ticket_revisions(
 async fn ticket_revision_detail(
     State(state): State<AppState>,
     Path((ticket_id, revision_no)): Path<(Uuid, i64)>,
+    extract::Q(query): extract::Q<RevisionQuery>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
+    let snapshot = match query.include.as_deref() {
+        None => false,
+        Some("snapshot") => true,
+        Some(_) => return Err(ApiError::validation("include can only be snapshot")),
+    };
     Ok(
-        Json(work::revision_detail(&state.pool, user_id, ticket_id, revision_no).await?)
+        Json(work::revision_detail(&state.pool, user_id, ticket_id, revision_no, snapshot).await?)
             .into_response(),
     )
+}
+
+#[derive(serde::Deserialize)]
+struct RevisionQuery {
+    include: Option<String>,
 }
 
 async fn restore_ticket(

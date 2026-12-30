@@ -494,3 +494,56 @@ async fn the_database_allows_one_live_reset_token_per_account(pool: PgPool) {
         .unwrap();
     insert(3).await.unwrap();
 }
+
+/// The language a person chose for e-mail is the one the reset mail is written in; choosing it changes nothing else of
+/// the account or of another person's, and only a known language is taken (PFI-358).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_mail_is_in_the_language_the_person_chose(pool: PgPool) {
+    let (env, smtp) = with_mail(pool).await;
+    let member = env.person("qa-lina", "MEMBER").await;
+    let other = env.person("qa-noor", "MEMBER").await;
+    let cookie = login(&env.app, &member.email, PASSWORD).await.1.unwrap();
+    let me = || call(&env.app, "GET", "/v1/me", Some(&cookie), None);
+    let before = me().await.body;
+    assert_eq!(before["notificationLocale"], "ko-KR", "{before}");
+
+    let put = |locale: &str| {
+        call(
+            &env.app,
+            "PUT",
+            "/v1/me/locale",
+            Some(&cookie),
+            Some(json!({"locale": locale})),
+        )
+    };
+    let refused = put("fr-FR").await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(me().await.body, before);
+    for _ in 0..2 {
+        let saved = put("en-US").await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        assert_eq!(
+            saved.body,
+            json!({"locale": "en-US", "notificationLocale": "en-US"})
+        );
+    }
+    let after = me().await.body;
+    assert_eq!(after["notificationLocale"], "en-US");
+    assert_eq!(after["displayName"], before["displayName"]);
+    assert_eq!(after["email"], before["email"]);
+    let others: Option<String> =
+        sqlx::query_scalar("SELECT locale FROM penfii.users WHERE email=$1")
+            .bind(&other.email)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(others, None);
+
+    assert_eq!(
+        request(&env, &member.email).await.status,
+        StatusCode::ACCEPTED
+    );
+    let mails = mails(&smtp, 1).await;
+    assert!(mails[0].text().contains("password"), "{}", mails[0].text());
+    assert!(!mails[0].text().contains("비밀번호"), "{}", mails[0].text());
+}

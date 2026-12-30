@@ -124,6 +124,11 @@ describe('Dialog initial focus', () => {
     expect(active().textContent).toBe('Audit log')
   })
 
+  it('in a group of radio buttons focuses the chosen one, where Space changes nothing', () => {
+    render(<Open><label><input type="radio" name="language" defaultChecked={false} />한국어</label><label><input type="radio" name="language" defaultChecked />English</label></Open>)
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'English' }))
+  })
+
   it('without fields focuses the first focusable of the body, then the close button', () => {
     const first = render(<Open><a href="#x">link</a><button type="button">b</button></Open>)
     expect(active().textContent).toBe('link')

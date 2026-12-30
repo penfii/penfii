@@ -103,10 +103,7 @@ async fn move_in(
         return Err(trash::write_refusal(tx, actor, page_id).await?);
     };
     // One tree edit at a time per Workspace: two moves that are fine alone could close a loop.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
-        .bind(workspace)
-        .execute(&mut *tx)
-        .await?;
+    crate::locks::doc_tree(&mut *tx, workspace).await?;
     let (_, rights) = lock_readable(&mut *tx, actor, page_id).await?;
     if !rights.edit {
         return Err(CoreError::forbidden("you cannot move this page"));

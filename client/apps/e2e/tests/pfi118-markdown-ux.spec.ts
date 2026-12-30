@@ -488,6 +488,9 @@ for (const theme of ['light', 'dark'] as const) {
         const blocks = page.locator('.code-block-content')
         await expect(blocks).toHaveCount(3)
         const [short, wide, tall] = [blocks.nth(0), blocks.nth(1), blocks.nth(2)]
+        // The strips are the block's own pixels. In a short window the floating unread mark keeps the list's scroll padding, so a
+        // block in the middle can end right above the composer, whose soft shadow then tints the bottom strip by a step.
+        await page.addStyleTag({ content: '.composer { box-shadow: none !important; }' })
         await expect(wide.locator('span[style]').first()).toBeAttached()
         await wide.scrollIntoViewIfNeeded()
 

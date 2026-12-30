@@ -1,6 +1,18 @@
 import { OVERLAY_MAX_WIDTH, STACKED_MAX_WIDTH } from '../design/layout'
 
 export const RAIL_WIDTH = 76
+/**
+ * The rail as it is drawn (`--rail` of tokens.css): 76px, or 6.9 times its label font (0.68rem) once the text is larger.
+ * For the room the other panes get. Whether the sidebar folds still counts {@link RAIL_WIDTH}, so a larger text alone folds
+ * nothing (PFI-352).
+ */
+export function railWidth(): number {
+  return Math.max(RAIL_WIDTH, rootSize() * 0.68 * 6.9)
+}
+/** The size of `rem` in px now: 16 unless the browser or the display setting says otherwise. */
+function rootSize(): number {
+  return (typeof document === 'undefined' ? NaN : parseFloat(getComputedStyle(document.documentElement).fontSize)) || 16
+}
 export const DETAIL_WIDTH = 320
 /** The stylesheet breakpoints where the shell stacks (thread overlays the chat) and where the Ticket panel overlays the page. */
 export { OVERLAY_MAX_WIDTH, STACKED_MAX_WIDTH }
@@ -21,11 +33,15 @@ export const MAIN_VISIBLE_MIN = 320
  */
 export const CHAT_COMFORT = 720
 
-/** The strip the collapsed nav's "Show sidebar" tab keeps beside the rail (`--nav-edge`). */
+/** The strip the collapsed nav's "Show sidebar" tab keeps beside the rail, at the default text size. */
 export const NAV_EDGE_WIDTH = 24
+/** The strip as it is drawn (`--nav-edge` of the collapsed shell): it follows a larger text size as the tab's words do. */
+export function navEdgeWidth(): number {
+  return Math.max(1, rootSize() / 16) * NAV_EDGE_WIDTH
+}
 /** What the context nav takes from the work area: its width, or the tab's strip while a side pane has put it away. */
 export function navTrackWidth(navWidth: number, collapsed: boolean): number {
-  return collapsed ? NAV_EDGE_WIDTH : navWidth
+  return collapsed ? navEdgeWidth() : navWidth
 }
 
 export const NAV_MIN = 160
@@ -80,7 +96,7 @@ export function isSecondPress(previous: number, now: number): boolean {
  * {@link THREAD_FIT_MIN}. Where the two do not fit, the stylesheet narrows the main column instead of scrolling.
  */
 export function defaultThreadWidth(viewport: number, navWidth: number, detailWidth: number): number {
-  const area = viewport - RAIL_WIDTH - navWidth - detailWidth
+  const area = viewport - railWidth() - navWidth - detailWidth
   return Math.max(THREAD_FIT_MIN, Math.min(Math.floor(area / 2), area - MAIN_MIN))
 }
 
@@ -142,7 +158,7 @@ export function detailColumnWidth(viewport: number, panel: string | null, ticket
 }
 
 export function maxContextNav(viewport: number, threadWidth: number, detailWidth: number): number {
-  return viewport - RAIL_WIDTH - MAIN_VISIBLE_MIN - threadWidth - detailWidth
+  return viewport - railWidth() - MAIN_VISIBLE_MIN - threadWidth - detailWidth
 }
 
 /**
@@ -155,12 +171,12 @@ export function maxContextNav(viewport: number, threadWidth: number, detailWidth
 export function navRoom(viewport: number, threadWidth: number, detailWidth: number): number {
   const room = maxContextNav(viewport, threadWidth, detailWidth)
   if (viewport <= STACKED_MAX_WIDTH || viewport > OVERLAY_MAX_WIDTH || threadWidth > 0 || detailWidth > 0) return room
-  return Math.max(NAV_MIN, Math.min(room, viewport - RAIL_WIDTH - MAIN_MIN))
+  return Math.max(NAV_MIN, Math.min(room, viewport - railWidth() - MAIN_MIN))
 }
 
 /** The thread may grow until only {@link MAIN_VISIBLE_MIN} of the work area beside it is left in view. */
 export function maxThreadWidth(viewport: number, navWidth: number, detailWidth: number): number {
-  return viewport - RAIL_WIDTH - navWidth - MAIN_VISIBLE_MIN - detailWidth
+  return viewport - railWidth() - navWidth - MAIN_VISIBLE_MIN - detailWidth
 }
 
 /**
@@ -170,8 +186,8 @@ export function maxThreadWidth(viewport: number, navWidth: number, detailWidth: 
  */
 export function maxTicketWidth(viewport: number, navWidth: number): number {
   if (viewport <= STACKED_MAX_WIDTH) return viewport
-  if (viewport <= OVERLAY_MAX_WIDTH) return viewport - RAIL_WIDTH
-  return viewport - RAIL_WIDTH - navWidth - MAIN_VISIBLE_MIN
+  if (viewport <= OVERLAY_MAX_WIDTH) return viewport - railWidth()
+  return viewport - railWidth() - navWidth - MAIN_VISIBLE_MIN
 }
 
 /** True when keeping the nav beside an open side pane would leave the main column under {@link CHAT_COMFORT}. */

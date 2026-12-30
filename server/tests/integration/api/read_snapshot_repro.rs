@@ -32,10 +32,14 @@ async fn keyed(world: &World, method: &str, path: &str, body: Option<Value>) -> 
 /// `penfii.<table>` becomes a view that asks for the gate in every statement of a gated connection that looks at it.
 /// Everyone else reads and writes the rows as before. Returns the gated connections.
 async fn gate(world: &World, table: &str) -> PgPool {
+    gate_when(world, table, "true").await
+}
+
+async fn gate_when(world: &World, table: &str, when: &str) -> PgPool {
     raw_sql(&format!(
         "CREATE FUNCTION penfii.qa_gate() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
          BEGIN
-             IF current_setting('application_name') = 'qa-gated' THEN
+             IF current_setting('application_name') = 'qa-gated' AND {when} THEN
                  PERFORM pg_advisory_xact_lock_shared({GATE});
              END IF;
              RETURN true;
@@ -368,7 +372,7 @@ async fn ticket_revision(pool: PgPool) {
     let at = Reading::new(pool).await;
     let (who, ticket) = (at.reader, at.ticket);
     at.check(
-        |db| async move { work::revision_detail(&db, who, ticket, 1).await },
+        |db| async move { work::revision_detail(&db, who, ticket, 1, false).await },
         at.retitle(),
     )
     .await;
@@ -630,4 +634,212 @@ async fn doc_references(pool: PgPool) {
     if let Ok(read) = result {
         assert!(!read.to_string().contains("qa-after"), "{read}");
     }
+}
+
+/// A reader with `role` on a new Project, and one Ticket there.
+async fn reader_with_ticket(world: &World, role: &str) -> (String, Uuid, Uuid) {
+    let (project, _) = new_project(world, world.workspace_id, "Snapshot").await;
+    let (reader, _) = invite_member(world, world.workspace_id, "MEMBER").await;
+    grant(world, &project, reader, role).await;
+    let (status, ticket) = make_ticket(
+        world,
+        &project,
+        &Uuid::new_v4().to_string(),
+        json!({"title": "before", "hierarchyKind": "TASK"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{ticket}");
+    let id = Uuid::parse_str(ticket["id"].as_str().unwrap()).unwrap();
+    (project, reader, id)
+}
+
+/// Takes the reader's grant away and then writes what they must not see. Plain SQL: the read under test must not be
+/// able to hold this back with a lock the command would wait for.
+async fn revoke_then(world: &World, reader: Uuid, write: &str, id: Uuid) {
+    let mut tx = world.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM penfii.project_user_grants WHERE user_id = $1")
+        .bind(reader)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let written = sqlx::query(write).bind(id).execute(&mut *tx).await.unwrap();
+    assert!(written.rows_affected() > 0);
+    tx.commit().await.unwrap();
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_file_renamed_after_the_right_went_is_not_in_the_attachment_list(pool: PgPool) {
+    let world = World::new(pool).await;
+    let (_, reader, ticket) = reader_with_ticket(&world, "EDITOR").await;
+    let file = Uuid::new_v4();
+    sqlx::query("INSERT INTO penfii.files(id,workspace_id,storage_key,filename,byte_size,detected_mime,state,created_by) VALUES($1,$2,$3,'before.txt',5,'text/plain','AVAILABLE',$4)")
+        .bind(file)
+        .bind(world.workspace_id)
+        .bind(file.to_string())
+        .bind(world.owner_id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO penfii.ticket_attachments(id,ticket_id,file_id,attached_by) VALUES($1,$2,$3,$4)")
+        .bind(Uuid::new_v4())
+        .bind(ticket)
+        .bind(file)
+        .bind(world.owner_id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let gated = gate(&world, "project_user_grants").await;
+
+    let read = async move { work::ticket_files::list_body(&gated, reader, ticket).await };
+    let result = with_change_during(&world, read, async {
+        let rename = "UPDATE penfii.files SET filename = 'qa-after-removal.txt' WHERE id = $1";
+        revoke_then(&world, reader, rename, file).await;
+    })
+    .await;
+
+    let read = format!(
+        "{:?}",
+        result.expect("the right held when the snapshot was taken")
+    );
+    assert!(read.contains("before.txt"), "{read}");
+    assert!(!read.contains("qa-after-removal"), "{read}");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_title_written_after_the_right_went_is_not_in_the_close_preview(pool: PgPool) {
+    let world = World::new(pool).await;
+    let (project, reader, ticket) = reader_with_ticket(&world, "ADMIN").await;
+    let path = format!("/v1/projects/{project}/sprints");
+    let sprint = keyed(
+        &world,
+        "POST",
+        &path,
+        Some(json!({"name": "S", "startsOn": "2026-11-02", "endsOn": "2026-11-13"})),
+    )
+    .await;
+    let sprint = Uuid::parse_str(sprint["id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE penfii.sprints SET state = 'ACTIVE', started_at = now() WHERE id = $1")
+        .bind(sprint)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO penfii.sprint_assignments(id,sprint_id,ticket_id,assigned_by) VALUES($1,$2,$3,$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(sprint)
+    .bind(ticket)
+    .bind(world.owner_id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let gated = gate(&world, "project_user_grants").await;
+
+    let read = async move { planning::sprint_close_preview(&gated, reader, sprint).await };
+    let result = with_change_during(&world, read, async {
+        let rename = "UPDATE penfii.tickets SET title = 'qa-after-removal' WHERE id = $1";
+        revoke_then(&world, reader, rename, ticket).await;
+    })
+    .await;
+
+    let read = format!(
+        "{:?}",
+        result.expect("the right held when the snapshot was taken")
+    );
+    assert!(read.contains("before"), "{read}");
+    assert!(!read.contains("qa-after-removal"), "{read}");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_label_made_after_the_right_went_is_not_in_the_label_list(pool: PgPool) {
+    let world = World::new(pool).await;
+    let (project, reader, _) = reader_with_ticket(&world, "EDITOR").await;
+    label(&world, &project, "before").await;
+    let project_id = Uuid::parse_str(&project).unwrap();
+    let gated = gate(&world, "project_user_grants").await;
+
+    let read = async move { work::project_labels(&gated, reader, project_id).await };
+    let result = with_change_during(&world, read, async {
+        let rename = "UPDATE penfii.labels SET name = 'qa-after-removal' WHERE project_id = $1";
+        revoke_then(&world, reader, rename, project_id).await;
+    })
+    .await;
+
+    let read = format!(
+        "{:?}",
+        result.expect("the right held when the snapshot was taken")
+    );
+    assert!(read.contains("before"), "{read}");
+    assert!(!read.contains("qa-after-removal"), "{read}");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_channel_renamed_after_a_person_left_is_not_in_their_read_of_it(pool: PgPool) {
+    let world = World::new(pool).await;
+    let ws = workspace(&world, "qa-repro-channel").await;
+    let (reader, _) = member(&world, ws, "qa-reader").await;
+    let room = channel(&world, ws, "qa-room", "PRIVATE").await;
+    let owner = world.owner_cookie.clone();
+    let membership = format!("/v1/channels/{room}/members/{reader}");
+    let (status, added) = api(
+        &world,
+        "PUT",
+        &owner,
+        &membership,
+        Some(json!({"role": "MEMBER"})),
+    )
+    .await;
+    assert!(status.is_success(), "{added}");
+    // Not the first transaction, which makes the read position: the gate stops the read-only one that reads.
+    let gated = gate_when(
+        &world,
+        "channel_members",
+        "current_setting('transaction_read_only') = 'on'",
+    )
+    .await;
+
+    let read = async move { conversation::queries::get_conversation(&gated, reader, room).await };
+    let result = with_change_during(&world, read, async {
+        let mut tx = world.pool.begin().await.unwrap();
+        sqlx::query("DELETE FROM penfii.channel_members WHERE channel_id = $1 AND user_id = $2")
+            .bind(room)
+            .bind(reader)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE penfii.channels SET name = 'qa-after-removal' WHERE id = $1")
+            .bind(room)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    })
+    .await;
+
+    let read = serde_json::to_string(&result.expect("the right held when the snapshot was taken"))
+        .unwrap();
+    assert!(read.contains("qa-room"), "{read}");
+    assert!(!read.contains("qa-after-removal"), "{read}");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_project_renamed_after_the_right_went_is_not_in_its_head(pool: PgPool) {
+    let world = World::new(pool).await;
+    let (project, reader, _) = reader_with_ticket(&world, "VIEWER").await;
+    let project_id = Uuid::parse_str(&project).unwrap();
+    let gated = gate(&world, "project_user_grants").await;
+
+    let read = async move {
+        penfii_core::organization::project_head(&gated, reader, project_id)
+            .await
+            .map(|head| head.name)
+    };
+    let result = with_change_during(&world, read, async {
+        let rename = "UPDATE penfii.projects SET name = 'qa-after-removal' WHERE id = $1";
+        revoke_then(&world, reader, rename, project_id).await;
+    })
+    .await;
+
+    let name = result.expect("the right held when the snapshot was taken");
+    assert_ne!(name, "qa-after-removal");
 }

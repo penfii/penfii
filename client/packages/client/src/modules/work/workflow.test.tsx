@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 import { fixtureBoard, fixtureWorkflow, fixtureTicket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
@@ -103,7 +104,7 @@ describe('Board', () => {
 
   it('keeps everything that was entered when creating fails', async () => {
     api.getProjectBoard.mockResolvedValue(boardOf([]))
-    api.createTicket.mockRejectedValue(new Error('boom'))
+    api.createTicket.mockRejectedValue(new ApiError(409, 'other', 'x'))
     mount(BOARD_PATH)
     fireEvent.click(await screen.findByText('Add ticket'))
     const title = (await screen.findByLabelText('Title *')) as HTMLInputElement
@@ -464,22 +465,22 @@ describe('Ticket panel', () => {
       items: [{ id: 'a1', ticketId: 'task', revisionNo: 3, activityKind: 'ticket.updated', actorUserId: 'u1', actorName: 'Kyu', data: {}, occurredAt: '2026-10-19T01:00:00Z', changes: [{ field: 'priority', from: 'MEDIUM', to: 'HIGH' }] }],
       nextCursor: null,
     })
-    api.getTicketRevisions.mockResolvedValue({ items: [{ revisionNo: 2, actorUserId: 'u1', actorName: 'Kyu', recordedAt: '2026-10-19T01:00:00Z', changedFields: ['priority'], restoreSourceRevisionNo: null }], nextBefore: null })
-    api.getTicketRevision.mockResolvedValue({
-      revisionNo: 2, currentRevisionNo: 3, actorUserId: 'u1', actorName: 'Kyu', recordedAt: '2026-10-19T01:00:00Z', restoreSourceRevisionNo: null,
-      changesFromPrevious: [{ field: 'priority', from: 'MEDIUM', to: 'HIGH' }],
+    const row = (revisionNo: number) => ({ revisionNo, actorUserId: 'u1', actorName: 'Kyu', recordedAt: '2026-10-19T01:00:00Z', changedFields: ['priority'], restoreSourceRevisionNo: null })
+    api.getTicketRevisions.mockResolvedValue({ items: [row(3), row(2)], nextBefore: null })
+    api.getTicketRevision.mockImplementation(async (_: string, revisionNo: number) => ({
+      ...row(revisionNo), currentRevisionNo: 3, changesFromPrevious: [],
       changesToCurrent: [{ field: 'title', from: 'Old title', to: 'Fix login' }], restorable: [{ field: 'title', applicable: true, reason: null }],
-    })
+      snapshot: { title: revisionNo === 2 ? 'Old title' : 'Fix login', descriptionMd: '', status: null, type: null, priority: 'MEDIUM', assignee: null, dueOn: null, labels: [], parent: null, estimate: null, schedule: null },
+    }))
     api.restoreTicket.mockResolvedValue({ ...task, title: 'Old title', revisionNo: 6 })
     mount(`${BOARD_PATH}?panel=ticket:task`)
     fireEvent.click(await screen.findByRole('tab', { name: 'Activity' }))
     expect(await screen.findByText('Kyu changed the priority')).toBeTruthy()
     fireEvent.click(screen.getByRole('tab', { name: 'History' }))
-    fireEvent.click(await screen.findByText('View values'))
-    expect(await screen.findByText('Different from now')).toBeTruthy()
-    expect(api.getTicketRevision).toHaveBeenCalledWith('task', 2)
-    fireEvent.click(screen.getByLabelText('Title', { selector: 'input[type="checkbox"]' }))
-    fireEvent.click(screen.getByText('Restore selected'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Open v2' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose fields to restore…', hidden: true }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Title', hidden: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restore 1 selected', hidden: true }))
     await waitFor(() => expect(api.restoreTicket).toHaveBeenCalledWith('task', { expectedRevision: 3, sourceRevision: 2, fields: ['title'] }, expect.any(String)))
   })
 

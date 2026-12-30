@@ -18,7 +18,7 @@ import { useSignInGate } from '../modules/identity/useSignInGate'
 import { LoginForm } from '../modules/identity/LoginForm'
 import { watchOwnWrites } from './ownWrites'
 import { renderWithProviders } from '../test/renderWithProviders'
-import { COVERED_STALE_MS, DEFAULT_STALE_MS, setNoticesUp } from './freshness'
+import { COVERED_STALE_MS, DEFAULT_STALE_MS, setNoticesAliveUntil, setNoticesUp } from './freshness'
 import { createQueryClient } from './queryClient'
 import { adoptUser, noteSessionRefused } from '../app/userBoundary'
 
@@ -38,6 +38,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  setNoticesAliveUntil(null)
   vi.useRealTimers()
   vi.clearAllMocks()
 })
@@ -59,6 +60,49 @@ describe('the production freshness policy (PFI-201)', () => {
     api.getDocTree.mockResolvedValueOnce(['old']).mockResolvedValueOnce(['old', 'new'])
     expect(await visit(client, queries.docTree('w1'))).toEqual(['old'])
     expect(await visit(client, queries.docTree('w1'))).toEqual(['old', 'new'])
+  })
+
+  describe('the Workspace Docs tree beside a list that is on screen', () => {
+    /** One reader that stays, with its answer. */
+    const beside = async (enabled = true) => {
+      const client = createQueryClient()
+      api.getDocTree.mockResolvedValue(['page'])
+      await visit(client, queries.docTree('w1'))
+      expect(api.getDocTree).toHaveBeenCalledTimes(1)
+      const reader = new QueryObserver(client, { ...queries.docTree('w1'), enabled })
+      const stop = reader.subscribe(() => undefined)
+      await vi.waitFor(() => expect(client.isFetching()).toBe(0))
+      api.getDocTree.mockClear()
+      return { client, stop }
+    }
+
+    it('is not read by the parts of one Doc screen that mount after it', async () => {
+      const { client, stop } = await beside()
+      expect(await visit(client, queries.docTree('w1'))).toEqual(['page'])
+      expect(await visit(client, queries.docTree('w1'))).toEqual(['page'])
+      expect(api.getDocTree).not.toHaveBeenCalled()
+      stop()
+    })
+
+    it.each([
+      ['it is marked out of date', (client: QueryClient) => client.invalidateQueries({ queryKey: queryKeys.docTree('w1'), refetchType: 'none' })],
+      // A notice may have been missed: the list beside it knows no better.
+      ['the line to the server is cut', () => setNoticesUp(false)],
+      ['the page slept, and its line has been silent for too long', () => setNoticesAliveUntil(Date.now() - 1)],
+    ] as const)('is read when %s', async (_name, make) => {
+      const { client, stop } = await beside()
+      await make(client)
+      await visit(client, queries.docTree('w1'))
+      expect(api.getDocTree).toHaveBeenCalledTimes(1)
+      stop()
+    })
+
+    it('is read when the other one only waits to be used', async () => {
+      const { client, stop } = await beside(false)
+      await visit(client, queries.docTree('w1'))
+      expect(api.getDocTree).toHaveBeenCalledTimes(1)
+      stop()
+    })
   })
 
   it('keeps an answer for the time named: a second screen reads nothing until then', async () => {

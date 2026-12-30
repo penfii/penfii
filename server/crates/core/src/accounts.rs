@@ -21,11 +21,12 @@ pub async fn set_account_disabled(
     disabled: bool,
 ) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
-        &mut tx,
-        crate::platform::ChangeOf::Workspace(workspace_id),
-    )
-    .await?;
+    // PFI-334: who asks, before the first lock: the locks of the target's other Workspaces can make this wait, and
+    // someone who may not do it must not wait holding this Workspace's. Checked again once it is their turn.
+    require_owner(&require_manager(&mut tx, workspace_id, actor).await?)?;
+    // The account's other Workspaces too: the switch is instance-wide.
+    crate::platform::permission_admin_gate_of_account(&mut tx, target, workspace_id, Some(actor))
+        .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor).await?;
     require_owner(&actor_role)?;
     not_self(actor, target)?;
@@ -105,15 +106,16 @@ pub async fn operator_set_account_disabled(
     // Every Workspace the account belongs to, before the user row is locked (PFI-119: the gate comes before any row lock).
     let memberships: Vec<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT wm.workspace_id FROM penfii.workspace_members wm
-         JOIN penfii.users u ON u.id = wm.user_id WHERE u.email_key = $1",
+         JOIN penfii.users u ON u.id = wm.user_id WHERE u.email_key = $1 ORDER BY 1",
     )
     .bind(&email_key)
     .fetch_all(&mut *tx)
     .await?;
     for workspace in memberships {
-        crate::platform::permission_change_gate(
+        crate::platform::permission_admin_gate(
             &mut tx,
             crate::platform::ChangeOf::Workspace(workspace),
+            None,
         )
         .await?;
     }
@@ -224,13 +226,14 @@ pub struct WorkspaceImpact {
 /// someone else registered must not go on being told what happens). What a disabled account, a password reset
 /// (by link or by the operator) and the operator's recovery do: the person signs in and connects again.
 /// `reason` is kept on the grants. Enabling the account later brings none of it back (a revoked row is
-/// never un-revoked).
+/// never un-revoked). The caller holds the account's row `FOR UPDATE`: a consent for a new app waits for it.
 pub(crate) async fn end_all_access(
     conn: &mut PgConnection,
     user_id: Uuid,
     reason: &str,
 ) -> Result<(), CoreError> {
     crate::identity::end_sessions(&mut *conn, user_id, None).await?;
+    crate::oauth::server::lock_grants_of(&mut *conn, user_id).await?;
     sqlx::query(
         "UPDATE penfii.oauth_tokens SET revoked_at = now()
          WHERE revoked_at IS NULL

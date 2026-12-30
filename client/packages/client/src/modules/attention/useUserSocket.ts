@@ -13,6 +13,7 @@ import { connectionDown, connectionReady, watchConnection } from '../../realtime
 import { retryFailedReads } from '../../realtime/retryFailed'
 import { wakeReads } from '../../realtime/retryRead'
 import { countOnReturn, unreadChanged } from './spaceCounts'
+import { readyGap } from './readyGap'
 import { listReads } from './listNotices'
 import { readMe } from '../../data/pendingLogout'
 
@@ -77,6 +78,8 @@ const ACCESS_LISTS: ReadonlySet<string> = new Set([
   'project-pins', 'project-planning', 'project-calendar', 'project-schedule',
   'ticket-dependencies', 'ticket-comments', 'ticket-mirrors', 'ticket-watchers', 'space-trash', 'doc-trash', 'doc-conflicts',
   'trash-settings', 'team-projects', 'automation-run',
+  // Open history windows: past texts, and the references in them, must not stay after access ends (PFI-346).
+  'doc-versions', 'doc-version', 'doc-records', 'doc-record', 'ticket-history', 'ticket-revision', 'ticket-snapshot',
 ])
 /** What a Project or channel archived, put into the trash or restored changes at once: the lists that show places, and the Workspace's own archive and trash of them. */
 const PLACE_LISTS: ReadonlySet<string> = new Set(['recent-visits', 'recent-visit-settings', 'space-trash', 'space-archive'])
@@ -260,6 +263,11 @@ export function useUserSocket() {
             void queryClient.invalidateQueries({ queryKey: queryKeys.all.inboxUnread })
           }
           if (frame.type === 'user.ready') {
+            // On the first one: picked before anything here sends a read. With the version unchanged, what was read before
+            // `/v1/me` answered is read again below; a version that moved or is unknown reads everything anyway.
+            const gap = first && catchUpFor(known, frame.accessVersion, true) === 'earlier-reads'
+              ? readyGap(queryClient, Date.now(), (query) => ACCESS_DEPENDENT.has(String(query.queryKey[0])) && readEarlier(query, known.at))
+              : null
             connectionReady()
             wakeReads()
             retryFailedReads(queryClient)
@@ -294,6 +302,7 @@ export function useUserSocket() {
               // Only an answer that was read before the version was seen can be out of date; a read in flight is left alone.
               void queryClient.invalidateQueries({ predicate: (query) => ACCESS_DEPENDENT.has(String(query.queryKey[0])) && readEarlier(query, seenAt) })
             }
+            gap?.()
             let spaceRead: Promise<unknown> = Promise.resolve()
             if (catchUp !== 'earlier-reads') {
               // A reconnect may have missed a notice that is not about access: an Inbox item, an unread count.

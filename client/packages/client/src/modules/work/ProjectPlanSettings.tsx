@@ -20,6 +20,7 @@ import { useVersionedDraft, type Versioned, type VersionedDraft } from '../../ap
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
 import { DAYS, definitionFrom, draftFrom, mergeCalendar, withHoliday, type CalendarDraft } from './calendarDraft'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const UNITS: EstimateUnit[] = ['NONE', 'POINTS', 'HOURS']
 
@@ -35,7 +36,7 @@ export function EstimateUnitSection({ projectId, unit, readOnly = false }: { pro
   const save = useMutation({
     mutationFn: (next: EstimateUnit) => api.setProjectEstimateUnit(projectId, next),
     onSuccess: () => setMessage({ tone: 'ok', text: t('projectSettings.estimate.saved') }),
-    onError: (cause) => setMessage({ tone: 'error', text: errorCode(cause) === 'estimate_unit_locked' ? t('projectSettings.estimate.locked') : t('projectSettings.estimate.error') }),
+    onError: (cause) => setMessage({ tone: 'error', text: errorCode(cause) === 'estimate_unit_locked' ? t('projectSettings.estimate.locked') : t(noAnswer(cause) ? 'lost.save' : 'projectSettings.estimate.error') }),
     onSettled: async () => {
       await refreshOwn(queryClient, [queryKeys.projectBoard(projectId), queryKeys.projectPlanning(projectId)])
     },
@@ -104,7 +105,7 @@ function CalendarForm({ projectId, readOnly }: { projectId: string; readOnly: bo
     onError: (cause, sending) => {
       const code = errorCode(cause)
       if (code === 'calendar_version_conflict') sending.conflict()
-      else setMessage({ tone: 'error', text: code === 'validation' || code === 'validation_failed' ? t('projectSettings.calendar.invalid') : t('projectSettings.calendar.error') })
+      else setMessage({ tone: 'error', text: code === 'validation' || code === 'validation_failed' ? t('projectSettings.calendar.invalid') : t(noAnswer(cause) ? 'lost.save' : 'projectSettings.calendar.error') })
     },
     onSettled: () => refreshOwn(queryClient, [queryKeys.projectCalendar(projectId)]),
   })

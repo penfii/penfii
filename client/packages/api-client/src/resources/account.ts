@@ -53,6 +53,10 @@ export const accountApi = {
     }): Promise<Me> {
       return request('/v1/me/profile', { method: 'PATCH', body }).then(normalizeMe)
     },
+    /** The language of e-mail and push, and nothing else of the account. The screen's language is the browser's own. */
+    setMyLocale(locale: 'ko-KR' | 'en-US'): Promise<{ locale: string; notificationLocale: string }> {
+      return request('/v1/me/locale', { method: 'PUT', body: { locale } }) as Promise<{ locale: string; notificationLocale: string }>
+    },
     uploadAvatar(file: Blob): Promise<void> {
       return request('/v1/me/avatar', {
         method: 'PUT',

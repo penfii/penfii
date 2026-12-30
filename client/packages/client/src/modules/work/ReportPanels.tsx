@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { BurndownPoint, EstimateUnit, ReportAmount, Sprint, SprintReport, VelocityEntry } from '@penfii/contracts'
 import { formatStamp } from '../../format'
@@ -8,6 +9,7 @@ import { ChartScroll } from '../../ui/ChartScroll'
 import { useChartScale } from '../../ui/chartScale'
 import { useTicketPanel } from './panelParam'
 import { QueryError, lostRead } from '../../ui/QueryError'
+import './planning/planning.css'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -63,6 +65,15 @@ function Line({ values, label }: { values: number[]; label: string }) {
   )
 }
 
+/** A table of a report, in the box of the charts: on a narrow screen the box scrolls, and the keyboard and a screen reader can reach it. */
+function ReportTable({ label, wide = false, children }: { label: string; wide?: boolean; children: ReactNode }) {
+  return (
+    <ChartScroll label={label}>
+      <table className="record-table report-table" data-wide={wide || undefined}>{children}</table>
+    </ChartScroll>
+  )
+}
+
 /** A day of the Sprint's own calendar, written the way the start stamp beside it is. */
 function dayText(day: string, locale: string): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`))
@@ -83,7 +94,7 @@ function Burndown({ report }: { report: SprintReport }) {
     <section className="report-section" aria-label={t('report.burndown')}>
       <h5>{t('report.burndown')}</h5>
       <Line values={points.map((point) => Number(point.remaining.value))} label={t('report.burndown.alt', { start: first, end: last, days: String(Math.max(points.length - 1, 0)) })} />
-      <table className="record-table report-table">
+      <ReportTable label={t('report.burndown')}>
         <thead>
           <tr>
             <th scope="col">{t('report.burndown.when')}</th>
@@ -100,7 +111,7 @@ function Burndown({ report }: { report: SprintReport }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </ReportTable>
     </section>
   )
 }
@@ -114,7 +125,7 @@ function Changes({ report }: { report: SprintReport }) {
     <section className="report-section" aria-label={t('report.changes')}>
       <h5>{t('report.changes')}</h5>
       {report.changes.length === 0 ? <p className="hint">{t('report.changes.empty')}</p> : (
-        <table className="record-table report-table">
+        <ReportTable label={t('report.changes')} wide>
           <thead>
             <tr>
               <th scope="col">{t('report.change.when')}</th>
@@ -141,7 +152,7 @@ function Changes({ report }: { report: SprintReport }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </ReportTable>
       )}
     </section>
   )
@@ -156,7 +167,7 @@ function TicketResults({ report }: { report: SprintReport }) {
     <section className="report-section" aria-label={t('report.tickets')}>
       <h5>{t('report.tickets')}</h5>
       {report.tickets.length === 0 ? <p className="hint">{t('report.tickets.empty')}</p> : (
-        <table className="record-table report-table">
+        <ReportTable label={t('report.tickets')} wide>
           <thead>
             <tr>
               <th scope="col">{t('report.tickets.ticket')}</th>
@@ -180,7 +191,7 @@ function TicketResults({ report }: { report: SprintReport }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </ReportTable>
       )}
     </section>
   )
@@ -332,7 +343,7 @@ export function VelocityPanel({ projectId }: { projectId: string }) {
         <>
           <p className="hint">{t('velocity.lead', { unit: t(`velocity.unit.${data.unit}`) })} · {t('velocity.average', { value: amountText({ value: String(velocityAverage(included) ?? 0), tasks: included.length, unestimated: 0, otherUnit: 0 }, data.unit, t) })} · {t('report.scope')}</p>
           <VelocityBars entries={included} label={t('velocity.chart', { count: included.length })} />
-          <table className="record-table report-table">
+          <ReportTable label={t('velocity.title')}>
             <thead>
               <tr>
                 <th scope="col">{t('velocity.sprint')}</th>
@@ -350,7 +361,7 @@ export function VelocityPanel({ projectId }: { projectId: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ReportTable>
         </>
       ) : null}
       {left.length > 0 ? (

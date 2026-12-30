@@ -13,6 +13,7 @@ import { PersonButton } from '../people/PersonButton'
 import { PersonPicker } from './PersonPicker'
 import { refreshTeamData } from './teamState'
 import { QueryError, lostRead } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 export const TEAM_ROLES: TeamRole[] = ['MANAGER', 'MEMBER']
 
@@ -71,8 +72,8 @@ export function TeamMembersPanel({
       try {
         await api.removeTeamMember(workspaceId, teamId, member.userId)
         lines.push({ name: member.displayName, text: t('batch.removed') })
-      } catch {
-        lines.push({ name: member.displayName, text: t('batch.failed', { reason: t('batch.reason.generic') }) })
+      } catch (caught) {
+        lines.push({ name: member.displayName, text: noAnswer(caught) ? t('lost.done') : t('batch.failed', { reason: t('batch.reason.generic') }) })
       }
     }
     setReport(lines)

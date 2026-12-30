@@ -33,26 +33,25 @@ pub(super) async fn bulk_events(
     actor: Option<Uuid>,
 ) -> Result<(), CoreError> {
     for chunk in targets.chunks(5000) {
-        let event_ids: Vec<Uuid> = sqlx::query_scalar(
-            "INSERT INTO penfii.domain_events
-                (event_id, workspace_id, target_kind, target_id, target_version, event_kind, actor_kind, actor_user_id,
-                 initiated_by_user_id, command_id, schema_version, facts, security_context)
-             SELECT gen_random_uuid(), $1, $2, t, NULL, $3, CASE WHEN $4::uuid IS NULL THEN 'SYSTEM' ELSE 'USER' END, $4, $4,
-                    gen_random_uuid(), 1, '{}'::jsonb, '{}'::jsonb
-             FROM unnest($5::uuid[]) AS t
-             RETURNING event_id",
+        sqlx::query(
+            "WITH event AS (
+                INSERT INTO penfii.domain_events
+                    (event_id, workspace_id, target_kind, target_id, target_version, event_kind, actor_kind, actor_user_id,
+                     initiated_by_user_id, command_id, schema_version, facts, security_context)
+                SELECT gen_random_uuid(), $1, $2, t, NULL, $3, CASE WHEN $4::uuid IS NULL THEN 'SYSTEM' ELSE 'USER' END, $4, $4,
+                       gen_random_uuid(), 1, '{}'::jsonb, '{}'::jsonb
+                FROM unnest($5::uuid[]) AS t
+                RETURNING event_id, seq
+             )
+             INSERT INTO penfii.outbox(event_id, seq) SELECT event_id, seq FROM event",
         )
         .bind(workspace_id)
         .bind(target_kind)
         .bind(kind)
         .bind(actor)
         .bind(chunk)
-        .fetch_all(&mut *conn)
+        .execute(&mut *conn)
         .await?;
-        sqlx::query("INSERT INTO penfii.outbox(event_id) SELECT unnest($1::uuid[])")
-            .bind(&event_ids)
-            .execute(&mut *conn)
-            .await?;
     }
     Ok(())
 }
@@ -156,11 +155,54 @@ async fn drop_personal(
     Ok(())
 }
 
-/// A whole Project, inside the transaction that holds its locks. Returns what was removed.
+/// What the other Projects hold of the Tickets that go. A Project that stays may be archived or in the trash, where the
+/// write guard refuses every write: each is named to it in turn. The deletion takes one change number in each: readers of
+/// it that were up to date read again as well, and the number of a deleted change is not given again.
+async fn leave_other_projects(
+    tx: &mut PgConnection,
+    others: &[Uuid],
+    ticket_ids: &[Uuid],
+    notices: &mut Vec<ChangeNotice>,
+) -> Result<(), CoreError> {
+    let floors: Vec<(Uuid, i64)> = sqlx::query_as(
+        "UPDATE penfii.projects p
+         SET change_floor = greatest(p.change_floor, (SELECT max(change_seq) FROM penfii.project_ticket_changes WHERE project_id = p.id)) + 1
+         WHERE p.id = ANY($1) RETURNING p.id, p.change_floor",
+    )
+    .bind(others)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (project_id, floor) in floors {
+        erasure::allow_closed_project(tx, project_id).await?;
+        for sql in [
+            "DELETE FROM penfii.ticket_mirrors WHERE project_id = $1 AND ticket_id = ANY($2)",
+            "DELETE FROM penfii.project_pins WHERE project_id = $1 AND ticket_id = ANY($2)",
+            "DELETE FROM penfii.ticket_dependencies WHERE project_id = $1 AND (predecessor_id = ANY($2) OR successor_id = ANY($2))",
+            "DELETE FROM penfii.dependency_waiver_history WHERE project_id = $1 AND (predecessor_id = ANY($2) OR successor_id = ANY($2))",
+        ] {
+            sqlx::query(sql)
+                .bind(project_id)
+                .bind(ticket_ids)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // Boards that show a Ticket of the deleted Project look again.
+        notices.push(ChangeNotice::Project {
+            project_id,
+            change_seq: Some(floor),
+            write_id: None,
+        });
+    }
+    Ok(())
+}
+
+/// A whole Project, inside the transaction that holds its locks and those of `others`, the Projects that lose rows with
+/// it. Returns what was removed.
 pub(super) async fn delete_project(
     tx: &mut PgConnection,
     workspace_id: Uuid,
     project_id: Uuid,
+    others: &[Uuid],
     notices: &mut Vec<ChangeNotice>,
 ) -> Result<SpacePurgeCounts, CoreError> {
     let pid = [project_id];
@@ -182,27 +224,12 @@ pub(super) async fn delete_project(
         &pid,
     )
     .await?;
-    // Boards of other Projects that show a Ticket of this one look again.
-    let other_boards: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT project_id FROM penfii.ticket_mirrors WHERE ticket_id = ANY($1) AND project_id <> $2",
-    )
-    .bind(&ticket_ids)
-    .bind(project_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    notices.extend(
-        other_boards
-            .into_iter()
-            .map(|project_id| ChangeNotice::Project {
-                project_id,
-                change_seq: None,
-                write_id: None,
-            }),
-    );
+    leave_other_projects(tx, others, &ticket_ids, notices).await?;
+    erasure::allow_closed_project(tx, project_id).await?;
 
     // Before anything goes: the copies are found through the rows.
-    let others = project_targets(tx, project_id, &channel_ids, &ticket_ids, &doc_ids).await?;
-    erasure::erase_copies(tx, workspace_id, &ticket_ids, &others).await?;
+    let targets = project_targets(tx, project_id, &channel_ids, &ticket_ids, &doc_ids).await?;
+    erasure::erase_copies(tx, workspace_id, &ticket_ids, &targets).await?;
 
     // Channels first: their messages and files (the Tickets made in them are deleted with the Project below).
     let mut counts = delete_channels(tx, workspace_id, &channel_ids, &mut Vec::new()).await?;
@@ -461,6 +488,15 @@ async fn delete_docs(
     files.extend(
         ids(
             tx,
+            "SELECT rf.file_id FROM penfii.doc_record_files rf
+             JOIN penfii.doc_records r ON r.id = rf.record_id WHERE r.page_id = ANY($1)",
+            doc_ids,
+        )
+        .await?,
+    );
+    files.extend(
+        ids(
+            tx,
             "SELECT cf.file_id FROM penfii.doc_comment_files cf
              JOIN penfii.doc_comments c ON c.id = cf.comment_id WHERE c.page_id = ANY($1)",
             doc_ids,
@@ -483,6 +519,12 @@ async fn delete_docs(
     run(
         tx,
         "DELETE FROM penfii.doc_versions WHERE page_id = ANY($1)",
+        doc_ids,
+    )
+    .await?;
+    run(
+        tx,
+        "DELETE FROM penfii.doc_records WHERE page_id = ANY($1)",
         doc_ids,
     )
     .await?;

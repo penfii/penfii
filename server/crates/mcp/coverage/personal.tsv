@@ -50,6 +50,7 @@ PATCH	/v1/favorite-folders/{id}	tool	favorite_folder_rename
 PATCH	/v1/later/{id}	tool	later_update
 PATCH	/v1/me	web	KEEP-security: changes e-mail or password; account security, recent sign-in required (me_update_profile changes the public profile)
 PATCH	/v1/me/profile	tool	me_update_profile
+PUT	/v1/me/locale	tool	me_update_profile (its locale argument)
 POST	/v1/inbox/{id}/commands/{command}	tool	inbox_update
 POST	/v1/me/email-change	web	KEEP-security: account security (e-mail change)
 POST	/v1/me/mfa/disable	web	KEEP-security: account security (multi-factor)

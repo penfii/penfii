@@ -587,3 +587,76 @@ async fn revoking_a_webhook_by_tool_is_the_route_without_a_secret_and_needs_the_
     .await;
     assert_eq!(error_code(&denied), "insufficient_scope");
 }
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_draft_with_a_mode_the_contract_does_not_know_is_refused_and_a_stored_one_can_be_mended(
+    pool: PgPool,
+) {
+    let env = setup(pool).await;
+    set_policy(&env, true, true, true).await;
+    let owner = token_for(&env, &env.owner_cookie, SCOPES).await;
+    let project = new_project(&env, "Draft mode").await;
+    let path = format!("/v1/projects/{project}/workflow/draft");
+    let body = |mode: &str| json!({"baseVersion": 1, "mode": mode, "transitions": []});
+    let read = || async {
+        mcp_ok(
+            &env,
+            &owner,
+            "project_workflow",
+            json!({"projectId": project}),
+        )
+        .await["draft"]
+            .clone()
+    };
+
+    let route = rest(
+        &env,
+        "PUT",
+        &path,
+        &env.owner_cookie,
+        None,
+        Some(body("AAA")),
+    )
+    .await;
+    assert_eq!(route_code(&route), "invalid_mode");
+    let mut args = body("AAA");
+    args["projectId"] = json!(project);
+    // The tool's input schema refuses it before the draft is looked at.
+    assert_eq!(
+        mcp_err(&env, &owner, "workflow_draft_save", args).await,
+        "invalid_arguments"
+    );
+    assert_eq!(read().await, Value::Null, "nothing was stored");
+
+    // One stored before the refusal still opens, and is mended by saving a known mode or discarded.
+    let store_old = || async {
+        sqlx::query(
+            "INSERT INTO penfii.workflow_drafts(project_id,author_id,base_version,body)
+             VALUES($1,$2,1,'{\"mode\":\"AAA\",\"transitions\":[]}')",
+        )
+        .bind(project.parse::<uuid::Uuid>().unwrap())
+        .bind(env.owner_id)
+        .execute(&env.pool)
+        .await
+        .unwrap()
+    };
+    store_old().await;
+    assert_eq!(read().await["body"]["mode"], "AAA");
+    let mended = rest(
+        &env,
+        "PUT",
+        &path,
+        &env.owner_cookie,
+        None,
+        Some(body("FLEXIBLE")),
+    )
+    .await;
+    assert!(mended.status.is_success(), "{:?}", mended.body);
+    assert_eq!(read().await["body"]["mode"], "FLEXIBLE");
+    let discarded = rest(&env, "DELETE", &path, &env.owner_cookie, None, None).await;
+    assert!(discarded.status.is_success(), "{:?}", discarded.body);
+    store_old().await;
+    let discarded = rest(&env, "DELETE", &path, &env.owner_cookie, None, None).await;
+    assert!(discarded.status.is_success(), "{:?}", discarded.body);
+    assert_eq!(read().await, Value::Null);
+}

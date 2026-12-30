@@ -223,6 +223,8 @@ pub async fn run_manual(
     }
     drop(conn);
 
+    // All of them or none: after a failure halfway the same click must not leave some targets to be run twice.
+    let mut tx = pool.begin().await?;
     let mut run_ids = Vec::new();
     for (project, ticket) in targets {
         let key = format!(
@@ -248,7 +250,7 @@ pub async fn run_manual(
         .bind(project)
         .bind(ticket.map(|t| format!("{rule_id}:{t}")))
         .bind(json!({"inputs": request.inputs}))
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
         let run: Uuid = if inserted.rows_affected() > 0 {
             id
@@ -258,10 +260,12 @@ pub async fn run_manual(
             )
             .bind(rule_id)
             .bind(&key)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await?
         };
         run_ids.push(run);
     }
+    tx.commit().await?;
+    super::schedule::run_soon();
     Ok(AutomationRunsAccepted { run_ids })
 }

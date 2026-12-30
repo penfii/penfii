@@ -85,6 +85,22 @@ describe('Dialog presentation', () => {
     HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open') }
   })
 
+  // PFI-357: the menu of a history window on a phone lay behind the window, where nothing can be tapped or read.
+  it('holds a sheet that is opened in it, because all else is inert, and only the sheet can be used until it closes', () => {
+    render(<I18nProvider><Dialog open title="Ask" onClose={vi.fn()}><Host /></Dialog></I18nProvider>)
+    const dialog = document.querySelector('dialog') as HTMLDialogElement
+    fireEvent.click(screen.getByRole('button', { name: 'opener' }))
+    const sheet = screen.getByRole('dialog', { name: 'Pick' })
+    expect(dialog.contains(sheet)).toBe(true)
+    expect(sheet.closest('[inert]')).toBeNull()
+    expect([...dialog.querySelectorAll('.dialog-head, .dialog-body')].map((part) => part.hasAttribute('inert'))).toEqual([true, true])
+    // The browser closes a modal dialog on an Escape that nobody kept.
+    expect(fireEvent.keyDown(document, { key: 'Escape' })).toBe(false)
+    expect(screen.queryByRole('dialog', { name: 'Pick' })).toBeNull()
+    expect(dialog.querySelector('[inert]')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'opener' }))
+  })
+
   it('is a sheet unless the caller asks for a full screen, whatever it contains', () => {
     expect(show().dialog.dataset.presentation).toBe('sheet')
     cleanup()

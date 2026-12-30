@@ -84,6 +84,12 @@ describe('gantt model', () => {
     expect(planBar(item('a', {}, { ...closing, plannedEndAt: null }))?.start.toISOString()).toBe('2026-10-29T09:00:00.000Z')
   })
 
+  it('puts lines with a bar, their own or below, first among siblings and keeps the order otherwise', () => {
+    const items = [item('a'), item('b'), item('b1', { parentId: 'b' }), item('b2', { parentId: 'b' }, planned()), item('c', {}, planned()), item('d')]
+    expect(ganttRows(items, true).map((row) => row.item.ticket.id)).toEqual(['b', 'b2', 'b1', 'c', 'a', 'd'])
+    expect(ganttRows(items).map((row) => row.item.ticket.id)).toEqual(['a', 'b', 'b1', 'b2', 'c', 'd'])
+  })
+
   it('finds a dependency whose successor starts before its predecessor ends, and nothing else', () => {
     const rows = ganttRows([
       item('a', {}, planned()),

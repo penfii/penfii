@@ -23,7 +23,7 @@
 .md-more-list.is-up { top: auto; bottom: 100%; }
 .md-more-list .md-menu-action { justify-content: flex-start; text-align: start; width: 100%; }
 .md-editor-body { position: relative; min-width: 0; }
-.md-textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; min-height: 4.5rem; font: inherit; line-height: 1.5; color: inherit; background: transparent; border: 0; border-radius: 8px; padding: var(--space-2) var(--space-3); box-shadow: none; }
+.md-textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; min-height: 4.5rem; font: inherit; font-size: calc(1em * var(--content-k, 1)); line-height: 1.5; color: inherit; background: transparent; border: 0; border-radius: 8px; padding: var(--space-2) var(--space-3); box-shadow: none; }
 .md-textarea:focus { outline: none; }
 .md-textarea[hidden], .md-editor-body [role='tabpanel'][hidden] { display: none; }
 .md-preview { min-height: 4.5rem; padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
@@ -44,7 +44,8 @@
 .md-uploads li[data-status='failed'] span:first-child { color: var(--danger, inherit); }
 .md-notice { margin: 0; font-size: 0.85rem; }
 .md-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-@media (max-width: 640px) { .md-textarea { font-size: 1rem; } }
+/* A touch screen: never under 16px (iOS zooms into a smaller field), else the content text size. */
+@media (max-width: 640px), (pointer: coarse) { .md-editor .md-textarea { font-size: max(16px, calc(0.875rem * var(--content-k, 1))); } }
 .md-stale { border: 1px solid var(--danger); border-radius: 8px; padding: var(--space-2) var(--space-3); background: var(--bg); }
 .md-stale p { margin: 0 0 var(--space-2); }
 .md-stale-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }

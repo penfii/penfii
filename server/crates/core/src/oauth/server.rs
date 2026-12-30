@@ -19,6 +19,13 @@ use crate::identity::{AuthSession, reauth_required, recently_authenticated};
 
 const REQUEST_TTL_SECONDS: i64 = 600;
 const CODE_TTL_SECONDS: i64 = 60;
+/// How long after its use a refresh token presented again is taken for the same request sent twice (two at once, or an
+/// answer that got lost) and gets the same answer, and how long that answer is kept in memory. Later it is a stolen one.
+/// See [`same_answer`].
+pub(super) const REFRESH_REPLAY_SECONDS: u64 = 30;
+/// How many rotations in a row may be repeated that way. Two who hold the tokens of one family must both present every
+/// refresh token to stay in it, so with a copy in use each rotation is repeated, however well it is timed.
+const REFRESH_REPLAYS_IN_A_ROW: i32 = 3;
 
 /// An RFC 6749 §5.2 error: `{"error": …, "error_description": …}` with an HTTP status.
 #[derive(Debug)]
@@ -477,7 +484,35 @@ pub async fn decide(
         drop(tx);
         return Err(reauth_required(pool, session).await);
     }
-    // One live grant per (user, client): a new consent replaces it and kills its tokens.
+    // Whoever ends all access of an account holds its row, and takes it before the grants: the other way round the two
+    // could wait for each other. Then the session is looked at again: it may have ended while this waited, and a
+    // connection made with it would outlive the end of all others.
+    sqlx::query("SELECT 1 FROM penfii.users WHERE id = $1 FOR KEY SHARE")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    let signed_in: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM penfii.sessions s JOIN penfii.users u ON u.id = s.user_id
+                        WHERE s.id = $1 AND u.id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()
+                          AND u.disabled_at IS NULL)",
+    )
+    .bind(session.id)
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !signed_in {
+        return Err(CoreError::Unauthenticated);
+    }
+    // One live grant per (user, client): a new consent replaces it and kills its tokens. The grant's row first, see
+    // `lock_family`.
+    sqlx::query(
+        "SELECT 1 FROM penfii.oauth_grants
+         WHERE user_id = $1 AND client_pk = $2 AND revoked_at IS NULL FOR NO KEY UPDATE",
+    )
+    .bind(user_id)
+    .bind(request.client.pk)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE penfii.oauth_tokens SET revoked_at = now()
          WHERE revoked_at IS NULL AND grant_id IN
@@ -564,7 +599,8 @@ pub struct TokenRequest {
     pub client_authentication: bool,
 }
 
-#[derive(Debug, Serialize)]
+/// Without `Debug`: the tokens in it must not reach a log.
+#[derive(Clone, Serialize)]
 pub struct TokenResponse {
     pub access_token: String,
     pub token_type: &'static str,
@@ -707,16 +743,33 @@ async fn grant_usable(conn: &mut PgConnection, grant_id: Uuid) -> Result<bool, s
     .await
 }
 
-/// Revokes every token of a family. A grant left with no token that works is revoked with them: the client can do
-/// nothing with it, so it is not a connected application any more.
-async fn revoke_family(conn: &mut PgConnection, family: Uuid) -> Result<(), sqlx::Error> {
+/// Whoever changes more than one token of a grant holds the grant's row first: a rotation, a reuse and a revocation that
+/// meet follow each other. Without it two of them could wait for each other's tokens, or a revocation could miss the
+/// pair that a rotation was just adding.
+async fn lock_family(conn: &mut PgConnection, family: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
+        "SELECT 1 FROM penfii.oauth_grants
+         WHERE id IN (SELECT grant_id FROM penfii.oauth_tokens WHERE family_id = $1)
+         ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(family)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Revokes every token of a family and says whether there was one left to revoke. A grant left with no token that works
+/// is revoked with them: the client can do nothing with it, so it is not a connected application any more.
+async fn revoke_family(conn: &mut PgConnection, family: Uuid) -> Result<bool, sqlx::Error> {
+    lock_family(&mut *conn, family).await?;
+    let revoked = sqlx::query(
         "UPDATE penfii.oauth_tokens SET revoked_at = now()
          WHERE family_id = $1 AND revoked_at IS NULL",
     )
     .bind(family)
     .execute(&mut *conn)
-    .await?;
+    .await?
+    .rows_affected();
     sqlx::query(
         "UPDATE penfii.oauth_grants g SET revoked_at = now(), revoked_reason = 'tokens_revoked'
          WHERE g.id IN (SELECT grant_id FROM penfii.oauth_tokens WHERE family_id = $1)
@@ -727,7 +780,7 @@ async fn revoke_family(conn: &mut PgConnection, family: Uuid) -> Result<(), sqlx
     .bind(family)
     .execute(conn)
     .await?;
-    Ok(())
+    Ok(revoked > 0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,6 +842,103 @@ async fn issue_pair(
     })
 }
 
+/// The scopes a refresh asks for: it can narrow what the token has, never widen it.
+fn refreshed_scope(stored: Vec<String>, asked: Option<&str>) -> Result<Vec<String>, OAuthError> {
+    let Some(asked) = asked.filter(|asked| !asked.trim().is_empty()) else {
+        return Ok(stored);
+    };
+    let asked: Vec<&str> = asked.split_whitespace().collect();
+    if asked
+        .iter()
+        .any(|scope| *scope != "offline_access" && !stored.iter().any(|has| has == scope))
+    {
+        return Err(OAuthError::new(
+            400,
+            "invalid_scope",
+            "scope exceeds the original grant",
+        ));
+    }
+    Ok(stored
+        .into_iter()
+        .filter(|scope| asked.contains(&scope.as_str()))
+        .collect())
+}
+
+/// The answer that the used refresh token `parent` got, once more, while it can still be the same request sent twice:
+/// used at most [`REFRESH_REPLAY_SECONDS`] ago, the same scopes, what it was exchanged for not used in turn, not revoked
+/// and not expired, and not too many rotations in a row repeated. `None`: a reuse. Other scopes are one too: the first
+/// request may have been a thief's, and only refusing the second would hide that. So is an answer this process does not
+/// have. The pair is the same one, never a second one, so a family has one valid refresh token at any time and a copy of
+/// it is found: by the first use after the window, or by [`REFRESH_REPLAYS_IN_A_ROW`] when its holder follows every
+/// rotation within it.
+///
+/// The memory has the answer; whether it may be given, the database says. The caller holds the grant's row, so nothing
+/// here changes meanwhile. The request's time is when its transaction began: one that waited for the first answer is not
+/// late.
+async fn same_answer(
+    conn: &mut PgConnection,
+    config: &OAuthConfig,
+    parent: Uuid,
+    family: Uuid,
+    scope: Result<Vec<String>, OAuthError>,
+) -> Result<Option<TokenResponse>, OAuthError> {
+    let (Some(kept), Ok(scope)) = (config.recent.find(family, parent), scope) else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "SELECT next.id, next.grant_id, next.replay_run, parent.replay_run + 1 AS run
+         FROM penfii.oauth_tokens parent
+         JOIN penfii.oauth_tokens next ON next.parent_id = parent.id AND next.family_id = parent.family_id
+         JOIN penfii.oauth_tokens access ON access.parent_id = parent.id AND access.family_id = parent.family_id
+         WHERE parent.id = $1 AND parent.family_id = $2
+           AND parent.used_at >= now() - make_interval(secs => $3) AND parent.replay_run < $4
+           AND next.kind = 'refresh' AND next.token_hash = $5 AND next.scope = $6
+           AND next.used_at IS NULL AND next.revoked_at IS NULL AND next.expires_at > now()
+           AND access.kind = 'access' AND access.token_hash = $7
+           AND access.revoked_at IS NULL AND access.expires_at > now()",
+    )
+    .bind(parent)
+    .bind(family)
+    .bind(REFRESH_REPLAY_SECONDS as f64)
+    .bind(REFRESH_REPLAYS_IN_A_ROW)
+    .bind(digest(&kept.refresh_token))
+    .bind(scope)
+    .bind(digest(&kept.access_token))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    // The first repeat of this rotation is counted and leaves a trace; more of them add nothing.
+    if row.try_get::<i32, _>("replay_run")? == 0 {
+        let run: i32 = row.try_get("run")?;
+        sqlx::query("UPDATE penfii.oauth_tokens SET replay_run = $2 WHERE id = $1")
+            .bind(row.try_get::<Uuid, _>("id")?)
+            .bind(run)
+            .execute(&mut *conn)
+            .await?;
+        crate::audit::write(
+            &mut *conn,
+            crate::audit::Entry {
+                workspace_id: None,
+                actor: None,
+                action: "oauth.refresh_repeated",
+                outcome: "OK",
+                target_kind: "oauth_grant",
+                target_id: Some(row.try_get("grant_id")?),
+                command_id: None,
+                data: json!({"inARow": run}),
+            },
+        )
+        .await?;
+        tracing::warn!(
+            in_a_row = run,
+            "oauth refresh token sent twice; answered with the same tokens again"
+        );
+    }
+    Ok(Some(kept))
+}
+
 async fn refresh_grant(
     pool: &PgPool,
     config: &OAuthConfig,
@@ -803,6 +953,15 @@ async fn refresh_grant(
         ));
     };
     let mut tx = pool.begin().await?;
+    // The grant's row before the token's, see `lock_family`; the statement after it sees what the one before did.
+    sqlx::query(
+        "SELECT 1 FROM penfii.oauth_grants
+         WHERE id = (SELECT grant_id FROM penfii.oauth_tokens WHERE token_hash = $1 AND kind = 'refresh')
+         FOR NO KEY UPDATE",
+    )
+    .bind(digest(presented))
+    .execute(&mut *tx)
+    .await?;
     let row = sqlx::query(
         "SELECT t.id, t.grant_id, t.family_id, t.scope, t.resource, t.expires_at,
                 t.absolute_expires_at, t.used_at, t.revoked_at, c.client_id
@@ -818,10 +977,39 @@ async fn refresh_grant(
     let family: Uuid = row.try_get("family_id")?;
     let used_at: Option<DateTime<Utc>> = row.try_get("used_at")?;
     let revoked_at: Option<DateTime<Utc>> = row.try_get("revoked_at")?;
+    let token_id: Uuid = row.try_get("id")?;
+    let grant_id: Uuid = row.try_get("grant_id")?;
+    let stored_client: String = row.try_get("client_id")?;
+    let scope = refreshed_scope(row.try_get("scope")?, request.scope.as_deref());
     if used_at.is_some() {
+        if revoked_at.is_none()
+            && stored_client == client_id
+            && grant_usable(&mut tx, grant_id).await?
+            && let Some(response) = same_answer(&mut tx, config, token_id, family, scope).await?
+        {
+            tx.commit().await?;
+            return Ok(response);
+        }
         // A used refresh token presented again means a copy exists somewhere.
-        revoke_family(&mut tx, family).await?;
+        // Only what ended something is written down: whoever holds a dead token could fill the log with it.
+        if revoke_family(&mut tx, family).await? {
+            crate::audit::write(
+                &mut *tx,
+                crate::audit::Entry {
+                    workspace_id: None,
+                    actor: None,
+                    action: "oauth.refresh_reused",
+                    outcome: "OK",
+                    target_kind: "oauth_grant",
+                    target_id: Some(grant_id),
+                    command_id: None,
+                    data: json!({}),
+                },
+            )
+            .await?;
+        }
         tx.commit().await?;
+        config.recent.forget_family(family);
         tracing::warn!(%family, "oauth refresh token reuse; token family revoked");
         return Err(OAuthError::invalid_grant(
             "the refresh token was already used",
@@ -831,8 +1019,6 @@ async fn refresh_grant(
     let absolute: DateTime<Utc> = row
         .try_get::<Option<DateTime<Utc>>, _>("absolute_expires_at")?
         .unwrap_or(expires_at);
-    let stored_client: String = row.try_get("client_id")?;
-    let grant_id: Uuid = row.try_get("grant_id")?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
         .fetch_one(&mut *tx)
         .await?;
@@ -843,31 +1029,8 @@ async fn refresh_grant(
     {
         return Err(OAuthError::invalid_grant("the refresh token is not valid"));
     }
-    let stored_scope: Vec<String> = row.try_get("scope")?;
-    let scope = match request.scope.as_deref() {
-        // Refresh can narrow, never widen.
-        Some(asked) if !asked.trim().is_empty() => {
-            let asked: Vec<String> = asked.split_whitespace().map(str::to_string).collect();
-            if asked
-                .iter()
-                .any(|scope| scope != "offline_access" && !stored_scope.contains(scope))
-            {
-                return Err(OAuthError::new(
-                    400,
-                    "invalid_scope",
-                    "scope exceeds the original grant",
-                ));
-            }
-            stored_scope
-                .iter()
-                .filter(|scope| asked.contains(scope))
-                .cloned()
-                .collect()
-        }
-        _ => stored_scope,
-    };
+    let scope = scope?;
     let resource: String = row.try_get("resource")?;
-    let token_id: Uuid = row.try_get("id")?;
     sqlx::query("UPDATE penfii.oauth_tokens SET used_at = now() WHERE id = $1")
         .bind(token_id)
         .execute(&mut *tx)
@@ -891,7 +1054,16 @@ async fn refresh_grant(
         Some(token_id),
     )
     .await?;
-    tx.commit().await?;
+    // Before the commit: when its answer is lost, or this request is dropped meanwhile, the app asks again.
+    let kept = config.recent.keep(family, token_id, response.clone());
+    if let Err(error) = tx.commit().await {
+        // The database answered with a refusal. After a lost connection nobody knows, and the answer stays: whether it may
+        // be given is asked there anyway.
+        if error.as_database_error().is_some() {
+            config.recent.forget(family, kept);
+        }
+        return Err(error.into());
+    }
     Ok(response)
 }
 
@@ -974,14 +1146,25 @@ pub async fn authenticate_bearer(
     let grant_id: Uuid = row.try_get("grant_id")?;
     let used_age: Option<f64> = row.try_get("used_age_seconds")?;
     if used_age.is_none_or(|age| age > 60.0) {
-        let _ = sqlx::query("UPDATE penfii.oauth_tokens SET last_used_at = now() WHERE id = $1")
-            .bind(token_id)
-            .execute(pool)
-            .await;
-        let _ = sqlx::query("UPDATE penfii.oauth_grants SET last_used_at = now() WHERE id = $1")
-            .bind(grant_id)
-            .execute(pool)
-            .await;
+        // One statement for both rows. A row another transaction holds is skipped, not waited for: of requests that
+        // come together one writes, and a revocation, which takes the two rows in either order, cannot deadlock with it.
+        let _ = sqlx::query(
+            "WITH token AS (
+                 SELECT id FROM penfii.oauth_tokens
+                 WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds')
+                 FOR NO KEY UPDATE SKIP LOCKED),
+             granted AS (
+                 SELECT id FROM penfii.oauth_grants
+                 WHERE id = $2 AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds')
+                 FOR NO KEY UPDATE SKIP LOCKED),
+             touched AS (
+                 UPDATE penfii.oauth_tokens SET last_used_at = now() WHERE id IN (SELECT id FROM token))
+             UPDATE penfii.oauth_grants SET last_used_at = now() WHERE id IN (SELECT id FROM granted)",
+        )
+        .bind(token_id)
+        .bind(grant_id)
+        .execute(pool)
+        .await;
     }
     Ok(Some(Principal {
         user_id: row.try_get("user_id")?,
@@ -1096,9 +1279,25 @@ pub async fn revoke_grant(
     Ok(())
 }
 
+/// The grants of a person before their tokens, see [`lock_family`].
+pub(crate) async fn lock_grants_of(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT 1 FROM penfii.oauth_grants WHERE user_id = $1 AND revoked_at IS NULL
+         ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(user_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// "Disconnect all apps": its own action, needs recent authentication at the route.
 pub async fn revoke_all_grants(pool: &PgPool, user_id: Uuid) -> Result<u64, CoreError> {
     let mut tx = pool.begin().await?;
+    lock_grants_of(&mut tx, user_id).await?;
     sqlx::query(
         "UPDATE penfii.oauth_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND grant_id IN
             (SELECT id FROM penfii.oauth_grants WHERE user_id = $1 AND revoked_at IS NULL)",

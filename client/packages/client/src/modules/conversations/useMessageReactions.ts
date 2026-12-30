@@ -3,9 +3,12 @@ import type { Message } from '@penfii/contracts'
 import { isNotFound, newIdempotencyKey } from '@penfii/api-client'
 import { api } from '../../api'
 import { reactionPressed, withToggledReaction } from './reactions'
+import { useI18n } from '../../i18n/I18nProvider'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Putting and taking back one's own reaction: shown at once, one request at a time. */
 export function useMessageReactions(message: Message, currentUserId: string, row: { onMessage: (message: Message) => void; setError: (error: string | null) => void; writeError: (caught: unknown) => string; onNotFound: () => void }) {
+  const { t } = useI18n()
   const { onMessage, setError, writeError, onNotFound } = row
   const [busyEmoji, setBusyEmoji] = useState<string | null>(null)
   // The message as it is when a refusal comes back, which may not be what it was when the reaction was sent.
@@ -29,7 +32,7 @@ export function useMessageReactions(message: Message, currentUserId: string, row
         onMessage(withToggledReaction(now, emoji, currentUserId))
       }
       if (isNotFound(caught)) onNotFound()
-      else setError(writeError(caught))
+      else setError(noAnswer(caught) ? t('lost.done') : writeError(caught))
     } finally {
       setBusyEmoji(null)
     }

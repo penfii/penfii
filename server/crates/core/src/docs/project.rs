@@ -44,22 +44,68 @@ pub(super) fn project_mismatch() -> CoreError {
 
 /// A page in an archived Project takes no comment, edit or removal of one: the page and its comments are read-only
 /// until the Project is unarchived (the page's own rights already forbid editing it, see `visibility::doc_rights`).
+/// The refusal names which it is: a Project in the trash answers `project_trashed`, also when it was archived before.
 pub(super) async fn require_project_open(
     conn: &mut PgConnection,
     page_id: Uuid,
 ) -> Result<(), CoreError> {
-    let closed: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM penfii.projects pr WHERE pr.id IN (p.project_id, p.scope_project_id)
-                        AND (pr.archived_at IS NOT NULL OR pr.trashed_at IS NOT NULL))
+    let closed: Option<Option<bool>> = sqlx::query_scalar(
+        "SELECT (SELECT bool_or(pr.trashed_at IS NOT NULL) FROM penfii.projects pr
+                  WHERE pr.id IN (p.project_id, p.scope_project_id)
+                    AND (pr.archived_at IS NOT NULL OR pr.trashed_at IS NOT NULL))
          FROM penfii.doc_pages p WHERE p.id = $1",
     )
     .bind(page_id)
     .fetch_optional(&mut *conn)
     .await?;
-    if closed == Some(true) {
-        return Err(CoreError::project_not_writable("project_archived"));
+    match closed.flatten() {
+        Some(true) => Err(CoreError::project_not_writable("project_trashed")),
+        Some(false) => Err(CoreError::project_not_writable("project_archived")),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Where Projects stand, for someone who reads Docs in them (PFI-299): ARCHIVED and TRASHED take no writes. The name is
+/// the Project's participants' alone; anyone else learns no more than a refused write already says.
+pub(super) async fn project_states(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<(Uuid, &'static str, Option<String>)>, CoreError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Participation as `penfii.in_share_scope` has it, but for its trash clause: a Project in the trash lets nobody in,
+    // and the people who took part are still told which one it is.
+    let rows: Vec<(Uuid, bool, bool, Option<String>)> = sqlx::query_as(
+        "SELECT p.id, p.trashed_at IS NOT NULL, p.archived_at IS NOT NULL,
+                CASE WHEN EXISTS (SELECT 1 FROM penfii.project_user_grants g WHERE g.project_id = p.id AND g.user_id = $2)
+                       OR EXISTS (SELECT 1 FROM penfii.project_teams pt
+                                  JOIN penfii.team_members tm ON tm.team_id = pt.team_id
+                                  WHERE pt.project_id = p.id AND pt.access_role IS NOT NULL AND tm.user_id = $2)
+                       OR EXISTS (SELECT 1 FROM penfii.project_group_grants pg
+                                  JOIN penfii.groups gr ON gr.id = pg.group_id AND gr.deleted_at IS NULL
+                                  LEFT JOIN penfii.group_members gm ON gm.group_id = gr.id
+                                  LEFT JOIN penfii.team_members tm ON tm.team_id = gr.system_team_id
+                                  WHERE pg.project_id = p.id AND (gm.user_id = $2 OR tm.user_id = $2))
+                     THEN p.name END
+         FROM penfii.projects p WHERE p.id = ANY($1) ORDER BY p.id",
+    )
+    .bind(ids)
+    .bind(actor)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, trashed, archived, name)| {
+            let state = match (trashed, archived) {
+                (true, _) => "TRASHED",
+                (false, true) => "ARCHIVED",
+                (false, false) => "ACTIVE",
+            };
+            (id, state, name)
+        })
+        .collect())
 }
 
 pub(super) async fn check_project(
@@ -135,10 +181,7 @@ pub(super) async fn retarget_subtree(
     current: Option<Uuid>,
     project: Option<Uuid>,
 ) -> Result<Vec<Uuid>, CoreError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
-        .bind(workspace)
-        .execute(&mut *conn)
-        .await?;
+    crate::locks::doc_tree(&mut *conn, workspace).await?;
     let below: Vec<Uuid> = sqlx::query_scalar(
         "WITH RECURSIVE down AS (
            SELECT id FROM penfii.doc_pages WHERE parent_id=$1 AND deleted_at IS NULL

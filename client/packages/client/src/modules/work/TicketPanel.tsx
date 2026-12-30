@@ -29,6 +29,8 @@ import { OpenChildrenNote, ParentArchivedNote } from './ParentNotices'
 import { ReferencedBy } from '../docs/ReferencedBy'
 import { messageHref } from '../conversations/messageHref'
 import { HistoryTab } from './HistoryTab'
+import { withTexts } from '../../i18n/withTexts'
+import { useHistoryAddress } from '../history/historyAddress'
 import { ScheduleSection } from './PlanFields'
 import { SavedButtons } from '../personal/SavedButtons'
 import { useIsMobile } from '../../design/useIsMobile'
@@ -62,9 +64,11 @@ import { TICKET_PANEL, leavesTicketPanel } from './panelParam'
 import { StateMenu } from './StateMenu'
 
 /** Below this panel width Favorite, Later and Pin fold into one More menu; Watch and Previous / Next stay. */
-const NARROW_PANEL = 600
+const NARROW_PANEL_REM = 37.5
 const CommentList = lazy(() => import('./CommentsTab').then((module) => ({ default: module.CommentList })))
 const CommentComposer = lazy(() => import('./CommentsTab').then((module) => ({ default: module.CommentComposer })))
+// The history window brings the comparison with it.
+const TicketHistory = lazy(() => withTexts(() => import('./TicketHistory'), 'TicketHistory')().then((module) => ({ default: module.TicketHistory })))
 
 /**
  * True while the element is narrower than `limit`, a DOM without ResizeObserver counts as wide. `null` only until the
@@ -73,7 +77,7 @@ const CommentComposer = lazy(() => import('./CommentsTab').then((module) => ({ d
  * reported, mounted Watch, Later and Pin twice, once in each arrangement, and the first requests were cancelled by the
  * swap (PFI-144).
  */
-function useNarrowWidth(ref: React.RefObject<HTMLElement | null>, limit: number): boolean | null {
+function useNarrowWidth(ref: React.RefObject<HTMLElement | null>, rems: number): boolean | null {
   const [narrow, setNarrow] = useState<boolean | null>(null)
   useLayoutEffect(() => {
     const element = ref.current
@@ -81,13 +85,15 @@ function useNarrowWidth(ref: React.RefObject<HTMLElement | null>, limit: number)
       setNarrow(false)
       return
     }
+    // In rem, so a larger text stacks sooner (PFI-353); read each time, the setting can change.
+    const limit = () => rems * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
     // The observer reports the content box; this is the same width, read now.
     const style = getComputedStyle(element)
-    setNarrow(element.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0) < limit)
-    const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < limit))
+    setNarrow(element.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0) < limit())
+    const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < limit()))
     observer.observe(element)
     return () => observer.disconnect()
-  }, [ref, limit])
+  }, [ref, rems])
   return narrow
 }
 
@@ -246,7 +252,7 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
   const transferActions = ctx.board.canEdit ? [{ key: 'copy', label: t('work.copy.button'), onSelect: () => setCopyOpen(true) }, { key: 'move', label: t('work.move.button'), onSelect: () => setMoveOpen(true) }, { key: 'mirror', label: t('work.mirror.button'), onSelect: () => setMirrorOpen(true) }, ...automation.actions] : []
   const clipboard = useClipboardCopy()
   const headRef = useRef<HTMLElement>(null)
-  const narrow = useNarrowWidth(headRef, NARROW_PANEL)
+  const narrow = useNarrowWidth(headRef, NARROW_PANEL_REM)
 
   async function copyKey() {
     if (!(await clipboard.copy(ticket.key))) return
@@ -329,6 +335,7 @@ function failureMessageKey(failure: NonNullable<ReturnType<typeof useTicketEdito
     case 'invalidValue': return 'work.panel.invalidValue'
     case 'accessEnded': return 'work.panel.accessEnded'
     case 'notEditable': return 'work.panel.notEditable'
+    case 'lost': return 'lost.save'
     case 'save':
     default: return 'work.panel.saveError'
   }
@@ -344,6 +351,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   const editor = useTicketEditor(ticket, transitionFlow.run, (stateId) => ctx.board.states.find((state) => state.id === stateId)?.name ?? '')
   const layout = useFieldLayout(ticket.workspaceId)
   const [tab, setTab] = useState<TabId>('comments')
+  const history = useHistoryAddress()
   // A link to a comment (`?comment=`) is read on the comments tab, whichever tab was open.
   const linkedComment = new URLSearchParams(useLocation().search).get('comment')
   useEffect(() => { if (linkedComment) setTab('comments') }, [linkedComment])
@@ -382,7 +390,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView?.({ block: 'start' })
   const failureText = editor.failure ? t(failureMessageKey(editor.failure)) : ''
   // A failed title save is shown at the title with its own retry and cancel; the panel's general line would repeat it.
-  const titleFailure = title.saveFailed && editor.failure === 'save'
+  const titleFailure = title.saveFailed && (editor.failure === 'save' || editor.failure === 'lost')
 
   return (
     <>
@@ -454,6 +462,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
         inConflict={editor.conflict?.patch.title !== undefined}
         onChooseOffer={() => title.kept.edit(() => undefined)}
         failed={titleFailure}
+        lost={editor.failure === 'lost'}
         onDismissFailure={editor.clearFailure}
       />
       {title.draft === ticket.title ? <KeptEditOffer part="title" readOnly={!canEdit} base={title.kept.base} saved={ticket.title} onStanding={title.setOffered} onContinue={title.resume} /> : null}
@@ -531,7 +540,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
             <div className="tab-body" role="tabpanel">
               {tab === 'comments' ? <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}><CommentList ticketId={ticket.id} workspaceId={ticket.workspaceId} onView={onCommentView} projectArchived={projectArchived} /></Suspense> : null}
               {tab === 'activity' ? <ActivityTab ticketId={ticket.id} /> : null}
-              {tab === 'history' ? <HistoryTab ticket={ticket} canEdit={canEdit} /> : null}
+              {tab === 'history' ? <HistoryTab ticket={ticket} /> : null}
             </div>
           </section>
           <footer className="ticket-meta-foot">
@@ -539,13 +548,19 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
             <span>{channel ? `#${channel.name}` : t('work.channel.project')}</span>
             {layout.shown('createdAt') ? <span>{t('work.field.created')} {formatStamp(ticket.createdAt, locale)}</span> : null}
             {ticket.copiedFrom ? <span>{t('work.copiedFrom', { key: ticket.copiedFrom.key })}</span> : null}
+            <span className="ticket-meta-actions">
             {ctx.board.canManageWorkflow ? <ArchiveTicketButton ticketId={ticket.id} ticketKey={ticket.key} projectId={ticket.projectId} archived={Boolean(ticket.archivedAt)} /> : null}
             {ctx.board.canManageWorkflow ? <TrashTicketButton ticketId={ticket.id} ticketKey={ticket.key} projectId={ticket.projectId} onDone={onClose} /> : null}
+            </span>
           </footer>
         </div>
       </div>
       </div>
     </div>
+      {/* At the level of the Ticket, so that choosing another tab under it does not take the window away. */}
+      {history.record === null ? null : (
+        <Suspense fallback={null}><TicketHistory key={ticket.id} ticket={ticket} canEdit={canEdit && !projectArchived} address={history} /></Suspense>
+      )}
       {/* On a phone the way to the Project is the last thing of the detail (design 11), not a crowded top bar. */}
       {mobile ? <div className="open-in-project-row"><OpenInProject ticket={ticket} workspaceId={ticket.workspaceId} block /></div> : null}
       {scroll.scrolled || (tab === 'comments' && commentView && commentView.shown < commentView.total) ? (

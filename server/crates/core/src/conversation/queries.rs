@@ -95,7 +95,8 @@ pub async fn list_channel_members(
     actor_id: Uuid,
     channel_id: Uuid,
 ) -> Result<Vec<ChannelMember>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let st = standing(&mut tx, actor_id, channel_id).await?;
     // The people of a channel are what its Project's admin runs, so they see the list of a private
     // channel they cannot read (names and roles, never messages).
@@ -135,7 +136,14 @@ pub async fn get_conversation(
     user_id: Uuid,
     conversation_id: Uuid,
 ) -> Result<Conversation, CoreError> {
-    let mut tx = pool.begin().await?;
+    // The read position is made on first use; that write commits on its own, and everything returned is then read
+    // with the right in one snapshot.
+    let mut conn = pool.acquire().await?;
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    access::require_read(&mut tx, user_id, conversation_id).await?;
+    reads::ensure_conversation_read(&mut tx, conversation_id, user_id).await?;
+    tx.commit().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = access::require_read(&mut tx, user_id, conversation_id).await?;
     let channel = if access.kind == "CHANNEL" {
         load_channel(&mut tx, conversation_id, user_id)
@@ -154,46 +162,10 @@ pub async fn get_conversation(
     } else {
         Vec::new()
     };
-    let read = reads::ensure_conversation_read(&mut tx, conversation_id, user_id).await?;
+    let read = reads::conversation_read(&mut tx, conversation_id, user_id).await?;
     let conversation = conversation_from(access, channel, member_ids, read);
     tx.commit().await?;
     Ok(conversation)
-}
-
-/// Which of these conversations are ones whose unread messages the person's side list counts, as of now: a readable
-/// channel they are in (or a public channel of a Project they are in) and a direct conversation of theirs, each in a
-/// Workspace they are an active member of. The same rule as the Space listing ([`crate::access::CHANNEL_COUNTED`]), so
-/// a socket names to the person only what is theirs, and exactly what a count of theirs can have changed for.
-pub async fn counted_unread_for(
-    pool: &PgPool,
-    user_id: Uuid,
-    ids: &[Uuid],
-) -> Result<Vec<Uuid>, CoreError> {
-    let sql = format!(
-        "SELECT ch.id
-         FROM penfii.channels ch
-         JOIN penfii.conversations c ON c.id = ch.id
-         JOIN penfii.workspace_members wm
-           ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
-         LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
-         WHERE ch.id = ANY($1)
-           AND {readable}
-           AND {counted}
-         UNION ALL
-         SELECT c.id
-         FROM penfii.dm_members me
-         JOIN penfii.conversations c ON c.id = me.conversation_id
-         JOIN penfii.workspace_members wm
-           ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
-         WHERE me.conversation_id = ANY($1) AND me.user_id = $2",
-        readable = crate::access::CHANNEL_READABLE,
-        counted = crate::access::CHANNEL_COUNTED,
-    );
-    Ok(sqlx::query_scalar(&sql)
-        .bind(ids)
-        .bind(user_id)
-        .fetch_all(pool)
-        .await?)
 }
 
 /// The Workspaces the person is an active member of: what a user socket keeps to drop the notices of any other Workspace
@@ -212,10 +184,22 @@ pub async fn readable_head(
     user_id: Uuid,
     conversation_id: Uuid,
 ) -> Result<ConvAccess, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = access::require_read(&mut tx, user_id, conversation_id).await?;
     tx.commit().await?;
     Ok(access)
+}
+
+/// Where a reader that holds a conversation's changes up to `after` goes on; `None` when it must read the messages again,
+/// because changes after its position are no longer kept (below the replay floor) or the position is not one of this feed
+/// (past the newest change: a restored backup). 0 is a reader that has seen nothing: it starts after the floor.
+pub fn continue_from(conversation: &ConvAccess, after: i64) -> Option<i64> {
+    let kept = conversation.replay_floor_seq..=conversation.last_change_seq;
+    match after {
+        0 => Some(conversation.replay_floor_seq),
+        after => kept.contains(&after).then_some(after),
+    }
 }
 
 pub async fn list_changes(
@@ -233,14 +217,13 @@ pub async fn list_changes(
     let mut conn = pool.acquire().await?;
     let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let readable = access::require_read(&mut tx, user_id, conversation_id).await?;
-    // Changes up to the replay floor are no longer kept: a cursor below it would skip some without saying so. The
-    // WebSocket answers `resync_required` for it; this list says the same (0 still means "from the oldest kept change").
-    if after_seq > 0 && after_seq < readable.replay_floor_seq {
+    // The WebSocket answers `resync_required` for the same positions.
+    let Some(from) = continue_from(&readable, after_seq) else {
         return Err(CoreError::conflict(
             "resync_required",
-            "the changes after this cursor are no longer kept; read the messages again and follow from the newest changeSeq",
+            "the changes after this cursor are not known here; read the messages again and follow from the newest changeSeq",
         ));
-    }
+    };
     let changes = sqlx::query_as::<_, ChangeRow>(
         "SELECT conversation_id, change_seq, message_id, message_version, change_kind, occurred_at
          FROM penfii.conversation_changes
@@ -249,7 +232,7 @@ pub async fn list_changes(
          LIMIT $3",
     )
     .bind(conversation_id)
-    .bind(after_seq)
+    .bind(from)
     .bind(limit)
     .fetch_all(&mut *tx)
     .await?;

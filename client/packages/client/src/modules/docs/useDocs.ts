@@ -22,9 +22,9 @@ export function useDocTreeCommands(workspaceId: string) {
   ])
   return {
     create: useMutation({
-      mutationFn: (input: { title: string; parentId?: string | null; projectId?: string | null; visibility?: DocVisibility; scopeProjectId?: string | null; scopeTeamId?: string | null; templateId?: string }) =>
+      mutationFn: ({ key, ...input }: { key?: string; title: string; parentId?: string | null; projectId?: string | null; visibility?: DocVisibility; scopeProjectId?: string | null; scopeTeamId?: string | null; templateId?: string }) =>
         // A caller that names no sharing gets the place's (M42); the server's own default is unchanged.
-        api.createDoc(workspaceId, { ...shareFields(startScope(input.projectId ?? null)), ...input }),
+        api.createDoc(workspaceId, { ...shareFields(startScope(input.projectId ?? null)), ...input }, key),
       onSuccess: refresh,
     }),
     rename: useMutation({

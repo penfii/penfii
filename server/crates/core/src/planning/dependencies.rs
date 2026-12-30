@@ -424,6 +424,7 @@ pub async fn add_dependency(
             ticket_revision_no: successor.revision_no,
             change_kind: change_kind.into(),
             write_id: None,
+            shown_in: Default::default(),
         }),
     ))
 }
@@ -554,6 +555,7 @@ pub async fn remove_dependency(
         ticket_revision_no: successor.revision_no,
         change_kind: change_kind.into(),
         write_id: None,
+        shown_in: Default::default(),
     }))
 }
 
@@ -699,6 +701,7 @@ pub async fn set_waiver(
             ticket_revision_no: successor.revision_no,
             change_kind: change_kind.into(),
             write_id: None,
+            shown_in: Default::default(),
         }),
     ))
 }

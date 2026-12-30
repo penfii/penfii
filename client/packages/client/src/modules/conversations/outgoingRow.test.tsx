@@ -17,19 +17,20 @@ function Send({ cause, place }: { cause: unknown; place: string }) {
   )
 }
 
-const cases: Array<[string, unknown, RegExp | null]> = [
-  ['the database is unavailable', new ApiError(503, 'db_unavailable', 'x'), /데이터베이스를 쓸 수 없습니다/],
-  ['the server does not answer', new TypeError('Failed to fetch'), /서버가 응답하지 않습니다/],
-  ['a gateway answers for the server', new ApiError(502, 'x', 'x'), /서버가 응답하지 않습니다/],
-  ['the message was refused', new ApiError(400, 'validation', 'x'), null],
+const cases: Array<[string, unknown, boolean]> = [
+  ['the database is unavailable', new ApiError(503, 'db_unavailable', 'x'), true],
+  ['the server does not answer', new TypeError('Failed to fetch'), true],
+  ['a gateway answers for the server', new ApiError(502, 'x', 'x'), true],
+  ['the message was refused', new ApiError(400, 'validation', 'x'), false],
+  ['the message never left, offline', new ApiError(0, 'offline', 'x'), false],
 ]
 
-describe('a send that failed says why when the server could not answer (UI-1 O-10)', () => {
-  it.each(cases)('%s', async (name, cause, sentence) => {
+describe('a send says "not sent" only when that is known (UI-1 O-10)', () => {
+  it.each(cases)('%s', async (name, cause, unknown) => {
     render(<I18nProvider><Send cause={cause} place={name} /></I18nProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'go' }))
-    await screen.findByText('보내지 못했습니다')
-    if (sentence) expect(screen.getByRole('alert').textContent).toMatch(sentence)
+    await screen.findByText(unknown ? '전달을 확인하지 못했습니다' : '보내지 못했습니다')
+    if (unknown) expect(screen.getByRole('alert').textContent).toMatch(/다시 보내도 메시지가 두 번 올라가지 않습니다/)
     else expect(screen.queryByRole('alert')).toBeNull()
   })
 })

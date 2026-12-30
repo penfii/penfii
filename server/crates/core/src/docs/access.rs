@@ -62,9 +62,20 @@ pub(super) async fn lock_readable(
     actor: Uuid,
     page_id: Uuid,
 ) -> Result<(Uuid, DocRights), CoreError> {
-    let Some(workspace) = sqlx::query_scalar::<_, Uuid>(
-        "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
-    )
+    readable_rights(conn, actor, page_id, true).await
+}
+
+/// [`lock_readable`], with the row lock only when `lock` asks for it.
+pub(super) async fn readable_rights(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    page_id: Uuid,
+    lock: bool,
+) -> Result<(Uuid, DocRights), CoreError> {
+    let Some(workspace) = sqlx::query_scalar::<_, Uuid>(&format!(
+        "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL{}",
+        if lock { " FOR UPDATE" } else { "" }
+    ))
     .bind(page_id)
     .fetch_optional(&mut *conn)
     .await?

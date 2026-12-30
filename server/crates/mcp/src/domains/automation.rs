@@ -70,6 +70,7 @@ fn schema_create() -> Value {
             "ownerUserId": uuid_property("The person who owns the rule and is told when it needs attention (default: you). An active member who may manage the rule; see member_search."),
             "templateId": {"type": "string", "description": "A template from automation_template_list. The rule is made from it as a draft."},
             "templateInputs": {"type": "object", "additionalProperties": true, "description": "The template's inputs (for example statusId, assigneeId)."},
+            "locale": {"type": "string", "enum": ["ko-KR", "en-US"], "description": "With a template, the language of the texts the rule writes (comments, messages, button and field names). English without it."},
             "definition": {"type": "object", "additionalProperties": true, "description": "The draft itself, when no template is used: {schema:1, trigger, branches, scope, settings}. See docs/automation.md."},
             "idempotencyKey": idempotency_key_property()}),
         &["workspaceId", "name"],
@@ -495,7 +496,7 @@ pub(super) async fn run(
                     }
                     let project = project.ok_or_else(|| Failure::invalid("a PROJECT rule names its project (projectId)"))?;
                     let inputs: Map<String, Value> = args.get("templateInputs").and_then(Value::as_object).cloned().unwrap_or_default();
-                    templates::create_from_template_keyed(pool, user, template, workspace, project, Some(name), description, owner, &inputs, key.as_deref()).await?
+                    templates::create_from_template_keyed(pool, user, template, workspace, project, Some(name), description, owner, &inputs, string_arg(args, "locale"), key.as_deref()).await?
                 } else {
                     rules::create_rule_keyed(pool, user, CreateAutomationRuleRequest {
                         workspace_id: workspace,

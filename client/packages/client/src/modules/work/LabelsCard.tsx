@@ -16,6 +16,7 @@ import { errorCode, errorDetails } from './ticketModel'
 import { ReadOnlyBadge } from './ReadOnlyBadge'
 import { LABEL_NAME_MAX } from '../../ui/fieldLimits'
 import { QueryError, failedOf } from '../../ui/QueryError'
+import { noAnswer, useRetryKey } from '../../ui/lostAnswer'
 
 
 export type GroupConflict = { ticketId: string; key: string; title: string; labelIds: string[] }
@@ -58,6 +59,7 @@ function LabelsCardBody({ workspaceId, projectId, canEdit, readOnly = false }: {
   const [error, setError] = useState<MessageKey | null>(null)
   const [conflict, setConflict] = useState<{ groupName: string; conflicts: GroupConflict[]; blocked: boolean; retry: () => Promise<void> } | null>(null)
   const [newName, setNewName] = useState('')
+  const { keyFor, forget } = useRetryKey()
   const [newSelection, setNewSelection] = useState<LabelSelection>('MULTIPLE')
   const [renaming, setRenaming] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
@@ -65,27 +67,36 @@ function LabelsCardBody({ workspaceId, projectId, canEdit, readOnly = false }: {
   const reload = () => Promise.all([queryClient.invalidateQueries({ queryKey: queryKeys.labelGroups(projectId) }), queryClient.invalidateQueries({ queryKey: queryKeys.projectLabels(projectId) })])
 
   /** Runs one change; a refusal because Tickets would hold two labels of a single group opens the list to settle. */
-  async function run(change: () => Promise<unknown>) {
+  async function attempt(change: () => Promise<unknown>, lost: 'lost.done' | 'lost.again' = 'lost.done'): Promise<boolean> {
     setError(null)
+    let ok = false
     try {
       await change()
+      ok = true
       setConflict(null)
     } catch (cause) {
       const found = readConflict(cause)
-      if (found) setConflict({ ...found, retry: async () => run(change) })
-      else setError(failureKey(cause))
+      if (found) setConflict({ ...found, retry: () => run(change) })
+      else setError(noAnswer(cause) ? lost : failureKey(cause))
     }
     await reload()
+    return ok
   }
 
   const ordered = [...(groups.data ?? [])].sort((a, b) => a.position - b.position)
   const all = labels.data ?? []
   const inGroup = (group: LabelGroup | null) => all.filter((label) => (label.groupId ?? null) === (group?.id ?? null))
 
+  async function run(change: () => Promise<unknown>) {
+    await attempt(change)
+  }
   async function addGroup() {
     const name = newName.trim()
     if (!name) return
-    await run(() => api.createLabelGroup(projectId, { name, selection: newSelection }, newIdempotencyKey()))
+    const body = { name, selection: newSelection }
+    // What was typed stays until the group is made.
+    if (!(await attempt(() => api.createLabelGroup(projectId, body, keyFor(body)), 'lost.again'))) return
+    forget()
     setNewName('')
   }
 
@@ -231,8 +242,8 @@ function ConflictDialog({
       await api.updateTicket(item.ticketId, { expectedRevision: ticket.revisionNo, labelIds: next }, newIdempotencyKey())
       setOpen((current) => current.filter((entry) => entry.ticketId !== item.ticketId))
       onResolved()
-    } catch {
-      setFailed((current) => ({ ...current, [item.ticketId]: 'labelGroups.conflict.failed' }))
+    } catch (cause) {
+      setFailed((current) => ({ ...current, [item.ticketId]: noAnswer(cause) ? 'lost.done' : 'labelGroups.conflict.failed' }))
     } finally {
       setBusy(null)
     }

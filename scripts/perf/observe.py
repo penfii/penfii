@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PFI-279: read-only observation of a running Penfii Compose deployment.
 
-  DOCKER_HOST=ssh://<host> python3 -I scripts/perf/observe.py collect --out DIR [--project penfii]   # at least daily
-  python3 -I scripts/perf/observe.py report --out DIR
+  DOCKER_HOST=ssh://<host> python3 -I scripts/perf/observe.py collect --out DIR [--project penfii]   # one DIR per release
+  python3 -I scripts/perf/observe.py report --out DIR [--against DIR_OF_THE_RELEASE_BEFORE]
 
 `collect` only runs `docker ps/logs/inspect/stats`, `wget` of /readyz inside the web container, `df` inside
 two containers and SELECTs in a read-only transaction. It writes nothing outside DIR.
@@ -116,6 +116,32 @@ def collect(args):
     print(f"{len(rows)} requests, log_gap={snap['log_gap']}, restarts={sum(c['restarts'] for c in snap['containers'])}")
 
 
+def answered(folder):
+    """The latencies of the successful answers by route, sorted, and the first and last request."""
+    routes, times = collections.defaultdict(list), []
+    with open(os.path.join(folder, 'requests.tsv')) as handle:
+        for ts, method, route, status, latency in csv.reader(handle, delimiter='\t'):
+            if route not in logs.PROBES:
+                times.append(ts)
+                if int(status) < 400:
+                    routes[(method, route)].append(int(latency))
+    return {key: sorted(rows) for key, rows in routes.items()}, (min(times, default='-'), max(times, default='-'))
+
+
+def compare(old, new):
+    """Only what both releases have enough answers for: p50 from 20, p95 from 200."""
+    (before, before_time), (now, now_time) = answered(old), answered(new)
+    print(f'\nbefore: {before_time[0]} to {before_time[1]}; now: {now_time[0]} to {now_time[1]}')
+    print('| method | route | n before | n now | p50 before | p50 now | p95 before | p95 now |')
+    print('|---|---|---|---|---|---|---|---|')
+    for key in sorted(before.keys() & now.keys(), key=lambda key: -len(now[key])):
+        a, b = before[key], now[key]
+        if min(len(a), len(b)) < 20:
+            continue
+        p95 = [logs.percentile(rows, .95) if min(len(a), len(b)) >= 200 else 'unverified' for rows in (a, b)]
+        print(f'| {key[0]} | {key[1]} | {len(a)} | {len(b)} | {logs.percentile(a, .5)} | {logs.percentile(b, .5)} | {p95[0]} | {p95[1]} |')
+
+
 def report(args):
     by_route, days = collections.defaultdict(list), set()
     total, total_5xx = 0, 0
@@ -187,12 +213,15 @@ def report(args):
     for snap in snaps:
         warnings.update(snap['warnings'])
     print('warnings and errors by source:', dict(warnings) or 'none')
+    if getattr(args, 'against', None):
+        compare(args.against, args.out)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['collect', 'report'])
     parser.add_argument('--out', required=True)
+    parser.add_argument('--against', help='the folder of the release before, for report')
     parser.add_argument('--project', default='penfii')
     args = parser.parse_args()
     (collect if args.command == 'collect' else report)(args)

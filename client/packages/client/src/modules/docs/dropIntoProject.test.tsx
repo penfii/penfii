@@ -218,3 +218,19 @@ describe('a move made here is known as this tab’s own (PFI-085 #7)', () => {
     expect(takeOwnMove('placed')).toBe(true)
   })
 })
+
+// A Project in the trash is in no list, and one the person has no part in is not named to them (PFI-299).
+describe('a group of the tree whose Project is not in the list', () => {
+  it.each([
+    [{ trashedProject: { name: 'Harbor' } }, 'Harbor'],
+    [{ trashedProject: { name: null } }, '휴지통에 있는 프로젝트'],
+    [{}, '프로젝트'],
+  ])('is never named by its id: %o', async (more, name) => {
+    localStorage.setItem('penfii.locale', 'ko-KR')
+    api.getDocTree.mockResolvedValue([{ ...doc('placed', '85c3a17a-gone'), ...more }])
+    api.getSpace.mockResolvedValue({ teams: [], channels: [], dms: [], projects: [] })
+    mount()
+    expect((await screen.findAllByText(name)).length).toBeGreaterThan(0)
+    expect(document.body.textContent).not.toContain('85c3a17a')
+  })
+})

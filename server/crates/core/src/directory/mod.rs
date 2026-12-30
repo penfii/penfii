@@ -33,7 +33,8 @@ pub async fn search(
         Some(like_contains(&query))
     };
 
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     access::require_member(&mut tx, workspace_id, actor_id).await?;
     let organization_name: String =
         sqlx::query_scalar("SELECT name FROM penfii.workspaces WHERE id = $1")
@@ -70,7 +71,8 @@ pub async fn organization(
     workspace_id: Uuid,
     organization_id: Uuid,
 ) -> Result<OrganizationDirectory, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     access::require_member(&mut tx, workspace_id, actor_id).await?;
     let organization = load_organization(&mut tx, actor_id, organization_id).await?;
     let members = load_people(
@@ -99,9 +101,7 @@ pub async fn seed_dev(pool: &PgPool) -> Result<bool, CoreError> {
     // One hash for every development account, computed before the transaction opens.
     let dev_hash = identity::hash_password("1234").await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(4815162342)")
-        .execute(&mut *tx)
-        .await?;
+    crate::locks::dev_seed(&mut tx).await?;
 
     let ours = [
         ("alice@ourspace.dev", "alice", "Alice Kim", true),
@@ -294,7 +294,10 @@ async fn load_people(
          LEFT JOIN penfii.teams t
             ON t.id = tm.team_id AND t.workspace_id = wm.workspace_id AND t.archived_at IS NULL
          LEFT JOIN (
-             SELECT other.user_id AS user_id, MAX(c.last_message_seq) AS activity
+             -- When the newest message of a shared DM was written. Not its number: a restore moves the numbers (PFI-294).
+             SELECT other.user_id AS user_id,
+                    MAX((SELECT m.created_at FROM penfii.messages m WHERE m.conversation_id = c.id
+                         ORDER BY m.stream_seq DESC LIMIT 1)) AS activity
              FROM penfii.dm_members mine
              JOIN penfii.conversations c ON c.id = mine.conversation_id
              JOIN penfii.dm_members other

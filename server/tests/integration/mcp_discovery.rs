@@ -60,7 +60,7 @@ async fn five_scopes_discover_every_tool_the_standard_policy_allows(pool: PgPool
     let all = token_for(&env, &env.owner_cookie, &everything).await;
     let full = tools(&modern_list(&env.app, &all).await);
 
-    assert_eq!(narrow.len(), 262, "the standard policy's tools");
+    assert_eq!(narrow.len(), 266, "the standard policy's tools");
     assert_eq!(
         narrow, full,
         "same tools, order and descriptors for any grant"
@@ -88,16 +88,16 @@ async fn five_scopes_discover_every_tool_the_standard_policy_allows(pool: PgPool
     );
     assert!(union.len() > 5, "{union:?}");
 
-    // What the standard policy hides is exactly the 20 high-risk tools: allowing everything shows
+    // What the standard policy hides is exactly the 21 high-risk tools: allowing everything shows
     // them, and with the standard policy back each one is refused for a connection with every scope.
     set_policy(&env, true, true, true).await;
     let visible = tool_names(&modern_list(&env.app, &all).await);
-    assert_eq!(visible.len(), 282);
+    assert_eq!(visible.len(), 287);
     set_policy(&env, true, false, false).await;
     let standard = tool_names(&modern_list(&env.app, &all).await);
-    assert_eq!(standard.len(), 262);
+    assert_eq!(standard.len(), 266);
     let hidden: Vec<&String> = visible.iter().filter(|n| !standard.contains(n)).collect();
-    assert_eq!(hidden.len(), 20, "{hidden:?}");
+    assert_eq!(hidden.len(), 21, "{hidden:?}");
 
     // Nothing about this connection or its secrets is in the list.
     let text = Value::Array(narrow.clone()).to_string();
@@ -248,7 +248,7 @@ async fn discovery_does_not_widen_what_a_call_may_do(pool: PgPool) {
     // Another Workspace's person sees their own policy's list and nothing of this Workspace.
     assert_eq!(
         tool_names(&modern_list(&env.app, &outsider).await).len(),
-        262
+        266
     );
     for (tool, args) in [
         ("workspace_overview", json!({"workspaceId": ws})),

@@ -12,6 +12,7 @@ import { useScopeLabel } from './useScopeLabel'
 import { refreshOwn } from '../../data/ownWrites'
 import { CloseIcon } from '../../design/icons'
 import { QueryError, failedOf } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 type Row = { userId: string; name: string; role: DocAccessRole }
 
@@ -83,7 +84,7 @@ function AccessForm({ page, workspaceId, onClose }: { page: DocPage; workspaceId
     onError: async (failure) => {
       const code = isApiError(failure) ? failure.code : ''
       if (code !== 'version_conflict') {
-        setError(code === 'doc_manager_required' ? t('docs.access.managerRequired') : t('docs.access.error'))
+        setError(code === 'doc_manager_required' ? t('docs.access.managerRequired') : t(noAnswer(failure) ? 'lost.save' : 'docs.access.error'))
         return
       }
       // Somebody else changed it first. Their sharing replaces what was being edited: laid over it, an edit of a
@@ -187,8 +188,8 @@ function AccessForm({ page, workspaceId, onClose }: { page: DocPage; workspaceId
         )}
       </fieldset>
       {failed ? <QueryError query={failedOf(doc, participants)!} message={t('docs.access.loadFailed')} compact /> : null}
-      {error ? <p className="board-error" role="alert">{error}</p> : null}
       <div className="dialog-actions">
+        {error ? <p className="board-error" role="alert">{error}</p> : null}
         <Button variant="ghost" onClick={onClose}>{t('docs.dismiss')}</Button>
         {manage ? <Button onClick={save} disabled={!view || !participants.data || !read || busy}>{t('docs.access.save')}</Button> : null}
       </div>

@@ -14,6 +14,7 @@ import { queryKeys } from '../../data/queryKeys'
 import { ResizablePanel } from '../../shell/ResizablePanel'
 import { errorCode, errorDetails } from './ticketModel'
 import { refreshOwn } from '../../data/ownWrites'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /*
  * The States tab of the Workflow editor (PFI-126). A State change is an immediate, version-checked command, as it was in the
@@ -83,7 +84,7 @@ export function useStateCommands({ projectId, onDone, onForbidden }: { projectId
     if (code === 'workflow_requires_done') return t('workflow.error.needDone')
     if (code === 'workflow_requires_not_started') return t('workflow.error.needNotStarted')
     if (code === 'validation_failed' || code === 'validation') return t('workflow.error.name')
-    return t('workflow.error.generic')
+    return t(noAnswer(cause) ? 'lost.done' : 'workflow.error.generic')
   }
 
   /** Runs one change; the workflow and the Board are read again either way, so the screen matches the server. */
@@ -326,8 +327,8 @@ export function StatePanel({
       ) : null}
       <Dialog open={asking} title={t('workflow.delete')} onClose={() => setAsking(false)}>
         <p className="confirm-body">{question}</p>
-        {commands.error ? <p className="board-error" role="alert">{commands.error}</p> : null}
         <div className="dialog-actions">
+          {commands.error ? <p className="board-error" role="alert">{commands.error}</p> : null}
           <Button type="button" variant="secondary" data-autofocus onClick={() => setAsking(false)}>{t('goBack')}</Button>
           <Button type="button" variant="danger" disabled={commands.busy} onClick={() => void remove()}>{t('workflow.delete')}</Button>
         </div>

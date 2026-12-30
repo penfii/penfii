@@ -5,6 +5,16 @@ export function isSignInSessionCheck(pageUrl: string, requestUrl: string): boole
   return new URL(pageUrl).pathname === '/login' && new URL(requestUrl).pathname === '/v1/me'
 }
 
+const DRIVER_LAYOUT_WARNING = /^\[JavaScript Warning: "Layout was forced before the page was fully loaded\. If stylesheets are not yet loaded this may cause a flash of unstyled content\." \{file: "chrome:\/\/juggler\/content\/content\/main\.js" line: \d+\}\]$/
+
+/**
+ * Firefox's warning about Playwright's own script (juggler), not about a page of ours: a context with `isMobile` gets it on a
+ * static page that has no script and no stylesheet (15 of 15 loads), and never with only a viewport or `hasTouch`.
+ */
+export function isDriverLayoutWarning(engine: string | undefined, text: string): boolean {
+  return engine === 'firefox' && DRIVER_LAYOUT_WARNING.test(text)
+}
+
 const LAZY_MODULE = /^\/assets\/[\w.-]+\.js$/
 const FIREFOX_MODULE_WARNING = /^\[JavaScript Warning: "Loading failed for the module with source “([^”]+)”\." \{file: "[^"]*" line: \d+\}\]$/
 

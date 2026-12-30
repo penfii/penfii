@@ -161,10 +161,10 @@ test('desktop Settings keeps a draft and returns keyboard focus when dismissed',
   await inviteButton.press('Enter')
   const invite = page.getByRole('dialog', { name: 'Invite member' })
   await expect(invite.getByRole('textbox', { name: 'Email' })).toBeVisible()
-  await checkDialogSize(invite, 'sm', 28.75)
-  // No production screen uses the medium variant yet. Check its CSS on this live dialog.
-  await invite.evaluate((element) => element.setAttribute('data-size', 'md'))
+  // The invite dialog is the medium one (board A2). The small size is checked on the same live dialog.
   await checkDialogSize(invite, 'md', 40)
+  await invite.evaluate((element) => element.setAttribute('data-size', 'sm'))
+  await checkDialogSize(invite, 'sm', 28.75)
   await page.keyboard.press('Escape')
   await expect(invite).toHaveCount(0)
   await expect(inviteButton).toBeFocused()

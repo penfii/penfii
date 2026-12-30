@@ -386,6 +386,7 @@ async fn create_from_template(
         body.description,
         body.owner_user_id,
         &body.inputs,
+        body.locale.as_deref(),
     )
     .await?;
     Ok((StatusCode::CREATED, Json(rule)).into_response())

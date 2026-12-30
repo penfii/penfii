@@ -536,7 +536,8 @@ pub async fn list_views(
     actor_id: Uuid,
     target: ViewTarget,
 ) -> Result<Vec<ProjectView>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (workspace, admin) = view_target_access(&mut tx, actor_id, target).await?;
     let rows = match target {
         ViewTarget::Project(project) => {

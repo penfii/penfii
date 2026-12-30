@@ -33,16 +33,16 @@ export function DocDialogs({
       </Dialog>
       <Dialog open={overwriteOpen && latest !== null} title={t('docs.conflict.overwriteTitle')} onClose={() => setOverwriteOpen(false)}>
         <p>{t('docs.conflict.overwriteBody', { name: savedByName, time: savedAtText })}</p>
-        {overwriteFailed ? <p className="board-error" role="alert">{t('docs.conflict.overwriteError')}</p> : null}
         <div className="dialog-actions">
+          {overwriteFailed ? <p className="board-error" role="alert">{t('docs.conflict.overwriteError')}</p> : null}
           <Button variant="ghost" onClick={() => setOverwriteOpen(false)}>{t('docs.cancel')}</Button>
           <Button variant="danger" disabled={resolving} onClick={() => void overwrite()}>{t('docs.conflict.overwriteConfirm')}</Button>
         </div>
       </Dialog>
       <Dialog open={discardOpen} title={t('docs.edit.finish.title')} onClose={() => setDiscardOpen(false)}>
         <p>{t('docs.edit.finish.body')}</p>
-        {uploads.failed > 0 ? <p className="board-error">{t('composer.failedBlocksSave')}</p> : null}
         <div className="dialog-actions">
+          {uploads.failed > 0 ? <p className="board-error">{t('composer.failedBlocksSave')}</p> : null}
           <Button variant="ghost" onClick={() => setDiscardOpen(false)}>{t('docs.edit.keep')}</Button>
           <Button variant="secondary" onClick={leaveEditing}>{t('docs.edit.discardAndLeave')}</Button>
           <Button onClick={() => void saveAndFinish()} disabled={!canSave}>{t('docs.edit.saveAndFinish')}</Button>

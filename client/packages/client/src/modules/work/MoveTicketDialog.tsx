@@ -16,6 +16,7 @@ import { projectLabel } from '../../format'
 import { refreshOwn } from '../../data/ownWrites'
 import { refusalKey } from '../../ui/errorText'
 import { liveProjects } from '../spaces/lifecycle'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const NONE = '__none__'
 
@@ -100,7 +101,7 @@ export function MoveTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
       onClose()
       panel.close()
     } catch (cause) {
-      setError(errorKey(cause))
+      setError(noAnswer(cause) ? 'lost.again' : errorKey(cause))
     } finally {
       setBusy(false)
     }
@@ -144,8 +145,8 @@ export function MoveTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
           </div>
         ) : null}
         {plan && plan.notes.includes('channel_cleared') ? <p className="hint">{t('work.move.channelCleared')}</p> : null}
-        {error ? <p className="form-error" role="alert">{t(error)}</p> : null}
         <div className="dialog-actions">
+          {error ? <p className="form-error" role="alert">{t(error)}</p> : null}
           <Button type="button" variant="secondary" onClick={onClose}>{t('cancel')}</Button>
           <Button type="submit" variant="primary" disabled={busy || !complete}>{busy ? t('work.move.submitting') : t('work.move.submit')}</Button>
         </div>

@@ -461,3 +461,214 @@ async fn the_time_zone_moves_the_day_of_a_date_filter_as_on_the_web(pool: PgPool
         );
     }
 }
+
+/// PFI-331: with private matches all around, an agent finds the Ticket and the message it is after in the results of its
+/// first call, and none of the private ones.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_first_call_finds_the_target_among_private_matches(pool: PgPool) {
+    crate::common::migrate(&pool).await;
+    let Some(engine) = engine_for(&pool).await else {
+        eprintln!("SKIPPING: PENFII_TEST_OPENSEARCH_URL is not set");
+        return;
+    };
+    let tweak_engine = engine.clone();
+    let env = setup_with(pool, move |config| config.search = Some(tweak_engine)).await;
+    let ws = env.workspace_id.to_string();
+    let member = add_member(&env, "finder@penfii.test", "MEMBER").await;
+    let create = async |path: String, key: String, body: Value| {
+        let reply = rest(
+            &env,
+            "POST",
+            &path,
+            &env.owner_cookie,
+            Some(&key),
+            Some(body),
+        )
+        .await;
+        assert!(reply.status.is_success(), "{:?}", reply.body);
+        reply.body["id"].as_str().unwrap().to_owned()
+    };
+    let project = |name: &str| {
+        create(
+            format!("/v1/workspaces/{ws}/projects"),
+            format!("p-{name}"),
+            json!({"name": name, "teamIds": []}),
+        )
+    };
+    let shared = project("Shared").await;
+    let vault = project("Vault").await;
+    sqlx::query(
+        "INSERT INTO penfii.project_user_grants(project_id,user_id,role)
+         SELECT $1::uuid, id, 'VIEWER' FROM penfii.users WHERE email='finder@penfii.test'",
+    )
+    .bind(&shared)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let channel = |name: &str, visibility: &str| {
+        create(
+            format!("/v1/workspaces/{ws}/channels"),
+            format!("c-{name}"),
+            json!({"name": name, "visibility": visibility, "teamId": null, "projectId": null}),
+        )
+    };
+    let open = channel("field-open", "PUBLIC").await;
+    let closed = channel("field-closed", "PRIVATE").await;
+    let ticket = |project: &str, n: usize, title: String| {
+        create(
+            format!("/v1/projects/{project}/tickets"),
+            format!("t-{project}-{n}"),
+            json!({"title": title, "hierarchyKind": "TASK"}),
+        )
+    };
+    let say = |channel: &str, n: usize, text: String| {
+        create(
+            format!("/v1/conversations/{channel}/messages"),
+            format!("m-{channel}-{n}"),
+            json!({"bodyMd": text}),
+        )
+    };
+    let target_ticket = ticket(&shared, 0, "Kestrel migration plan".into()).await;
+    let target_message = say(&open, 0, "the kestrel migration starts Monday".into()).await;
+    for n in 1..=30 {
+        ticket(&vault, n, format!("Kestrel {n}")).await;
+        say(&closed, n, format!("kestrel {n}")).await;
+    }
+    index_now(&engine, env.workspace_id).await;
+
+    let token = token_for(
+        &env,
+        &member,
+        "workspace:read search:read ticket:read conversation:read",
+    )
+    .await;
+    let reply = find(
+        &env,
+        &token,
+        json!({"workspaceId": ws, "query": "kestrel", "limit": 10}),
+    )
+    .await;
+    assert_eq!(reply.body["result"]["isError"], false, "{:?}", reply.body);
+    let mut found: Vec<String> = structured(&reply)["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    found.sort();
+    let mut expected = vec![target_ticket, target_message];
+    expected.sort();
+    assert_eq!(found, expected, "{:?}", reply.body);
+}
+
+/// PFI-331 review 1: `file:read` alone does not name the place a file opens; the scope of the place does.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_files_place_is_named_only_with_the_scope_that_opens_it(pool: PgPool) {
+    crate::common::migrate(&pool).await;
+    let Some(engine) = engine_for(&pool).await else {
+        eprintln!("SKIPPING: PENFII_TEST_OPENSEARCH_URL is not set");
+        return;
+    };
+    let tweak_engine = engine.clone();
+    let env = setup_with(pool, move |config| config.search = Some(tweak_engine)).await;
+    let ws = env.workspace_id.to_string();
+    let create = async |path: String, key: &str, body: Value| {
+        let reply = rest(
+            &env,
+            "POST",
+            &path,
+            &env.owner_cookie,
+            Some(key),
+            Some(body),
+        )
+        .await;
+        assert!(reply.status.is_success(), "{:?}", reply.body);
+        reply.body["id"].as_str().unwrap().to_owned()
+    };
+    let channel = create(
+        format!("/v1/workspaces/{ws}/channels"),
+        "c",
+        json!({"name": "merger-talks", "visibility": "PRIVATE", "teamId": null, "projectId": null}),
+    )
+    .await;
+    let message = create(
+        format!("/v1/conversations/{channel}/messages"),
+        "m",
+        json!({"bodyMd": "the file"}),
+    )
+    .await;
+    let project = create(
+        format!("/v1/workspaces/{ws}/projects"),
+        "p",
+        json!({"name": "Places", "teamIds": []}),
+    )
+    .await;
+    let ticket = create(
+        format!("/v1/projects/{project}/tickets"),
+        "t",
+        json!({"title": "Layoff plan", "hierarchyKind": "TASK"}),
+    )
+    .await;
+    for (name, sql, holder) in [
+        (
+            "osprey-said.bin",
+            "INSERT INTO penfii.message_attachments(id,message_id,file_id) VALUES(gen_random_uuid(),$1::uuid,$2)",
+            &message,
+        ),
+        (
+            "osprey-held.bin",
+            "INSERT INTO penfii.ticket_attachments(id,ticket_id,file_id,attached_by) SELECT gen_random_uuid(),$1::uuid,$2,created_by FROM penfii.files WHERE id=$2",
+            &ticket,
+        ),
+    ] {
+        let file = Uuid::new_v4();
+        sqlx::query("INSERT INTO penfii.files(id,workspace_id,storage_key,filename,byte_size,detected_mime,state,created_by) VALUES($1,$2,$3,$4,7,'application/octet-stream','AVAILABLE',$5)")
+            .bind(file).bind(env.workspace_id).bind(format!("osprey/{file}")).bind(name).bind(env.owner_id)
+            .execute(&env.pool).await.unwrap();
+        sqlx::query(sql)
+            .bind(holder)
+            .bind(file)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+    }
+    engine.indexer.request_reindex("file").await.unwrap();
+    engine.indexer.backfill("file").await.unwrap();
+    index_now(&engine, env.workspace_id).await;
+
+    for (scopes, named) in [
+        ("", vec![]),
+        (" conversation:read", vec!["merger-talks"]),
+        (" ticket:read", vec!["SHA"]),
+        (
+            " conversation:read ticket:read",
+            vec!["merger-talks", "SHA"],
+        ),
+    ] {
+        let token = token_for(
+            &env,
+            &env.owner_cookie,
+            &format!("workspace:read search:read file:read{scopes}"),
+        )
+        .await;
+        let reply = find(
+            &env,
+            &token,
+            json!({"workspaceId": ws, "query": "osprey", "kind": "file"}),
+        )
+        .await;
+        let results = structured(&reply)["results"].as_array().unwrap().clone();
+        assert_eq!(results.len(), 2, "{:?}", reply.body);
+        let said = reply.body.to_string();
+        assert_eq!(
+            said.contains("merger-talks"),
+            named.contains(&"merger-talks"),
+            "{scopes}: {said}"
+        );
+        assert_eq!(
+            said.contains("Layoff plan"),
+            named.contains(&"SHA"),
+            "{scopes}: {said}"
+        );
+    }
+}

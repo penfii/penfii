@@ -468,6 +468,7 @@ async fn run(
         ticket_revision_no: result.ticket.revision_no,
         change_kind: "ticket.created".into(),
         write_id: None,
+        shown_in: Default::default(),
     };
     Ok((result, Some(notice)))
 }

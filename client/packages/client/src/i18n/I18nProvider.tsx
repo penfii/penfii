@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { loadCatalog, loadCatalogPart, loadedCatalog, partLoaded, type PartName } from './catalog'
+import { textCheck } from './textCheck'
 import { initialLocale, saveLocale } from './locale'
 import type { Locale, MessageKey } from './messages'
 import { titleClaimed } from '../app/titleOwner'
@@ -75,6 +76,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       t: (key, vars) => {
         const text = catalog[key]
         if (text === undefined) console.error(`i18n: no text for "${key}" (is its catalog part loaded?)`)
+        textCheck.run?.(key, vars)
         return format(text ?? key, vars, num)
       },
       num,

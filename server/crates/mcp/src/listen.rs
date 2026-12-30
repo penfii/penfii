@@ -306,18 +306,27 @@ impl State {
         }
     }
 
+    /// Whether change `seq` of the Project was accounted for already: the feed was read past it, or it happened before the
+    /// stream was open. The next one moves the head, so the next catch-up does not tell about it again; a gap leaves the
+    /// head behind, and the catch-up reads what is missing.
+    fn accounted(&mut self, project: Uuid, seq: i64) -> bool {
+        let Some(Some(head)) = self.heads.get_mut(&project) else {
+            return false;
+        };
+        if seq == *head + 1 {
+            *head = seq;
+            return false;
+        }
+        seq <= *head
+    }
+
     /// One change of one Ticket, from a notice (`seq` is its place in the Project's feed) or from a row of
     /// the feed (`None`: the caller sets the head afterwards).
     fn on_ticket_change(&mut self, project: Uuid, ticket: Uuid, seq: Option<i64>, kind: &str) {
-        if let Some(seq) = seq {
-            match self.heads.get_mut(&project) {
-                // Already accounted for: the feed was read past it, or it happened before the stream was open.
-                Some(Some(head)) if seq <= *head => return,
-                // The next one: the head follows, so the next catch-up does not tell about it again. A gap leaves
-                // the head behind, and the catch-up reads what is missing.
-                Some(Some(head)) if seq == *head + 1 => *head = seq,
-                _ => {}
-            }
+        if let Some(seq) = seq
+            && self.accounted(project, seq)
+        {
+            return;
         }
         if kind != "ticket.moved_out"
             && let Some(home) = self.home.get_mut(&ticket)
@@ -349,7 +358,14 @@ impl State {
                 change_kind,
                 ..
             } => self.on_ticket_change(*project_id, *ticket_id, Some(*change_seq), change_kind),
-            ChangeNotice::Project { project_id, .. } => {
+            ChangeNotice::Project {
+                project_id,
+                change_seq,
+                ..
+            } => {
+                if change_seq.is_some_and(|seq| self.accounted(*project_id, seq)) {
+                    return None;
+                }
                 self.mark(Resource::ProjectTickets(*project_id));
                 let tickets: Vec<Uuid> = self
                     .home
@@ -392,10 +408,10 @@ impl State {
         self.heads.insert(project, Some(head));
     }
 
-    /// What a read of the Project change feed after the stream's head found.
-    pub(crate) fn apply_feed(&mut self, project: Uuid, changes: &work::ProjectChanges) {
-        if changes.truncated {
-            // Too far behind to replay: everything of the Project may have changed.
+    /// What a read of the Project change feed after the stream's head, `after`, found.
+    pub(crate) fn apply_feed(&mut self, project: Uuid, after: i64, changes: &work::ProjectChanges) {
+        if !changes.continues(after) {
+            // The feed cannot say what came after: everything of the Project may have changed.
             self.mark(Resource::ProjectTickets(project));
             let tickets: Vec<Uuid> = self
                 .home
@@ -929,8 +945,8 @@ impl Driver {
             if head.is_none() {
                 // First look at this Project: from here on, not what is past.
                 self.state.set_head(project, feed.head);
-            } else if feed.head > after {
-                self.state.apply_feed(project, &feed);
+            } else if feed.head != after {
+                self.state.apply_feed(project, after, &feed);
             }
         }
         Ok(())
@@ -1038,6 +1054,7 @@ mod tests {
             ticket_revision_no: 1,
             change_kind: kind.into(),
             write_id: None,
+            shown_in: Default::default(),
         }
     }
 
@@ -1274,7 +1291,7 @@ mod tests {
             ],
             truncated: false,
         };
-        state.apply_feed(project, &feed);
+        state.apply_feed(project, 4, &feed);
         let dirty = drain(&mut state);
         let touched: Vec<Resource> = dirty.iter().map(|(r, _)| *r).collect();
         assert_eq!(
@@ -1292,9 +1309,36 @@ mod tests {
             changes: vec![],
             truncated: true,
         };
-        state.apply_feed(project, &long);
+        state.apply_feed(project, 7, &long);
         assert_eq!(drain(&mut state).len(), 3);
         assert_eq!(state.watched(), vec![(project, Some(900))]);
+    }
+
+    /// PFI-294: a floor above the stream's head (rows were deleted, or a backup was restored) and a feed behind it.
+    #[test]
+    fn a_feed_that_does_not_continue_from_the_head_makes_everything_dirty_once() {
+        let (project, ticket, me) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        for (head, floor) in [(13, 13), (15, 13), (9, 0)] {
+            let mut state = all_three(project, ticket);
+            state.set_head(project, 12);
+            let feed = work::ProjectChanges {
+                head,
+                floor,
+                changes: vec![],
+                truncated: false,
+            };
+            state.apply_feed(project, 12, &feed);
+            assert_eq!(drain(&mut state).len(), 3, "head {head}, floor {floor}");
+            assert_eq!(state.watched(), vec![(project, Some(head))]);
+            // The notice of what the feed was already read for.
+            let late = ChangeNotice::Project {
+                project_id: project,
+                change_seq: Some(head),
+                write_id: None,
+            };
+            state.on_notice(&late, me);
+            assert!(drain(&mut state).is_empty());
+        }
     }
 
     #[test]

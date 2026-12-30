@@ -94,9 +94,9 @@
       "DocRef": {"type": "object", "required": ["id", "title"], "properties": {"id": {"type": "string", "format": "uuid"}, "title": {"type": "string"}}},
       "TicketDependencies": {"type": "object", "required": ["ticketId", "blockedBy", "blocks", "related", "canEdit", "canWaive"], "properties": {"ticketId": {"type": "string", "format": "uuid"}, "blockedBy": {"type": "array", "items": {"$ref": "#/components/schemas/DependencyEdge"}}, "blocks": {"type": "array", "items": {"$ref": "#/components/schemas/DependencyEdge"}}, "related": {"type": "array", "items": {"$ref": "#/components/schemas/DependencyEdge"}}, "canEdit": {"type": "boolean"}, "canWaive": {"type": "boolean"}}},
       "DependencyEdge": {"type": "object", "required": ["id", "ticket", "stateName", "stateCategory", "satisfied", "createdAt", "kind", "waived", "waiveReason", "predecessorCanceled", "needsReview"], "properties": {"id": {"type": "string", "format": "uuid"}, "ticket": {"$ref": "#/components/schemas/TicketRef"}, "stateName": {"type": "string"}, "stateCategory": {"type": "string"}, "satisfied": {"type": "boolean"}, "createdAt": {"type": "string", "format": "date-time"}, "kind": {"type": "string"}, "waived": {"type": "boolean"}, "waiveReason": {"type": ["string", "null"]}, "predecessorCanceled": {"type": "boolean"}, "needsReview": {"type": "boolean"}}},
-      "DocPage": {"type": "object", "required": ["id", "workspaceId", "projectId", "parentId", "title", "visibility", "scopeProjectId", "scopeTeamId", "position", "contentMd", "revisionNo", "fullWidth", "latestVersionNo", "hasUnversionedChanges", "materializedAt", "updatedAt", "updatedBy", "createdBy", "myRole", "rights"], "properties": {"id": {"type": "string", "format": "uuid"}, "workspaceId": {"type": "string", "format": "uuid"}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": "string"}, "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]}, "scopeProjectId": {"type": ["string", "null"], "format": "uuid"}, "scopeTeamId": {"type": ["string", "null"], "format": "uuid"}, "position": {"type": "integer"}, "contentMd": {"type": "string"}, "revisionNo": {"type": "integer", "format": "int64"}, "createdRevisionNo": {"type": "integer", "format": "int64"}, "fullWidth": {"type": "boolean"}, "latestVersionNo": {"type": ["integer", "null"]}, "hasUnversionedChanges": {"type": "boolean"}, "materializedAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}, "updatedBy": {"type": ["string", "null"], "format": "uuid"}, "createdBy": {"type": "string", "format": "uuid"}, "myRole": {"type": ["string", "null"], "enum": ["MANAGER", "EDITOR", "VIEWER", null]}, "rights": {"type": "object", "required": ["edit", "manage"], "properties": {"edit": {"type": "boolean"}, "manage": {"type": "boolean"}}}, "trash": {"$ref": "#/components/schemas/DocTrash"}}},
-      "DocTrash": {"type": "object", "required": ["trashedAt", "trashedBy", "canRestore", "canPurge", "restoreBlocked", "restorePages", "restoreTo", "needsPlace", "purgeAt"], "properties": {"trashedAt": {"type": ["string", "null"], "format": "date-time"}, "trashedBy": {"type": ["object", "null"], "required": ["id", "name"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}}}, "canRestore": {"type": "boolean"}, "canPurge": {"type": "boolean"}, "restoreBlocked": {"type": ["string", "null"], "enum": ["project_archived", null]}, "restorePages": {"type": "integer", "format": "int64"}, "restoreTo": {"type": ["object", "null"], "required": ["parentId", "title"], "properties": {"parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": ["string", "null"]}}}, "needsPlace": {"type": "boolean"}, "purgeAt": {"type": "null"}}},
-      "DocNode": {"type": "object", "required": ["id", "parentId", "title", "position", "visibility", "projectId", "updatedAt", "rights"], "properties": {"id": {"type": "string", "format": "uuid"}, "parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": "string"}, "position": {"type": "integer"}, "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "updatedAt": {"type": "string", "format": "date-time"}, "rights": {"type": "object", "required": ["edit", "manage"], "properties": {"edit": {"type": "boolean"}, "manage": {"type": "boolean"}}}}},
+      "DocPage": {"type": "object", "required": ["id", "workspaceId", "projectId", "parentId", "title", "visibility", "scopeProjectId", "scopeTeamId", "position", "contentMd", "revisionNo", "fullWidth", "latestVersionNo", "hasUnversionedChanges", "materializedAt", "updatedAt", "updatedBy", "createdBy", "myRole", "rights"], "properties": {"id": {"type": "string", "format": "uuid"}, "workspaceId": {"type": "string", "format": "uuid"}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": "string"}, "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]}, "scopeProjectId": {"type": ["string", "null"], "format": "uuid"}, "scopeTeamId": {"type": ["string", "null"], "format": "uuid"}, "position": {"type": "integer"}, "contentMd": {"type": "string"}, "revisionNo": {"type": "integer", "format": "int64"}, "createdRevisionNo": {"type": "integer", "format": "int64"}, "fullWidth": {"type": "boolean"}, "latestVersionNo": {"type": ["integer", "null"]}, "hasUnversionedChanges": {"type": "boolean"}, "materializedAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}, "updatedBy": {"type": ["string", "null"], "format": "uuid"}, "createdBy": {"type": "string", "format": "uuid"}, "myRole": {"type": ["string", "null"], "enum": ["MANAGER", "EDITOR", "VIEWER", null]}, "rights": {"type": "object", "required": ["edit", "manage"], "properties": {"edit": {"type": "boolean"}, "manage": {"type": "boolean"}}}, "trash": {"$ref": "#/components/schemas/DocTrash"}, "projects": {"type": "array", "description": "Where the Projects of the page (projectId, scopeProjectId) stand. An ARCHIVED or TRASHED one takes no writes. name is null for someone who does not take part in the Project.", "items": {"type": "object", "required": ["id", "state", "name"], "properties": {"id": {"type": "string", "format": "uuid"}, "state": {"type": "string", "enum": ["ACTIVE", "ARCHIVED", "TRASHED"]}, "name": {"type": ["string", "null"]}}}}}},
+      "DocTrash": {"type": "object", "required": ["trashedAt", "trashedBy", "canRestore", "canPurge", "restoreBlocked", "restorePages", "restoreTo", "needsPlace", "purgeAt"], "properties": {"trashedAt": {"type": ["string", "null"], "format": "date-time"}, "trashedBy": {"type": ["object", "null"], "required": ["id", "name"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}}}, "canRestore": {"type": "boolean"}, "canPurge": {"type": "boolean"}, "restoreBlocked": {"type": ["string", "null"], "enum": ["project_archived", "project_trashed", null]}, "restorePages": {"type": "integer", "format": "int64"}, "restoreTo": {"type": ["object", "null"], "required": ["parentId", "title"], "properties": {"parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": ["string", "null"]}}}, "needsPlace": {"type": "boolean"}, "purgeAt": {"type": "null"}}},
+      "DocNode": {"type": "object", "required": ["id", "parentId", "title", "position", "visibility", "projectId", "updatedAt", "rights"], "properties": {"id": {"type": "string", "format": "uuid"}, "parentId": {"type": ["string", "null"], "format": "uuid"}, "title": {"type": "string"}, "position": {"type": "integer"}, "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "updatedAt": {"type": "string", "format": "date-time"}, "rights": {"type": "object", "required": ["edit", "manage"], "properties": {"edit": {"type": "boolean"}, "manage": {"type": "boolean"}}}, "trashedProject": {"type": "object", "description": "Only when the page's Project is in the trash. name is null for someone who does not take part in it.", "required": ["name"], "properties": {"name": {"type": ["string", "null"]}}}}},
       "DocTree": {"type": "object", "required": ["nodes"], "properties": {"nodes": {"type": "array", "items": {"$ref": "#/components/schemas/DocNode"}}}},
       "DocMovePlan": {"type": "object", "required": ["pages", "fromProjectId", "toProjectId", "changesProject", "newParentId"], "properties": {"pages": {"type": "integer", "format": "int64"}, "fromProjectId": {"type": ["string", "null"], "format": "uuid"}, "toProjectId": {"type": ["string", "null"], "format": "uuid"}, "changesProject": {"type": "boolean"}, "newParentId": {"type": ["string", "null"], "format": "uuid"}}},
       "DocMovePreview": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}, "plan": {"$ref": "#/components/schemas/DocMovePlan"}, "code": {"type": "string"}, "message": {"type": "string"}}},
@@ -134,7 +134,9 @@
       "RevisionSummary": {"type": "object", "required": ["revisionNo", "actorUserId", "actorName", "recordedAt", "changedFields", "restoreSourceRevisionNo"], "properties": {"revisionNo": {"type": "integer", "format": "int64"}, "actorUserId": {"type": ["string", "null"], "format": "uuid"}, "actorName": {"type": ["string", "null"]}, "recordedAt": {"type": "string", "format": "date-time"}, "changedFields": {"type": "array", "items": {"type": "string"}}, "restoreSourceRevisionNo": {"type": ["integer", "null"], "format": "int64"}, "via": {"type": "string", "description": "The AI app that did it for the person; absent without one."}}},
       "RevisionPage": {"type": "object", "required": ["items", "nextBefore"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/RevisionSummary"}}, "nextBefore": {"type": ["integer", "null"], "format": "int64"}}},
       "RestorableField": {"type": "object", "required": ["field", "applicable", "reason"], "properties": {"field": {"type": "string"}, "applicable": {"type": "boolean"}, "reason": {"type": ["string", "null"]}}},
-      "RevisionDetail": {"type": "object", "required": ["revisionNo", "currentRevisionNo", "actorUserId", "actorName", "recordedAt", "restoreSourceRevisionNo", "changesFromPrevious", "changesToCurrent", "restorable"], "properties": {"revisionNo": {"type": "integer", "format": "int64"}, "currentRevisionNo": {"type": "integer", "format": "int64"}, "actorUserId": {"type": ["string", "null"], "format": "uuid"}, "actorName": {"type": ["string", "null"]}, "recordedAt": {"type": "string", "format": "date-time"}, "restoreSourceRevisionNo": {"type": ["integer", "null"], "format": "int64"}, "changesFromPrevious": {"type": "array", "items": {"$ref": "#/components/schemas/FieldChange"}}, "changesToCurrent": {"type": "array", "items": {"$ref": "#/components/schemas/FieldChange"}}, "restorable": {"type": "array", "items": {"$ref": "#/components/schemas/RestorableField"}}}},
+      "RevisionDetail": {"type": "object", "required": ["revisionNo", "currentRevisionNo", "actorUserId", "actorName", "recordedAt", "restoreSourceRevisionNo", "changesFromPrevious", "changesToCurrent", "restorable"], "properties": {"revisionNo": {"type": "integer", "format": "int64"}, "currentRevisionNo": {"type": "integer", "format": "int64"}, "actorUserId": {"type": ["string", "null"], "format": "uuid"}, "actorName": {"type": ["string", "null"]}, "recordedAt": {"type": "string", "format": "date-time"}, "restoreSourceRevisionNo": {"type": ["integer", "null"], "format": "int64"}, "changesFromPrevious": {"type": "array", "items": {"$ref": "#/components/schemas/FieldChange"}}, "changesToCurrent": {"type": "array", "items": {"$ref": "#/components/schemas/FieldChange"}}, "restorable": {"type": "array", "items": {"$ref": "#/components/schemas/RestorableField"}}, "via": {"type": "string", "description": "The AI app that did it for the person; absent without one."}, "snapshot": {"$ref": "#/components/schemas/RevisionSnapshot"}}},
+      "NamedRef": {"type": "object", "required": ["name"], "properties": {"id": {"type": "string", "format": "uuid", "description": "Absent for a state, type or label of a Project this person may not read."}, "name": {"type": ["string", "null"]}}},
+      "RevisionSnapshot": {"type": "object", "description": "The stored fields of one revision with the names of that time. Only with include=snapshot. Comments, attachments, dependencies, Sprints and Milestones are not part of a revision.", "required": ["title", "descriptionMd", "status", "type", "priority", "assignee", "dueOn", "labels", "parent", "estimate", "schedule"], "properties": {"title": {"type": "string"}, "descriptionMd": {"type": "string", "description": "As this person may read it."}, "status": {"oneOf": [{"$ref": "#/components/schemas/NamedRef"}, {"type": "null"}]}, "type": {"oneOf": [{"$ref": "#/components/schemas/NamedRef"}, {"type": "null"}]}, "priority": {"type": ["string", "null"]}, "assignee": {"oneOf": [{"$ref": "#/components/schemas/NamedRef"}, {"type": "null"}]}, "requester": {"$ref": "#/components/schemas/NamedRef"}, "dueOn": {"type": ["string", "null"]}, "labels": {"type": "array", "items": {"$ref": "#/components/schemas/NamedRef"}}, "parent": {"type": ["object", "null"], "description": "A parent the person cannot read is {hidden: true}, without id or key.", "properties": {"id": {"type": "string", "format": "uuid"}, "key": {"type": "string"}, "hidden": {"type": "boolean"}}}, "estimate": {"type": ["object", "null"], "required": ["value", "unit"], "properties": {"value": {"type": "string"}, "unit": {"type": "string"}}}, "schedule": {"type": ["object", "null"], "required": ["plannedStartAt", "durationMinutes", "isScheduleMilestone"], "properties": {"plannedStartAt": {"type": ["string", "null"], "format": "date-time"}, "durationMinutes": {"type": ["integer", "null"]}, "isScheduleMilestone": {"type": "boolean"}}}}},
       "TransitionBlocked": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}},
       "TransitionInputState": {"type": "object", "required": ["field", "hasValue", "current"], "properties": {"field": {"type": "string"}, "hasValue": {"type": "boolean"}, "current": {"description": "The value now, when the field has one that can be shown."}}},
       "TransitionOption": {"type": "object", "required": ["transitionId", "name", "toStatusId", "allowed", "blocked", "inputs", "reasonRequired", "commentRequired"], "properties": {"transitionId": {"type": ["string", "null"], "format": "uuid"}, "name": {"type": ["string", "null"]}, "toStatusId": {"type": "string", "format": "uuid"}, "allowed": {"type": "boolean"}, "blocked": {"anyOf": [{"$ref": "#/components/schemas/TransitionBlocked"}, {"type": "null"}]}, "inputs": {"type": "array", "items": {"$ref": "#/components/schemas/TransitionInputState"}}, "reasonRequired": {"type": "boolean"}, "commentRequired": {"type": "boolean"}}},
@@ -152,8 +154,10 @@
       "MoveTicketResult": {"type": "object", "required": ["dryRun", "sourceProjectId", "targetProjectId", "tickets", "needs", "loss", "notes", "ticket"], "properties": {"dryRun": {"type": "boolean"}, "sourceProjectId": {"type": "string", "format": "uuid"}, "targetProjectId": {"type": "string", "format": "uuid"}, "tickets": {"type": "array", "items": {"$ref": "#/components/schemas/MovedRef"}}, "needs": {"type": "array", "items": {"$ref": "#/components/schemas/MoveNeed"}}, "loss": {"type": "array", "items": {"$ref": "#/components/schemas/MoveLoss"}}, "notes": {"type": "array", "items": {"type": "string"}}, "ticket": {"anyOf": [{"$ref": "#/components/schemas/Ticket"}, {"type": "null"}]}}},
       "DocActivityItem": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["CREATED", "EDITED", "COMMENTED", "VERSION"]}, "docId": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "projectId": {"type": ["string", "null"], "format": "uuid"}, "projectName": {"type": ["string", "null"]}, "actorId": {"type": ["string", "null"], "format": "uuid"}, "actorName": {"type": ["string", "null"]}, "at": {"type": "string", "format": "date-time"}, "firstAt": {"type": "string", "format": "date-time"}, "count": {"type": "integer"}, "detail": {"type": "object", "properties": {"commentId": {"type": "string", "format": "uuid"}, "versionNo": {"type": "integer"}}}, "via": {"type": ["string", "null"], "description": "The AI app it was done through; null without one, and once the call is no longer logged (365 days by default)."}}, "required": ["kind", "docId", "title", "projectId", "projectName", "actorId", "actorName", "at", "firstAt", "count", "detail", "via"]},
       "DocActivity": {"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/DocActivityItem"}}, "nextCursor": {"type": ["string", "null"]}}, "required": ["items", "nextCursor"]},
-      "DocVersionSummary": {"type": "object", "properties": {"versionNo": {"type": "integer"}, "title": {"type": "string"}, "sourceRevisionNo": {"type": "integer"}, "createdBy": {"type": "string", "format": "uuid"}, "createdByName": {"type": "string"}, "createdAt": {"type": "string", "format": "date-time"}, "isCurrent": {"type": "boolean"}, "via": {"type": ["string", "null"], "description": "The AI app it was done through; null without one, and once the call is no longer logged (365 days by default)."}}, "required": ["versionNo", "title", "sourceRevisionNo", "createdBy", "createdByName", "createdAt", "isCurrent", "via"]},
+      "DocVersionSummary": {"type": "object", "properties": {"versionNo": {"type": "integer"}, "title": {"type": "string"}, "sourceRevisionNo": {"type": "integer"}, "createdBy": {"type": "string", "format": "uuid"}, "createdByName": {"type": "string"}, "createdAt": {"type": "string", "format": "date-time"}, "isCurrent": {"type": "boolean"}, "via": {"type": ["string", "null"], "description": "The AI app it was done through; null without one, and once the call is no longer logged (365 days by default)."}, "origin": {"type": "string", "enum": ["manual", "beforeRestore"], "description": "manual: someone chose Create Version. beforeRestore: a restore kept the page as it was. Absent for a Version made before this was recorded."}}, "required": ["versionNo", "title", "sourceRevisionNo", "createdBy", "createdByName", "createdAt", "isCurrent", "via"]},
       "DocVersionList": {"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/DocVersionSummary"}}, "nextBefore": {"type": ["integer", "null"]}}, "required": ["items", "nextBefore"]},
+      "DocRecordSummary": {"type": "object", "properties": {"id": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "sourceRevisionNo": {"type": "integer"}, "writtenBy": {"type": ["string", "null"], "format": "uuid"}, "writtenByName": {"type": ["string", "null"]}, "writtenVia": {"type": ["string", "null"], "description": "The AI app that wrote this state; null without one."}, "writtenAt": {"type": "string", "format": "date-time"}, "replacedBy": {"type": "string", "format": "uuid"}, "replacedByName": {"type": "string"}, "replacedVia": {"type": ["string", "null"]}, "replacedAt": {"type": "string", "format": "date-time"}, "reason": {"type": "string", "enum": ["writer", "interval", "title"], "description": "Why the state was kept: another writer (a person, or an AI app for them), ten minutes into one writer's saves, or a rename."}}, "required": ["id", "title", "sourceRevisionNo", "writtenBy", "writtenByName", "writtenVia", "writtenAt", "replacedBy", "replacedByName", "replacedVia", "replacedAt", "reason"]},
+      "DocRecordList": {"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/DocRecordSummary"}}, "nextBefore": {"type": ["string", "null"]}, "recordedSince": {"type": "string", "format": "date-time", "description": "Records exist from this time on: the start of automatic records, or the start of the retention period if later."}, "retentionDays": {"type": "integer", "description": "Days a record is kept; 0 for ever."}}, "required": ["items", "nextBefore", "recordedSince", "retentionDays"]},
       "PlanningDeletePreview": {
         "type": "object",
         "required": [
@@ -338,6 +342,10 @@
           "inputs": {
             "type": "object",
             "additionalProperties": true
+          },
+          "locale": {
+            "type": ["string", "null"],
+            "description": "`ko-KR` or `en-US`: the language of the comments, messages, button and field names the rule writes, and of its name and description when they are left out. Without it they are English; the account's language is not used."
           }
         },
         "additionalProperties": false
@@ -1803,6 +1811,10 @@
             "type": "string",
             "format": "uuid"
           },
+          "changeSeq": {
+            "type": "integer",
+            "description": "The newest number of the Project's Ticket changes, read in one snapshot with the cards: the changes after it (`afterChangeSeq` of the Project socket) are all that this answer does not show."
+          },
           "workflowVersion": {
             "type": "integer"
           },
@@ -2366,11 +2378,16 @@
           {
             "type": "object",
             "required": [
-              "accessVersion"
+              "accessVersion",
+              "notificationLocale"
             ],
             "properties": {
               "accessVersion": {
                 "type": "string"
+              },
+              "notificationLocale": {
+                "type": "string",
+                "description": "The language of e-mail and push: `locale`, or the server's default when the person chose none."
               },
               "sessionId": {
                 "type": "string",
@@ -2381,6 +2398,8 @@
           }
         ]
       },
+      "MeLocale": {"type": "object", "required": ["locale", "notificationLocale"], "properties": {"locale": {"type": "string"}, "notificationLocale": {"type": "string"}}},
+      "PutLocaleRequest": {"type": "object", "required": ["locale"], "properties": {"locale": {"type": "string", "enum": ["ko-KR", "en-US"]}}, "additionalProperties": false},
       "WorkspaceStorage": {
         "type": "object",
         "required": ["measuredAt", "files", "limits"],
@@ -4848,11 +4867,16 @@
             "items": {
               "$ref": "#/components/schemas/ChannelImpact"
             }
+          },
+          "openAssignedTicketsVisible": {
+            "type": "integer",
+            "description": "Open Tickets assigned to the person that the reader can read (not done, canceled, archived or in the trash, in a Project that is neither). Tickets the reader cannot read are never counted."
           }
         },
         "required": [
           "projects",
-          "channels"
+          "channels",
+          "openAssignedTicketsVisible"
         ]
       },
       "FormerAdmin": {
@@ -6408,6 +6432,7 @@
           "role"
         ],
         "properties": {
+          "expectedRole": {"type": ["string", "null"], "enum": ["ADMIN", "EDITOR", "VIEWER", null], "description": "The Team's participation role the client had read; null: none (PFI-308). A role changed since is refused with 409 version_conflict. Absent compares nothing."},
           "role": {
             "oneOf": [
               {
@@ -7203,6 +7228,20 @@
               }
             }
           }
+        }
+      }
+    },
+    "/v1/me/locale": {
+      "put": {
+        "summary": "Choose the language of e-mail and push",
+        "description": "Saves the person's own language and nothing else; the same value again changes nothing. Push notifications already queued keep the language they were made in. The web app's screen language is each browser's own.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PutLocaleRequest" } } } },
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": { "description": "saved", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MeLocale" } } } },
+          "400": { "description": "validation", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -8318,7 +8357,7 @@
             }
           },
           "409": {
-            "description": "idempotency_conflict (the Idempotency-Key was used with a different request)",
+            "description": "idempotency_conflict (the Idempotency-Key was used with a different request); channel_name_taken (another channel of the same place has this name, PFI-360)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8355,7 +8394,7 @@
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
-            "description": "Channel names are not unique. With a key, a retry of the same request returns the channel the first one created (201) and the same key with a different request is refused (409 idempotency_conflict); without one every request creates a channel.",
+            "description": "A name another channel of the same Project (or of the Workspace-wide channels) has is refused (409 channel_name_taken). With a key, a retry of the same request returns the channel the first one created (201) and the same key with a different request is refused (409 idempotency_conflict); without one every request asks for a new channel.",
             "schema": {
               "type": "string",
               "maxLength": 200
@@ -13173,6 +13212,13 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "description": "snapshot: also the Ticket's fields and description as this revision stored them.",
+            "schema": {"type": "string", "enum": ["snapshot"]}
           }
         ],
         "responses": {
@@ -14447,7 +14493,9 @@
                         "priority",
                         "assignee",
                         "dueOn",
-                        "labels"
+                        "labels",
+                        "estimate",
+                        "schedule"
                       ]
                     }
                   }
@@ -14463,7 +14511,7 @@
             "description": "Current Ticket (unchanged when nothing differs)",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Ticket" }
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Ticket"}, {"type": "object", "properties": {"restore": {"type": "object", "description": "`applied` are the fields that were changed and `skipped` those that could not be put back, with the reason; a field that was equal already is in neither list. Absent only from the replay of a request answered by an earlier release.", "required": ["applied", "skipped"], "properties": {"applied": {"type": "array", "items": {"type": "string"}}, "skipped": {"type": "array", "items": {"type": "object", "required": ["field", "reason"], "properties": {"field": {"type": "string"}, "reason": {"type": "string"}}}}}}}}]}
               }
             }
           }
@@ -17204,7 +17252,7 @@
     "/v1/workspaces/{id}/search": {
       "get": {
         "operationId": "searchWorkspace",
-        "summary": "Search a Workspace. With `kind` it searches the index (OpenSearch) and re-checks access to every hit in PostgreSQL; without it, the people and organization directory.",
+        "summary": "Search a Workspace. With `kind` it searches the index (OpenSearch) and re-checks access to every hit in PostgreSQL; without it, the older directory contract: people and organizations only, the index is not searched. A page of results can hold fewer than `limit`, or none, and still give `nextCursor`: that is not the end.",
         "parameters": [
           {
             "name": "id",
@@ -17234,6 +17282,7 @@
                 "all",
                 "message",
                 "ticket",
+                "doc",
                 "file",
                 "space",
                 "view",
@@ -19382,7 +19431,7 @@
     "/v1/channels/{id}": {
       "patch": {
         "operationId": "updateChannel",
-        "summary": "Change a channel's visibility, description or member-invitation switch. The channel's MANAGER or the admin of its Project (a Workspace owner or admin for a public Workspace-wide channel). Private to public: only the channel's MANAGER. A change of visibility makes or removes no membership; people who read it only through its public rule are told. Recorded in the audit log.",
+        "summary": "Change a channel's name, visibility, description or member-invitation switch. A name another channel of the same Project (or of the Workspace-wide channels) has is refused; compared without outer spaces, letter case, runs of spaces and Unicode form, and only against channels the caller may know. The channel's MANAGER or the admin of its Project (a Workspace owner or admin for a public Workspace-wide channel). Private to public: only the channel's MANAGER. A change of visibility makes or removes no membership; people who read it only through its public rule are told. Recorded in the audit log.",
         "parameters": [
           {
             "name": "id",
@@ -19401,7 +19450,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "expected": {"type": "object", "description": "The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before.", "properties": {"description": {"type": ["string", "null"]}}, "additionalProperties": false},
+                  "expected": {"type": "object", "description": "The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before.", "properties": {"name": {"type": "string"}, "description": {"type": ["string", "null"]}}, "additionalProperties": false},
+                  "name": {
+                    "type": "string",
+                    "description": "New name, at most 200 characters (PFI-360)."
+                  },
                   "visibility": {
                     "type": "string",
                     "enum": [
@@ -19422,7 +19475,7 @@
           }
         },
         "responses": {
-          "409": { "description": "version_conflict: a value named in `expected` was changed since it was read", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "version_conflict: a value named in `expected` was changed since it was read; channel_name_taken: another channel of the same place has this name", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
             "description": "The channel",
@@ -20263,7 +20316,7 @@
           }
         },
         "409": {
-          "description": "not_trashed (someone restored it already), restore_place_required, no_restore_place or project_archived",
+          "description": "not_trashed (someone restored it already), restore_place_required, no_restore_place, project_archived or project_trashed",
           "content": {
             "application/json": {
               "schema": {
@@ -20372,7 +20425,7 @@
             }
           }
         },
-        "409": {"description": "not_trashed: the page is not in the trash (told only to a person who reads it).", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        "409": {"description": "not_trashed: the page is not in the trash (told only to a person who reads it); project_archived or project_trashed: its Project is closed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
       }
     }
     },
@@ -20457,7 +20510,7 @@
           }
         },
         "409": {
-          "description": "not_trashed (someone restored it already)",
+          "description": "not_trashed (someone restored it already), project_archived or project_trashed",
           "content": {
             "application/json": {
               "schema": {
@@ -22496,6 +22549,190 @@
           "422": {
             "description": "body_too_large, file_unusable",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/v1/docs/{id}/records": {
+      "get": {
+        "operationId": "listDocRecords",
+        "summary": "The automatic records of a page, newest first (edit right): what saves replaced, kept without anybody asking. Not Versions.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "string"},
+            "description": "nextBefore of the previous answer."
+          },
+          {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}}
+        ],
+        "responses": {
+          "503": {"$ref": "#/components/responses/DbUnavailable"},
+          "200": {
+            "description": "ok",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DocRecordList"}}}
+          },
+          "400": {
+            "description": "before is not a cursor of this list",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "403": {
+            "description": "forbidden: the person may read the page but not edit it; answered before any record is looked for",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Not available (no access, deleted, expired or unknown page or record). Existence is not revealed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      }
+    },
+    "/v1/docs/{id}/records/{recordId}": {
+      "get": {
+        "operationId": "getDocRecord",
+        "summary": "One automatic record with its title and content (edit right); hidden references are placeholders, restore it with restoreDocRecord",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          },
+          {
+            "name": "recordId",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          }
+        ],
+        "responses": {
+          "503": {"$ref": "#/components/responses/DbUnavailable"},
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/DocRecordSummary"},
+                    {
+                      "type": "object",
+                      "required": ["contentMd"],
+                      "properties": {"contentMd": {"type": "string"}}
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the person may read the page but not edit it; answered before any record is looked for",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Not available (no access, deleted, expired or unknown page or record). Existence is not revealed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDocRecord",
+        "summary": "Delete one automatic record for good (manage right): its title, content and the files only it held are removed. The same text in other records, Versions and backups stays.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          },
+          {
+            "name": "recordId",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          }
+        ],
+        "responses": {
+          "503": {"$ref": "#/components/responses/DbUnavailable"},
+          "204": {"description": "Deleted"},
+          "403": {
+            "description": "forbidden: only a manager of the page",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Not available (no access, deleted, expired or unknown page or record). Existence is not revealed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      }
+    },
+    "/v1/docs/{id}/records/{recordId}/restore": {
+      "post": {
+        "operationId": "restoreDocRecord",
+        "summary": "Restore an automatic record as a new revision of the page (edit right), with the rules of restoreDocVersion. Answers the page as a save does, plus restoredRecordId and keptVersionNo.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          },
+          {
+            "name": "recordId",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {"expectedRevisionNo": {"type": "integer", "format": "int64"}},
+                "additionalProperties": false,
+                "required": ["expectedRevisionNo"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {"$ref": "#/components/responses/DbUnavailable"},
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["contentMd"],
+                  "properties": {"contentMd": {"type": "string"}},
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No edit right",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Not available (no access, deleted, expired or unknown page or record). Existence is not revealed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "409": {
+            "description": "version_conflict (currentRevision)",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "422": {
+            "description": "body_too_large, file_unusable",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
           }
         }
       }

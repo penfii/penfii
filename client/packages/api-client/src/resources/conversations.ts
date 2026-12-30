@@ -44,7 +44,7 @@ export const conversationsApi = {
     },
     updateChannel(
       channelId: string,
-      body: { visibility?: 'PUBLIC' | 'PRIVATE'; description?: string | null; allowMemberInvites?: boolean; expected?: { description?: string | null } },
+      body: { name?: string; visibility?: 'PUBLIC' | 'PRIVATE'; description?: string | null; allowMemberInvites?: boolean; expected?: { name?: string; description?: string | null } },
     ): Promise<Channel> {
       return request(`/v1/channels/${channelId}`, { method: 'PATCH', body }).then(normalizeChannel)
     },

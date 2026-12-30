@@ -61,11 +61,14 @@ test('a screen of the part keeps its texts when the language is switched while i
   await logIn(page, accountA.email)
   await page.goto(`${w}/settings/appearance`)
   await expect(page.getByRole('heading', { name: 'Display' }).first()).toBeVisible()
-  await page.getByRole('button', { name: '한국어' }).click()
+  // PFI-358: the language is one choice of a radio group. It moves when the texts of that language are in, not on the click itself.
+  await page.getByRole('radio', { name: '한국어' }).click()
   await expect(page.getByRole('heading', { name: '화면' }).first()).toBeVisible()
+  await expect(page.getByRole('radio', { name: '한국어' })).toBeChecked()
   await checkScreen(page, 'appearance after the switch')
-  await page.getByRole('button', { name: 'English' }).click()
+  await page.getByRole('radio', { name: 'English' }).click()
   await expect(page.getByRole('heading', { name: 'Display' }).first()).toBeVisible()
+  await expect(page.getByRole('radio', { name: 'English' })).toBeChecked()
 })
 
 /** Quick jump is fetched when the browser is idle, with its texts: held back here so that only the screen asks for the part. */

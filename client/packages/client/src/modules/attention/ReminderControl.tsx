@@ -8,6 +8,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { localTimeZone, reminderPresets, toLocalInput } from './reminderTimes'
 import { queryKeys } from '../../data/queryKeys'
 import { useNow } from '../../ui/useNow'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** A one-shot Reminder on a Later card. It stops by itself when the card is finished. */
 export function ReminderControl({ item }: { item: LaterItem }) {
@@ -29,8 +30,8 @@ export function ReminderControl({ item }: { item: LaterItem }) {
     try {
       await api.setReminder(item.id, { dueAt: at.toISOString(), timeZone: localTimeZone() })
       setOpen(false)
-    } catch {
-      setError(t('reminder.error'))
+    } catch (caught) {
+      setError(t(noAnswer(caught) ? 'lost.done' : 'reminder.error'))
     }
     await queryClient.invalidateQueries({ queryKey: queryKeys.all.later })
   }

@@ -14,6 +14,7 @@ import { DEFAULT_VIEW_OPTIONS, collapseConversations, emptyKind, inboxSearch, pa
 import { useInboxViewOptions } from './useInboxViewOptions'
 import { messageHref } from '../conversations/messageHref'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Where an Inbox item leads. */
 export function inboxHref(workspaceId: string, link: InboxLink): string | null {
@@ -149,7 +150,7 @@ export function InboxPage() {
       if (!quiet && first) setUndo({ message: first.message, undo: async () => { for (const each of undos) await each?.undo() } })
     } catch (error) {
       if (isVersionConflict(error)) setNotice(t('inbox.conflict'))
-      else setNotice(t('inbox.error'))
+      else setNotice(t(noAnswer(error) ? 'lost.done' : 'inbox.error'))
     }
     await refresh()
   }
@@ -159,8 +160,8 @@ export function InboxPage() {
     setUndo(null)
     try {
       await pending.undo()
-    } catch {
-      setNotice(t('inbox.conflict'))
+    } catch (error) {
+      setNotice(t(noAnswer(error) ? 'lost.done' : 'inbox.conflict'))
     }
     await refresh()
   }

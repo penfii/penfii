@@ -121,8 +121,8 @@ export function SpacePurgeDialog({ item, onClose, onStart, onDone }: { item: Tra
             <input type="text" value={typed} autoComplete="off" autoCapitalize="off" spellCheck={false} disabled={busy || (data ? !data.canPurge : true)} onChange={(event) => setTyped(event.target.value)} aria-describedby="life-purge-hint" />
             <small id="life-purge-hint" className="field-hint">{t(`life.purge.typeHint.${item.kind}`, { name: item.name })}</small>
           </label>
-          <div aria-live="polite">{error ? <p className="board-error" role="alert">{error}</p> : null}</div>
           <div className="dialog-actions life-confirm-actions">
+            {error ? <p className="board-error" role="alert">{error}</p> : null}
             <Button type="button" variant="secondary" data-autofocus disabled={busy} onClick={onClose}>{t('life.cancel')}</Button>
             <Button type="submit" variant="danger" disabled={busy || !data || !data.canPurge || !matches} aria-busy={busy || undefined}>
               {busy ? t('life.purge.busy') : t('life.purge.confirm')}

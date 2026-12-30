@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useOnline } from '../../mobile/useOnline'
 import { focusEditorOnOpen } from '../markdown-editor/focusOnOpen'
 import type { MentionCandidate } from './useMentionSearch'
@@ -96,7 +96,12 @@ export function Composer({
     editorRef.current?.focus({ immediate: true })
   }
 
+  // Send pressed while the message before is still on its way: the text stays, and this is said instead of nothing.
+  const [asked, setAsked] = useState(false)
+  if (asked && !busy) setAsked(false)
+
   async function send() {
+    if (busy && (!blank || readyIds.length > 0)) setAsked(true)
     if (!canSend) return
     const ids = readyIds
     const sent = await onSend(ids)
@@ -119,7 +124,7 @@ export function Composer({
         attach={<AttachButton onFiles={attach} disabled={busy} />}
         send={(
           <button type="button" className="composer-send" disabled={!canSend} onClick={() => void send()}>
-            {sendLabel ?? t('composer.send')}
+            {busy ? t('composer.sending') : sendLabel ?? t('composer.send')}
           </button>
         )}
         onEmptyArrowUp={() => editLastMessage(document.activeElement)}
@@ -133,6 +138,7 @@ export function Composer({
       <div className="composer-extra">
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {offline && !online ? <p className="limit-note" role="alert">{t('offline.write')}</p> : null}
+        <div aria-live="polite">{asked ? <p className="limit-note">{t('composer.stillSending')}</p> : null}</div>
         {notice ? <p className="limit-note" role={failed ? 'alert' : undefined}>{notice}</p> : null}
       </div>
     </FileDropZone>

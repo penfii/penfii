@@ -64,7 +64,7 @@ beforeEach(() => {
   api.getSpace.mockResolvedValue({ teams: [{ id: 't1', name: 'Core' }], projects: [], channels: [] })
   api.listTeamMembers.mockResolvedValue([])
   api.listAudit.mockResolvedValue({ items: [], nextCursor: null })
-  api.getOffboardingImpact.mockResolvedValue({ projects: [], channels: [] })
+  api.getOffboardingImpact.mockResolvedValue({ projects: [], channels: [], openAssignedTicketsVisible: 0 })
   api.listProjectsWithoutAdmin.mockResolvedValue([])
   api.listChannelsWithoutManager.mockResolvedValue([])
   api.listDocsWithoutManager.mockResolvedValue([])
@@ -168,6 +168,28 @@ describe('workspace administration', () => {
     await waitFor(() => expect(api.listMembers.mock.calls.length).toBeGreaterThan(reads))
   })
 
+  // The row's menu goes a moment after the removal answered, so the focus may still be in the row then, or already lost.
+  it.each([
+    ['is still in the row that goes', (menu: HTMLElement) => menu.focus(), false],
+    ['was lost', (menu: HTMLElement) => { menu.focus(); menu.blur() }, false],
+    ['went elsewhere with the person', () => undefined, true],
+  ] as const)('after a removal, moves the focus to the search field only if it %s', async (_name, place, movedOn) => {
+    let removed: () => void = () => undefined
+    api.removeMember.mockReturnValue(new Promise<void>((resolve) => { removed = resolve }))
+    mount('OWNER')
+    await screen.findByText('Mina')
+    await choose('Mina', 'Remove')
+    await answer('Remove')
+    await waitFor(() => expect(api.removeMember).toHaveBeenCalled())
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    onTestFinished(() => elsewhere.remove())
+    if (movedOn) elsewhere.focus()
+    else place(within(row('Mina')).getByRole('button', { name: /^Actions for Mina/ }))
+    await act(async () => removed())
+    expect(await screen.findByText('Mina was removed')).toBeTruthy()
+    expect(document.activeElement).toBe(movedOn ? elsewhere : screen.getByRole('searchbox'))
+  })
+
   it('lets an owner change a role, remove a member and disable an account, but not touch themself', async () => {
     mount('OWNER')
     await screen.findByText('Mina')
@@ -187,10 +209,56 @@ describe('workspace administration', () => {
     await answer('Remove')
     await waitFor(() => expect(api.removeMember).toHaveBeenCalledWith(W, 'u2'))
     expect(await screen.findByText('Mina was removed')).toBeTruthy()
+    // The row's menu goes with the membership: the focus stands on the list's search, not on the page.
+    expect(document.activeElement).toBe(screen.getByRole('searchbox'))
 
     await choose('Mina', 'Disable account')
     await answer('Disable account')
     await waitFor(() => expect(api.setAccountDisabled).toHaveBeenCalledWith(W, 'u2', true))
+  })
+
+  /** What the open confirmation asks; a notice shown over the dialog is not part of the question. */
+  const question = () => screen.getByRole('dialog').querySelector('.confirm-body')?.textContent ?? ''
+
+  /** Mina's impact read is held; Noor's answers at once. Returns the release of Mina's. */
+  async function holdMinasRead() {
+    let release = () => {}
+    api.listMembers.mockResolvedValue([...people, member({ userId: 'u5', displayName: 'Noor', email: 'noor@example.com' })])
+    api.getOffboardingImpact.mockImplementation((_workspace: string, user: string) => {
+      const answer = { projects: [], channels: [], openAssignedTicketsVisible: user === 'u2' ? 40 : 1 }
+      return user === 'u2' ? new Promise((resolve) => { release = () => resolve(answer) }) : Promise.resolve(answer)
+    })
+    mount('OWNER')
+    await screen.findByText('Noor')
+    return () => act(async () => release())
+  }
+
+  it('shows on the row that it is reading, and drops the answer of an earlier choice (PFI-359)', async () => {
+    const release = await holdMinasRead()
+    for (const [action, call] of [['Remove', api.removeMember], ['Disable account', api.setAccountDisabled]] as const) {
+      await choose('Mina', action)
+      expect(within(row('Mina')).getByRole('status').textContent).toContain('Loading')
+      await choose('Noor', action)
+      await screen.findByRole('dialog')
+      expect(within(row('Mina')).queryByRole('status')).toBeNull()
+      await release()
+      expect(question()).toMatch(/Noor/)
+      expect(question()).not.toMatch(/Mina/)
+      await answer(action)
+      await waitFor(() => expect(call).toHaveBeenCalledWith(W, 'u5', ...(action === 'Remove' ? [] : [true])))
+      expect(call).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('does not exchange another confirmation for a late answer (PFI-359)', async () => {
+    const release = await holdMinasRead()
+    await choose('Mina', 'Remove')
+    await choose('Noor', /Make .*admin/i)
+    await screen.findByRole('dialog')
+    await release()
+    expect(question()).toMatch(/Noor/)
+    expect(question()).not.toMatch(/Mina/)
+    expect(within(row('Mina')).queryByRole('status')).toBeNull()
   })
 
   it('does not call the API when the confirmation is declined', async () => {
@@ -208,6 +276,7 @@ describe('workspace administration', () => {
         { projectId: 'p2', name: 'Beta', kind: 'NO_DIRECT_ADMIN' },
       ],
       channels: [{ channelId: 'c1', name: 'leads', projectId: null }],
+      openAssignedTicketsVisible: 3,
     })
     mount('OWNER')
     await screen.findByText('Mina')
@@ -215,14 +284,28 @@ describe('workspace administration', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/This leaves these projects without an admin: Alpha \(no admin at all\); Beta \(no direct admin; a team or group admin stays\)/)).toBeTruthy()
     expect(within(dialog).getByText(/This leaves these private channels without a manager: leads\./)).toBeTruthy()
+    expect(within(dialog).getByText(/Open tickets assigned to them that you can see: 3\. They stay assigned\. Tickets you cannot see are not counted\./)).toBeTruthy()
     expect(api.getOffboardingImpact).toHaveBeenCalledWith(W, 'u2')
     await answer('Remove')
     await waitFor(() => expect(api.removeMember).toHaveBeenCalledWith(W, 'u2'))
 
     await choose('Mina', 'Disable account')
-    expect(within(await screen.findByRole('dialog')).getByText(/Alpha \(no admin at all\)/)).toBeTruthy()
+    const disabling = await screen.findByRole('dialog')
+    expect(within(disabling).getByText(/Alpha \(no admin at all\)/)).toBeTruthy()
+    expect(within(disabling).getByText(/assigned to them that you can see: 3\./)).toBeTruthy()
     await answer('Disable account')
     await waitFor(() => expect(api.setAccountDisabled).toHaveBeenCalledWith(W, 'u2', true))
+  })
+
+  it('says that no open ticket is seen, and still that unseen ones are not counted', async () => {
+    mount('OWNER')
+    await screen.findByText('Mina')
+    for (const action of ['Remove', 'Disable account']) {
+      await choose('Mina', action)
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText(/You can see no open tickets assigned to them\. Tickets you cannot see are not counted\./)).toBeTruthy()
+      await answer(action)
+    }
   })
 
   it('does not hold the removal back when the warning cannot be loaded', async () => {
@@ -230,7 +313,9 @@ describe('workspace administration', () => {
     mount('OWNER')
     await screen.findByText('Mina')
     await choose('Mina', 'Remove')
-    expect(within(await screen.findByRole('dialog')).queryByText(/without an admin/)).toBeNull()
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Could not check what this affects\./)).toBeTruthy()
+    expect(within(dialog).queryByText(/without an admin|open tickets/)).toBeNull()
     await answer('Remove')
     await waitFor(() => expect(api.removeMember).toHaveBeenCalledWith(W, 'u2'))
   })

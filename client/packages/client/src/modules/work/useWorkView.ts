@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
-import { newIdempotencyKey, withSignal } from '@penfii/api-client'
+import { withSignal } from '@penfii/api-client'
 import type { ProjectView, TableColumn, ViewDefinition, ViewLayout, ViewTargetKind } from '@penfii/contracts'
 import { api } from '../../api'
 import { notify } from '../../design/notices'
@@ -13,6 +13,7 @@ import { errorCode } from './ticketModel'
 import type { ViewSaveError } from './ViewBar'
 import { defaultDefinition, definitionFromParams, fitLayout, layoutFromParams, layoutOf, layoutsFor, paramsWithDraft, resolveLabelGroups, sameDefinition, startsCompact } from './viewModel'
 import { hasPrefs, prefsKey, readPrefs, writePrefs, type DisplayPrefs } from './displayPrefs'
+import { noAnswer, useRetryKey } from '../../ui/lostAnswer'
 
 /** The place a person is looking from. It decides the Views offered and the layouts available. */
 export type WorkTarget =
@@ -92,7 +93,7 @@ function viewError(cause: unknown): ViewSaveError {
   if (code === 'view_name_taken') return 'nameTaken'
   if (code === 'version_conflict') return 'conflict'
   if (code === 'forbidden') return 'forbidden'
-  return 'generic'
+  return noAnswer(cause) ? 'lost' : 'generic'
 }
 
 export function viewsQueryKey(target: WorkTarget): readonly unknown[] {
@@ -125,6 +126,7 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
   const key = targetKey(target)
   const views = useQuery(viewsQuery(target))
   const viewList: ProjectView[] = views.data ?? []
+  const { keyFor, forget } = useRetryKey()
   const activeParam = params.get('v')
   const active = viewList.find((view) => view.id === activeParam)
   // The Project's Label groups: a View grouped by one that has been deleted shows the default grouping instead (PFI-169).
@@ -341,15 +343,17 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
   async function saveAs(name: string, scope: 'PERSONAL' | 'PROJECT'): Promise<ViewSaveError> {
     // A new View starts without a saved density or columns; the person's own display carries over on this device only.
     const newViewDefinition: ViewDefinition = { ...definition, display: { subtasks: definition.display.subtasks, compact: false, columns: [] } }
+    const idempotencyKey = keyFor({ target, name, scope, layout, newViewDefinition })
     try {
       const created =
         target.kind === 'PROJECT'
-          ? await api.createProjectView(target.projectId, { name, scope, layout, definition: newViewDefinition }, newIdempotencyKey())
+          ? await api.createProjectView(target.projectId, { name, scope, layout, definition: newViewDefinition }, idempotencyKey)
           : await api.createWideView(
               target.workspaceId,
               { targetKind: target.kind, teamId: target.kind === 'TEAM' ? target.teamId : undefined, name, layout, definition: newViewDefinition },
-              newIdempotencyKey(),
+              idempotencyKey,
             )
+      forget()
       await reload()
       writePrefs(prefsKey(userId, key, created.id), prefs)
       writeLastView(key, created.id)
@@ -362,6 +366,7 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
       })
       return null
     } catch (cause) {
+      if (noAnswer(cause)) await reload()
       return viewError(cause)
     }
   }

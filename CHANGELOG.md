@@ -1,5 +1,113 @@
 # Changelog
 
+## 0.9.0
+
+Penfii 0.9.0 is about working alongside others and alongside AI apps without losing or mixing up changes: rights taken away take effect before the next change, a restore can no longer hand out old change numbers again, open screens catch up after lost notices, and AI apps read only the page they ask for. People also get display settings, a language for e-mail and push, channel renaming and a clearer search.
+
+A Doc’s history now shows what changed and what a restore will change, and operators see where time and refusals come from. Docs keep automatic records of what saves replace, so that the text from just before an AI app or somebody else changed it can be compared and restored. A Ticket’s history opens in the same window.
+
+### Upgrading from 0.8.0
+
+Follow [From v0.8.0 to v0.9.0](docs/self-hosting.md#from-v080-to-v090).
+
+- **Back up first** with `scripts/backup.sh --pause`. Going back is a restore of that backup, never a downgrade: do not start 0.8.0 on the upgraded volumes.
+- **One database migration**, `0013_after_v0_8_0.sql`: history rows keep the name of the AI app that made a change (filled in for past changes where it can still be told), the delivery of events gets a new order and index, each Project gets the lowest change number a reader may continue from, new Doc Versions say whether a restore made them, Docs get tables for their automatic records, and AI app sign-ins get a counter for refreshes that were sent twice. It deletes no content. **Stop the old server first** (`docker compose stop core-api`), because its writes and the migration would wait for each other; if `db-setup` stops all the same, nothing was changed: stop core-api and run `docker compose up -d` again.
+- **The object store image** moves to `pgsty/silo:RELEASE.2026-12-26T00-00-00Z`, the official image as before. It is pulled on the first `up`; the volume, bucket and app account stay as they are.
+- **No new setting is required.** Optional: `PENFII_DOC_RECORD_RETENTION_DAYS` says how long automatic Doc records are kept (default `90`, `0` for ever). Add it to the Compose file under `core-api`; in `.env` alone it does nothing.
+- **Going back to 0.8.0:** its `erasures apply` refuses a list that holds the new kind `docRecord`; remove those lines first ([Self-hosting](docs/self-hosting.md#from-v080-to-v090)).
+- **Automation rules that react to a change of the requester now run**, without a new approval. In 0.8.0 they never did.
+- **A restore by hand needs one more step:** `admin-cli after-restore --apply` ([Self-hosting](docs/self-hosting.md#database-checks-and-restoring-by-hand)). `scripts/restore.sh` does it itself.
+- **A backup made by your own tool** can now be reported to `doctor` with `admin-cli backup-record`; until then `doctor` keeps saying there is no backup, as before.
+- **Ask people to reload every open Penfii tab.** A tab of 0.8.0 can still replace the role another admin gave a Team in a Project.
+
+### Supported platforms and known limitations
+
+- Supported installations and upgrade paths are in [Self-hosting](docs/self-hosting.md#what-is-supported): `linux/amd64` with the bundled Compose files only.
+- The whole end-to-end suite ran in the Playwright builds of Chromium, Firefox and WebKit on Linux on an earlier candidate; the changes after it were tested with the whole suite in Chromium and the multi-user scenario in all three. Safari itself, real phones and tablets and real input methods (Korean, Japanese, Chinese) were not tested ([Browsers](docs/known-limitations.md#browsers)).
+- Tried with a real AI app: Claude Code 2.1.358 (`claude-haiku-5-5`) passed the eleven work scenarios on a throwaway server, one run each, with no write that was not asked for; two of them go on from a kept position in the change feed, one as a Viewer. Other AI apps were not tried with this version (PFI-312).
+- **Write speed compared with 0.7.2 has no valid result, and the final build was not put under load for hours** ([Known limitations](docs/known-limitations.md#deployment)).
+- See [Known limitations](docs/known-limitations.md) for the full list.
+
+### Changed (API and MCP clients: read this)
+
+- **Team participation and grant requests need `role`** (REST); `null` ends a participation. A request can say which role it read (`expectedRole`) and then answers `409 version_conflict` if another admin changed it (PFI-308).
+- **Channel names are unique within a Project** (or among the Workspace channels). Creating or renaming to a taken name answers `409 channel_name_taken`; names that already repeat stay. Channels can now be renamed with `name` (PFI-360).
+- **Search** (REST and MCP `search`): messages and Tickets are narrowed to what the person can read before results are picked, messages rank higher than Tickets and Docs that only mention a word (for two or more words or a phrase, a Ticket, Doc, file or space whose title or name holds them all still comes first; for one word only a Doc, space or saved view), and results say where they are (the people of a DM, the place of a file, when it was updated). A page can hold fewer results than `limit`, or none, and still have a `nextCursor`. Over MCP the place of a file is named only with the scope that opens it (`conversation:read`, `ticket:read` or `doc:read`). When part of the search index does not answer, the search is unavailable (`503`) instead of showing a part of the results (PFI-331).
+- **MCP `ticket_list`, `board_get` and `work_list` read only the page asked for.** The cursors of `ticket_list` and `work_list` are new: a numeric cursor of 0.8.0 is refused, a cursor belongs to the list it came from, and a list that must be complete is read again from the start. The Resource `penfii://projects/{id}/tickets` lists in board order (PFI-342). The database role of the server no longer compiles its statements (`jit = off`, set by `migrate` and `db-provision`), which took longer than running them.
+- **MCP `project_changes_list`** says which Tickets of a Project changed since a position, and gives `projectAccessVersion`, which changes when the person may see other Tickets of that Project. `workspace_overview` says the last change number of each channel and direct message and an `accessVersion`, which tells that somebody’s access in the Workspace changed (PFI-343).
+- **Ticket revisions:** `include=snapshot` on `GET /v1/tickets/{id}/revisions/{n}` and `ticket_revision_get` adds the fields as stored, as the reader may see them; a revision says which AI app made it (`via`); a restore answers what was applied and what was skipped (PFI-349).
+- Doc Versions say their `origin` (made by hand, or before a restore) (PFI-348).
+- **Ticket activity, history and the Inbox no longer name what the reader cannot open:** the key and id of a predecessor, the reason of its waiver, a copy's source, and the Project a Ticket came from or went to can be missing, and a parent the reader cannot read is the words "a ticket you cannot see". Keys a Ticket had before a move are still given, as they lead to it (PFI-306).
+- **A comment on a Doc of a Project in the trash** is refused with `409 project_trashed` (was `project_archived`) (PFI-299).
+- **A bulk change sent again with the same key** tries the Tickets that failed for a passing reason again and never changes one twice. A key already used for another change is refused before anything changes (PFI-329).
+- `GET /v1/projects/{id}/board` and `board_get` give `changeSeq`, the change number the cards show (PFI-294).
+- `GET /v1/me` and `me_get` give `notificationLocale`; `PUT /v1/me/locale`, `me_update_profile` and `automation_rule_create` take `locale` (PFI-358).
+
+### Added
+
+- **Display settings:** interface text size, content text size and density, kept in each browser (Settings > Display). What was called the density of chat and tables is now their layout (PFI-352). Every screen follows them: with small text and compact rows there is still enough to press, with larger text the tools wrap and panels stack sooner instead of being cut, and in the dark theme the chosen part of a switch can be told apart (PFI-353). In running text a long name of a linked Ticket or Doc is shown whole, on several lines if needed, instead of being cut.
+- **Doc history** shows what changed since the last Version, compares any two, and shows what a restore will change before doing it; Versions made by a restore are marked (PFI-347, PFI-348). A Ticket’s history opens in the same window: each saved change beside the one before it, the whole Ticket as it was, and **Choose fields to restore…**, which shows the value now and then and changes only the ticked fields (PFI-349).
+- **Automatic Doc records:** a save keeps what it replaces when another person or an AI app wrote it, or after ten minutes of one person’s saves. Only people who can edit the Doc see them, for 90 days by default; they can be compared and restored in the Doc’s history, beside the Versions, and a manager of the Doc can delete one (PFI-357). Over REST and with the MCP tools `doc_record_list`, `doc_record_get`, `doc_record_restore` and `doc_record_delete` (PFI-355).
+- **A language for e-mail and push notifications**, and rules made from Automation templates write in the maker's screen language (PFI-358).
+- **Channels can be renamed** (PFI-360).
+- The AI app consent page and *Connected apps* say which Workspaces block AI apps or allow only reading (PFI-361).
+- `admin-cli after-restore` moves change numbers and revisions on after a restore (PFI-294).
+- `admin-cli search-verify` compares the search index with PostgreSQL document by document; `--repair` fixes only what differs (PFI-332).
+- `admin-cli backup-record` tells `doctor` about backups made by another tool (PFI-304).
+- `admin-cli automation-missing-steps` counts finished automation runs that lack some of their steps, which releases up to 0.7.2 could leave (PFI-309).
+- The operations guide says how fast the database grows (PFI-336), how long backup, restore and upgrade took where measured, and what a full database does (PFI-305).
+- Before you remove a member or disable an account, Penfii says how many open Tickets you can see assigned to them; they stay assigned (PFI-359).
+- `GET /metrics` on the operator port tells where time, refusals, database errors, deliveries and screens that fell behind come from; the earlier metric names stay ([Operations](docs/operations.md)) (PFI-339).
+
+### Changed
+
+- Search results show where, who and when; *Back* returns to the opened result; the quick jump opens people and says why a filter is wrong (PFI-362).
+- The Timeline of a large Project draws its first 200 lines, planned work first, with more on request (PFI-326).
+- Fewer database writes and Board queries while many people work at once (PFI-287), and delivering events no longer slows down when many wait behind a long history (PFI-292).
+- On phones and tablets the buttons of a Board card are larger and no longer crowd the title (PFI-299).
+- Doc drafts left unchanged for 14 days are removed from the browser (PFI-307).
+- History keeps the name of the AI app a change was made through, also after the call log expires or the app is renamed (PFI-356).
+- Opening a Project reads the Board once instead of twice. A tab nobody looks at waits with its reads until it is seen again, and your own change of a Ticket reads that card and not the whole Board. A Doc you can no longer open leaves a hidden tab at once (PFI-325).
+- Opening a Doc no longer reads the list of Docs again for every part of the screen, and sending a message counts that one conversation and does not read the whole Workspace list up to three times (PFI-344).
+- Opening the history of a Ticket or Project no longer slows down as the log of AI app calls grows, and a message in a busy Workspace no longer costs a database read for every open tab (PFI-364).
+- The first search after a quiet time is as fast as the next ones (PFI-366).
+
+### Fixed
+
+- **A change made while your admin role is being taken away, or your account disabled, no longer goes through** for roles, members or sharing (also in 0.8.0) (PFI-334).
+- **After a restore, a change from before it can no longer be missed or silently overwrite newer text** (also in 0.8.0) (PFI-294).
+- An open Board catches up within 15 seconds when the notice of a change was lost, and a change is announced although the client that made it disconnected. Change numbers go on after another Project was deleted for good (PFI-294).
+- A notification, unread message or work change made while a screen was opening appears without a reload (also in 0.8.0) (PFI-344).
+- Adding people or a Team no longer replaces a role another admin gave in the meantime. In the batch dialog, *Retry* and closing during a run could add people to another Team than the one chosen (also in 0.8.0) (PFI-308).
+- A rule started by hand, and a retried run, begin at once instead of within ten seconds (PFI-309).
+- A manual Automation run on several Tickets no longer runs some twice after a failure, and the history no longer shows a step of an ended run as still running (PFI-309).
+- *Discard and leave* really removes the draft (PFI-307).
+- A workflow draft with a mode Penfii does not know is refused (`422 invalid_mode`) instead of being saved and shown again (also in 0.8.0) (PFI-312).
+- In an archived Project the comment box of a Doc is replaced by a note that keeps unsent text; while a message is edited on a phone its actions are hidden (PFI-299).
+- `scripts/restore.sh` says *Restore incomplete* however it was stopped, and no longer ends with the exit status of a best-effort restore when a command failed (also in 0.8.0) (PFI-294).
+- Storage, invitations and connected apps in the settings are clearer, their buttons are easier to press on a phone, and a server failure is no longer shown as an English sentence (PFI-299).
+- A document of an archived or trashed Project says why it cannot be changed, names the Project to the people who take part in it, and takes no comment; a document in the trash says so too when its Project is in the trash (`restoreBlocked` and the refusal are `project_trashed` then, not `project_archived`) (PFI-299).
+- **Removing a member asks about the person chosen last.** A slow answer about one member could replace an open question about another; the same for shortening how long recent visits are kept (also in 0.8.0) (PFI-359).
+- A message sent while reading older unread messages is shown at once (also in 0.8.0) (PFI-308).
+- Sprint and Milestone dialogs say in the dialog why something failed, can be pressed again safely after a lost connection, and the figures of a running Sprint follow the work without a reload (also in 0.8.0) (PFI-323).
+- A dialog that fails says so beside its button, also on a phone and with large text; a long thread beside a long channel stays quick when a reply is sent (PFI-323).
+- A live connection whose client stops reading is closed after 30 seconds. Before, it could stay open after the person had signed out; nothing was sent over it (also in 0.8.0) (PFI-305).
+- A scheduled backup without a terminal sends no mail when it succeeds, and a backup that went through a restore rehearsal is no longer reported as damaged (both also in 0.8.0) (PFI-305).
+- After the live connection of a Project dropped and came back, Sprint, Milestone and workflow changes that others had made meanwhile could be missing until a reload, when the screen had read the Project anew shortly before the drop. They are shown now (PFI-323).
+- **A change whose answer got lost is no longer called a failure.** Penfii says that it does not know whether the change was made and what to do next, and keeps what you typed. Sending a form again with the same content does not do it twice; where pressing again could make a second one, the message says so (also in 0.8.0) (PFI-323).
+- On a phone the search, *Display* and the other tools above the Tickets wrap instead of being cut off, and the main buttons are easier to press (also in 0.8.0) (PFI-323).
+- A manual Automation run with changed inputs after a lost answer starts with those inputs; before, it said the run was accepted and ran nothing new (also in 0.8.0) (PFI-323).
+- Home's recent chats hold the channels you opened lately, archived channels stand last and marked on the Chat start page, long names wrap in tables, and a comment you posted is shown whole below the tabs (PFI-323).
+- A change made in the web app is no longer shown as an AI app's because the app touched the same Ticket soon after (also in 0.8.0) (PFI-364).
+
+### Security
+
+- The single reads that 0.8.0 still checked first and read afterwards now answer from one state of the data, and so do search results (PFI-306, PFI-331).
+- **What was deleted no longer stays in earlier search indices.** Until now a rebuild kept the index before it, with everything deleted since; core-api removes such leftovers after the upgrade. OpenSearch no longer records what people searched for: the image goes without the query-insights plugin, and its records are deleted (also in 0.8.0) (PFI-367).
+- **An AI app that refreshes its sign-in twice at once, or again after a lost answer, keeps its connection.** The same refresh token sent again within 30 seconds gets the same answer, at most three refreshes in a row; any other second use ends the connection, as before. Tokens are still stored as digests only (also in 0.8.0) (PFI-365).
+- An app approved at the moment of a password reset no longer stays connected after it (also in 0.8.0), and core-api's memory is never written to a core dump (PFI-365).
+- **Known findings in the official images Penfii uses** (PFI-354): the object store image still ships glibc packages with CVE-2026-146838 (High, fixed by Red Hat, not yet in a silo image: [pgsty/silo#465](https://github.com/pgsty/silo/issues/465)), and Debian has no fix yet for two Perl advisories (core-api and PostgreSQL images) and one of libxml2 (PostgreSQL image), all Critical. Nothing in Penfii reaches the affected code; what was checked is in [Development](docs/development.md#releases).
+
 ## 0.8.0
 
 Penfii 0.8.0 is about holding up as an installation grows and about running it: large views stay quick, one person's heavy use no longer slows everyone, a lost connection loses nothing, permanent deletion also erases the copies, and operators get a health check, verified backups and a restore script. The bundled database moves to Debian 13.

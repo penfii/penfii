@@ -231,6 +231,51 @@ pub(crate) async fn replay<T: serde::de::DeserializeOwned>(
     }
 }
 
+/// A second receipt that is written in the transaction of one command, so that both commit or neither does.
+pub(crate) struct Companion {
+    /// The key of the command it goes with. Commands without a key call [`write_companion`] themselves.
+    pub command_key: String,
+    pub workspace: Uuid,
+    pub actor: Uuid,
+    pub key: String,
+    pub kind: &'static str,
+    pub digest: Vec<u8>,
+    /// The answer the receipt gives, known before the command runs.
+    pub body: Value,
+}
+
+tokio::task_local! {
+    static COMPANION: Companion;
+}
+
+/// Runs `command`, whose successful commit also records `companion`.
+pub(crate) async fn with_companion<F: std::future::Future>(
+    companion: Companion,
+    command: F,
+) -> F::Output {
+    COMPANION.scope(companion, command).await
+}
+
+/// Writes the receipt of [`with_companion`], if there is one, in the caller's transaction. A receipt of the same key
+/// for another request refuses (`idempotency_conflict`), and with it the change. One of the same request (a copy of it
+/// was refused here a moment ago, and the reason has gone since) is written over: the change is made now.
+pub(crate) async fn write_companion(conn: &mut PgConnection) -> Result<(), CoreError> {
+    let Ok((workspace, actor, key, kind, digest, body)) = COMPANION.try_with(|c| {
+        (
+            c.workspace,
+            actor_key(c.actor),
+            c.key.clone(),
+            c.kind,
+            c.digest.clone(),
+            c.body.clone(),
+        )
+    }) else {
+        return Ok(());
+    };
+    claim(conn, workspace, &actor, &key, kind, &digest).await?;
+    complete(conn, workspace, &actor, &key, 200, &body).await
+}
+
 /// Records the result a command returns, so [`replay`] can return it again.
 pub(crate) async fn finish<T: Serialize>(
     conn: &mut PgConnection,
@@ -250,7 +295,15 @@ pub(crate) async fn finish<T: Serialize>(
         status,
         &body,
     )
-    .await
+    .await?;
+    if status < 400
+        && COMPANION
+            .try_with(|c| c.command_key == idempotency_key)
+            .unwrap_or(false)
+    {
+        write_companion(conn).await?;
+    }
+    Ok(())
 }
 
 /// [`replay`] for the commands that return an [`crate::Outcome`] and may have stored an error: a stored

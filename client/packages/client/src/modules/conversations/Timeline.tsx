@@ -32,6 +32,7 @@ import { centerMessage, focusRow, revealMessage, startAtMessage, useFollowScroll
 import { useChatDensity } from './chatPreferences'
 import { useVisibleSeqs } from './useVisibleSeqs'
 import { useShown } from './useShown'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Loads the next page when scrolling brings it into view; re-keyed per page so a still-visible edge retriggers. */
 export function PageSentinel({ root, onReach, newer = false }: { root: HTMLElement | null; onReach: () => void; newer?: boolean }) {
@@ -180,11 +181,17 @@ export function Timeline({
     }
   }, [messages, scrollRoot])
 
+  // The way back to the newest messages, and what was sent before it was taken.
+  const toLatestRef = useRef(() => undefined as void)
+  const sentAhead = useRef<{ generation: number; messages: Message[] }>({ generation: 0, messages: [] })
   const upsert = useCallback((message: Message) => {
     // A new message (one's own, just sent) belongs after the newest one; with an older stretch open it is reached by
-    // going back to the latest messages, never appended across the gap.
+    // going back to the latest messages (with or without a link's target), never appended across the gap.
     if (hasNewerRef.current && !messagesRef.current.some((item) => item.id === message.id)) {
-      onLeaveTargetRef.current?.()
+      // Kept until the newest page is in: with two quick sends the page read first may be older than the second.
+      if (sentAhead.current.generation !== loadGeneration.current) sentAhead.current = { generation: loadGeneration.current, messages: [] }
+      sentAhead.current.messages.push(presentMessage(message))
+      toLatestRef.current()
       return
     }
     snapshotEpoch.current += 1
@@ -492,7 +499,7 @@ export function Timeline({
       snapshotEpoch.current += 1
       olderRequested.current = null
       newerRequested.current = null
-      setMessages(page)
+      setMessages(sentAhead.current.generation === gen ? mergeMessages(page, sentAhead.current.messages) : page)
       setHasOlder(page.length >= 50)
       setHasNewer(false)
       follow.pin()
@@ -507,6 +514,9 @@ export function Timeline({
     else if (hasNewer) void loadLatest()
     else follow.jump()
   }
+
+  // A message of one's own, sent from an older stretch (opened at the first unread one, or at a link), is shown the same way.
+  toLatestRef.current = jumpToLatest
 
   function toFirstUnread() {
     if (scrollRoot && unreadLineId) startAtMessage(scrollRoot, unreadLineId)
@@ -526,7 +536,7 @@ export function Timeline({
         onNotFound()
         return
       }
-      if (isApiError(caught)) setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      if (isApiError(caught)) setError(noAnswer(caught) ? t('lost.done') : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
     })
   }
 

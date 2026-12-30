@@ -107,7 +107,7 @@ const KEY_NUMBER: &str = "COALESCE(substring(t.public_key from '-([0-9]+)$')::nu
 
 /// The Ticket's origin channel, if any, is one the person (`$2`) may read: the rule of
 /// `project_role::channel_allowed`, as a condition on `penfii.tickets t`, so a list filters in SQL.
-fn ticket_channel_readable() -> String {
+pub(crate) fn ticket_channel_readable() -> String {
     format!(
         "(t.channel_id IS NULL OR EXISTS (
             SELECT 1 FROM penfii.channels ch

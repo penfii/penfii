@@ -59,6 +59,9 @@ struct ChannelRow {
     /// Selected by the Space listing only: its unread messages are counted.
     #[sqlx(default)]
     counted: bool,
+    /// Selected by the Space listing only.
+    #[sqlx(default)]
+    last_change_seq: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -207,9 +210,7 @@ pub async fn create_workspace(
     let mut tx = pool.begin().await?;
     // Bootstrap only: the first Workspace of an instance. The lock makes two first creations queue,
     // so the second one sees the first and is refused.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('penfii.workspace_bootstrap'))")
-        .execute(&mut *tx)
-        .await?;
+    crate::locks::workspace_bootstrap(&mut tx).await?;
     if workspace_exists(&mut tx).await? {
         return Err(CoreError::rule(
             "workspace_creation_closed",
@@ -275,6 +276,12 @@ pub async fn create_project_keyed(
         return Err(CoreError::validation("teamIds must be distinct"));
     }
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor_id),
+    )
+    .await?;
     crate::admin::require_manager(&mut tx, workspace_id, actor_id).await?;
     if let Some(key) = idempotency_key
         && let Some(done) = crate::platform::replay::<Project>(
@@ -544,7 +551,8 @@ pub async fn prefix_check(
     name: Option<&str>,
     prefix: Option<&str>,
 ) -> Result<PrefixCheck, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     access::require_member(&mut tx, workspace_id, user_id).await?;
     let suggestion = match name {
         Some(name) => ticket_key::available_suggestion(&mut tx, workspace_id, name).await?,
@@ -575,8 +583,55 @@ pub async fn prefix_check(
     })
 }
 
+/// The Project's own settings, as the MCP `project_get` shows them beside its workflow, labels and types.
+pub struct ProjectHead {
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub ticket_prefix: String,
+    pub estimate_unit: String,
+    pub archived_at: Option<DateTime<Utc>>,
+}
+
+/// The row and the right to see it in one snapshot.
+pub async fn project_head(
+    pool: &PgPool,
+    user_id: Uuid,
+    project_id: Uuid,
+) -> Result<ProjectHead, CoreError> {
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    crate::project_role::require_project_role(&mut tx, project_id, user_id, false).await?;
+    let (workspace_id, name, ticket_prefix, estimate_unit, archived_at) = sqlx::query_as(
+        "SELECT workspace_id, name, ticket_prefix, estimate_unit, archived_at
+         FROM penfii.projects WHERE id = $1",
+    )
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ProjectHead {
+        workspace_id,
+        name,
+        ticket_prefix,
+        estimate_unit,
+        archived_at,
+    })
+}
+
 pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<Space, CoreError> {
-    let mut tx = pool.begin().await?;
+    let (space, _) = space_with_positions(pool, user_id, workspace_id).await?;
+    Ok(space)
+}
+
+/// [`space`] and the newest change number of each channel in it, which a client that polls compares with the one it kept.
+pub async fn space_with_positions(
+    pool: &PgPool,
+    user_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<(Space, std::collections::HashMap<Uuid, i64>), CoreError> {
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     access::require_member(&mut tx, workspace_id, user_id).await?;
     let teams = sqlx::query_as::<_, TeamRow>(
         "SELECT id, workspace_id, name, archived_at, description, department_id
@@ -620,7 +675,7 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
     let channels = sqlx::query_as::<_, ChannelRow>(&format!(
         "SELECT ch.id, c.workspace_id, ch.name, ch.description, ch.topic, ch.visibility,
                 ch.team_id, ch.project_id, ch.allow_member_invites, ch.archived_at, ch.archived_by,
-                {} AS role, ({} AND NOT {}) AS counted
+                c.last_change_seq, {} AS role, ({} AND NOT {}) AS counted
          FROM penfii.channels ch
          JOIN penfii.conversations c ON c.id = ch.id
          LEFT JOIN penfii.channel_members cm
@@ -681,7 +736,11 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
             .push(team_id);
     }
 
-    Ok(Space {
+    let positions = channels
+        .iter()
+        .map(|channel| (channel.id, channel.last_change_seq))
+        .collect();
+    let space = Space {
         teams: teams.into_iter().map(team_from).collect(),
         projects: projects
             .into_iter()
@@ -741,7 +800,8 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
             });
             listed
         },
-    })
+    };
+    Ok((space, positions))
 }
 
 async fn dm_peers(

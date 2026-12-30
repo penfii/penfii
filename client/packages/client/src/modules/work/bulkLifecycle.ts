@@ -3,6 +3,7 @@ import { newIdempotencyKey } from '@penfii/api-client'
 import type { BulkChange, BulkItemResult, BulkResult, ProjectBoard, Ticket } from '@penfii/contracts'
 import { api } from '../../api'
 import { openChildCount } from './ticketModel'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** The server takes at most this many Tickets in one bulk request; the split is invisible to the person. */
 export const BULK_REQUEST_LIMIT = 100
@@ -63,6 +64,15 @@ export function chunk<T>(items: T[], size: number): T[][] {
   return out
 }
 
+/** The Tickets of the request that failed and of the later ones, which were not sent. Whether the first were done is not known without an answer. */
+function unprocessed([first = [], ...later]: string[][], cause: unknown): BulkItemResult[] {
+  const item = (ticketId: string, code: string) => ({ ticketId, key: null, ok: false, code, message: null })
+  return [...first.map((id) => item(id, noAnswer(cause) ? 'no_answer' : 'not_processed')), ...later.flat().map((id) => item(id, 'not_processed'))]
+}
+
+/** An answer is missing: then a count of what failed would claim too much. */
+export const answerLost = (result: BulkResult) => result.items.some((item) => item.code === 'no_answer')
+
 /**
  * Archive or trash the chosen Tickets as one operation. They are sent in requests of at most
  * BULK_REQUEST_LIMIT; if a request fails, the Tickets of it and of every later one are reported as not
@@ -84,10 +94,8 @@ export async function runLifecycle(
       const result = await api.bulkTickets(workspaceId, batch, change, newIdempotencyKey())
       items.push(...result.items)
       progress(items.length)
-    } catch {
-      for (const later of batches.slice(index)) {
-        for (const ticketId of later) items.push({ ticketId, key: null, ok: false, code: 'not_processed', message: null })
-      }
+    } catch (error) {
+      items.push(...unprocessed(batches.slice(index), error))
       break
     }
   }
@@ -110,7 +118,7 @@ export async function runBulkChange(workspaceId: string, ids: string[], change: 
     } catch (error) {
       // Nothing was changed: the screen says the request failed, and the choice is as it was.
       if (index === 0) throw error
-      for (const ticketId of batches.slice(index).flat()) items.push({ ticketId, key: null, ok: false, code: 'not_processed', message: null })
+      items.push(...unprocessed(batches.slice(index), error))
       break
     }
   }
@@ -118,18 +126,22 @@ export async function runBulkChange(workspaceId: string, ids: string[], change: 
   return { total: items.length, succeeded, failed: items.length - succeeded, items }
 }
 
+/** `lost`: an answer is missing, so how many of the failed ones did come back is not known. */
+type PutBack = { ok: number; failed: number; lost: boolean }
+
 /** Puts trashed Tickets back (the Undo of a bulk trash). Each one is its own request; the count of those that did not come back is reported. */
-export function restoreFromTrash(ids: string[]): Promise<{ ok: number; failed: number }> {
+export function restoreFromTrash(ids: string[]): Promise<PutBack> {
   return putBack(ids, (id) => api.restoreTicketFromTrash(id))
 }
 
 /** Takes archived Tickets out of the archive (the Undo of a bulk archive). */
-export function restoreArchived(ids: string[]): Promise<{ ok: number; failed: number }> {
+export function restoreArchived(ids: string[]): Promise<PutBack> {
   return putBack(ids, (id) => api.unarchiveTicket(id))
 }
 
-async function putBack(ids: string[], restore: (id: string) => Promise<unknown>): Promise<{ ok: number; failed: number }> {
+async function putBack(ids: string[], restore: (id: string) => Promise<unknown>): Promise<PutBack> {
   let ok = 0
+  let lost = false
   let next = 0
   // At most RESTORE_CONCURRENCY requests at a time: three hundred Tickets must not be three hundred requests at once.
   const worker = async () => {
@@ -140,13 +152,14 @@ async function putBack(ids: string[], restore: (id: string) => Promise<unknown>)
       try {
         await restore(id)
         ok += 1
-      } catch {
+      } catch (cause) {
         // Counted as failed below.
+        if (noAnswer(cause)) lost = true
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(RESTORE_CONCURRENCY, ids.length) }, worker))
-  return { ok, failed: ids.length - ok }
+  return { ok, failed: ids.length - ok, lost }
 }
 
 export function useBulkLifecycle(workspaceId: string, onSettled: (result: BulkResult) => void) {

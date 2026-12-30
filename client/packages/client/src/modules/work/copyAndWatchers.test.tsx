@@ -101,7 +101,8 @@ describe('Copy dialog', () => {
   it.each([
     [403, 'forbidden', 'You cannot create Tickets in the target Project.'],
     [404, 'not_found', 'You cannot create Tickets in the target Project.'],
-    [500, 'internal', 'The copy failed. What you entered is kept; try again.'],
+    [409, 'other', 'The copy failed. What you entered is kept; try again.'],
+    [500, 'internal', 'No answer came back, so we do not know whether it was done. Pressing again unchanged does not do it twice. Check first if you change it or start over.'],
   ])('words a refused copy (%i %s)', async (status, code, text) => {
     api.copyTicket.mockRejectedValueOnce(new ApiError(status, code, 'x'))
     copyDialog()

@@ -6,6 +6,7 @@ import { keptEditBase, type KeptEdit } from '../../app/keptEdit'
 import { focusIsLost } from '../../design/focusMain'
 import type { useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
+import { noAnswer } from '../../ui/lostAnswer'
 import { useShortConflict } from '../markdown-editor/conflict'
 import { hasRestricted } from '../markdown-editor/restricted'
 import type { MarkdownEditorHandle } from '../markdown-editor/types'
@@ -152,7 +153,7 @@ export function useMessageEdit(message: Message, currentUserId: string, row: {
         return
       }
       if (isNotFound(caught)) onNotFound()
-      else setError(writeError(caught))
+      else setError(noAnswer(caught) ? t('lost.save') : writeError(caught))
     } finally {
       savingNow.current = false
       setSaving(false)

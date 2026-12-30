@@ -160,11 +160,7 @@ pub async fn retention_preview(
 }
 
 async fn lock(conn: &mut PgConnection, actor: Uuid, workspace_id: Uuid) -> Result<(), CoreError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('recent_visits:' || $1::text || ':' || $2::text, 0))")
-        .bind(actor)
-        .bind(workspace_id)
-        .execute(&mut *conn)
-        .await?;
+    crate::locks::recent_visits(&mut *conn, actor, workspace_id).await?;
     Ok(())
 }
 
@@ -287,21 +283,22 @@ pub async fn record(
     if !enabled {
         return Ok(());
     }
-    let written = sqlx::query(
+    // A new row has no `xmax`; a revisit updates one and adds nothing to the list.
+    let added: Option<bool> = sqlx::query_scalar(
         "INSERT INTO penfii.recent_visits(user_id,kind,target_id,workspace_id) VALUES($1,$2,$3,$4)
          ON CONFLICT (user_id,kind,target_id) DO UPDATE
            SET last_visited_at=now(), visit_count=penfii.recent_visits.visit_count+1
-           WHERE penfii.recent_visits.last_visited_at < now() - make_interval(secs => $5)",
+           WHERE penfii.recent_visits.last_visited_at < now() - make_interval(secs => $5)
+         RETURNING xmax = 0",
     )
     .bind(actor)
     .bind(kind)
     .bind(target_id)
     .bind(workspace)
     .bind(THROTTLE_SECONDS)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if written > 0 {
+    .fetch_optional(&mut *tx)
+    .await?;
+    if added == Some(true) {
         // The list stays short: within the retention, and the latest rows of the Workspace.
         sqlx::query(
             "DELETE FROM penfii.recent_visits v WHERE v.user_id=$1 AND v.workspace_id=$2 AND (

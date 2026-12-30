@@ -19,6 +19,7 @@ for f in penfii.dump penfii-files.tar.gz source.env manifest.txt; do echo "$f of
 STUB
 cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
+echo "${COMPOSE_PROGRESS:-}" >> "$STUB/progress"
 case "$*" in
   *to_regclass*) echo t ;;
   *"INSERT INTO penfii.operator_records"*) printf '%s\n' "${*: -1}" | tr '\n' ' ' >> "$STUB/records"; echo >> "$STUB/records" ;;
@@ -214,3 +215,22 @@ grep -q 'dated after this run' "$work/out" || fail "no warning about the future 
 must_fail run --check "$P" --max-age-hours 26
 grep -q 'in the future' "$work/out" || fail "--check does not say the date is in the future"
 echo "ok: the backup just made is never pruned, and --check fails on a date in the future"
+
+# A rehearsal writes its result into the backup: it stays a good backup, counted and pruned like any other.
+fresh
+old 20200101T000000Z
+echo "Restore rehearsal passed" > "$P/20200101T000000Z/verify.txt"
+BACKUP_KEEP=1 run "$P" || { cat "$work/out"; fail "a run beside a rehearsed backup"; }
+! grep -q 'does not match' "$work/out" || fail "a rehearsed backup is called damaged"
+[ ! -e "$P/20200101T000000Z" ] || fail "a rehearsed backup was not pruned"
+new="$(ls "$P" | grep -E '^[0-9]{8}T')"
+echo "Restore rehearsal passed" > "$P/$new/verify.txt"
+run --check "$P" --max-age-hours 26 || { cat "$work/out"; fail "--check fails after a rehearsal"; }
+echo "ok: a backup that was rehearsed is still counted, checked and pruned"
+
+# Without a terminal (cron, a timer) Compose's progress lines are off: they would be mailed after every good run.
+fresh
+rm -f "$STUB/progress"
+COMPOSE_PROGRESS=plain run "$P" || { cat "$work/out"; fail "a plain run"; }
+[ "$(sort -u "$STUB/progress")" = quiet ] || fail "Compose was not run quietly: $(sort -u "$STUB/progress" | tr '\n' ' ')"
+echo "ok: a run without a terminal turns Compose's progress lines off"

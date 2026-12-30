@@ -29,3 +29,38 @@ review = ["High"]
 # approved_by = "maintainer name"
 # approved_on = 2026-12-07
 # expires = 2027-01-07            # review again by then; after this day it no longer applies
+
+# Accepted for a time on 2026-12-30, on the condition that impact and mitigation were checked (docs/development.md, "What the
+# blocking findings mean for Penfii"). An official fix is taken as soon as there is one, and its exception removed.
+
+[[exception]]
+id = "CVE-2026-146838"
+images = ["silo"]
+reason = "High, fixed by Red Hat, not yet in an official silo image (pgsty/silo#465). Checked in the image: silo and mc are static binaries, there is no CP1255 converter and no locale is set. Goes with the first official image that has the fix."
+approved_by = "felix"
+approved_on = 2026-12-30
+expires = 2027-02-28
+
+[[exception]]
+id = "CVE-2026-151128"
+images = ["core-api", "postgres"]
+reason = "No fix in Debian 13. Needs a Perl program that hands a module name of the attacker's to Module::Load. Checked in the images: core-api has no such module and starts no program; in postgres only Debian's pg_wrapper runs Perl and it does not load the module."
+approved_by = "felix"
+approved_on = 2026-12-30
+expires = 2027-02-28
+
+[[exception]]
+id = "CVE-2026-151129"
+images = ["core-api", "postgres"]
+reason = "No fix in Debian 13. Same condition and same check as CVE-2026-151128."
+approved_by = "felix"
+approved_on = 2026-12-30
+expires = 2027-02-28
+
+[[exception]]
+id = "CVE-2026-6653"
+images = ["postgres"]
+reason = "No fix in Debian 13 (no-dsa, minor). Needs XML with a DTD of the attacker's. Checked in the code: Penfii passes no XML to the database; only the restore scripts use XML functions, on row counts they make themselves."
+approved_by = "felix"
+approved_on = 2026-12-30
+expires = 2027-02-28

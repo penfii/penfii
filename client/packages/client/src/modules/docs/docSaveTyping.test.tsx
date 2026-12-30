@@ -61,8 +61,10 @@ function holdSave() {
   return () => act(async () => { release() })
 }
 
+const mountPage = () => renderWithProviders(<><DocPageView workspaceId="w" docId="p1" /><NoticeHost /></>, { route: '/w/w/docs', path: '/w/:workspaceId/docs' })
+
 async function edit() {
-  renderWithProviders(<><DocPageView workspaceId="w" docId="p1" /><NoticeHost /></>, { route: '/w/w/docs', path: '/w/:workspaceId/docs' })
+  mountPage()
   fireEvent.click(await screen.findByRole('button', { name: '편집' }))
   await screen.findByRole('textbox', { name: '문서 본문' })
 }
@@ -113,21 +115,15 @@ describe('what is typed while a Doc is being saved', () => {
     await savedNext({ contentMd: 'one two', expectedRevisionNo: 4 })
   })
 
-  it('stays in this browser when the person has left the page before the answer', async () => {
-    const router = createMemoryRouter(
-      [{ path: '/w/:workspaceId/docs', element: <DocPageView workspaceId="w" docId="p1" /> }, { path: '/elsewhere', element: <p>다른 곳</p> }],
-      { initialEntries: ['/w/w/docs'] },
-    )
-    renderWithProviders(<RouterProvider router={router} />)
+  it('stays in this browser when the page went away before the answer', async () => {
+    const view = mountPage()
     fireEvent.click(await screen.findByRole('button', { name: '편집' }))
     await screen.findByRole('textbox', { name: '문서 본문' })
     type(body(), 'one')
     const answer = holdSave()
     fireEvent.keyDown(document, { key: 's', ctrlKey: true })
     type(body(), 'one two')
-    void router.navigate('/elsewhere')
-    fireEvent.click(await screen.findByRole('button', { name: '버리고 이동' }))
-    await screen.findByText('다른 곳')
+    view.unmount()
     await answer()
     expect(stored()).toMatchObject({ markdown: 'one two', baseRevision: 4 })
   })
@@ -187,7 +183,17 @@ describe('what was sent is taken back while the save is on its way', () => {
     await savedNext({ ...row.next, expectedRevisionNo: 4 })
   })
 
-  it.each(boxes)('$box: leaving asks, and the old text stays in this browser', async (row) => {
+  it.each(boxes)('$box: the page going away leaves the old text in this browser', async (row) => {
+    const view = mountPage()
+    fireEvent.click(await screen.findByRole('button', { name: '편집' }))
+    await screen.findByRole('textbox', { name: '문서 본문' })
+    const answer = await takeBack(row)
+    view.unmount()
+    await answer()
+    expect(stored()).toMatchObject({ ...row.kept, baseRevision: 4 })
+  })
+
+  it.each(boxes)('$box: discarding on the way out brings nothing back when the answer comes (PFI-307)', async (row) => {
     const router = createMemoryRouter(
       [{ path: '/w/:workspaceId/docs', element: <DocPageView workspaceId="w" docId="p1" /> }, { path: '/elsewhere', element: <p>다른 곳</p> }],
       { initialEntries: ['/w/w/docs'] },
@@ -200,7 +206,7 @@ describe('what was sent is taken back while the save is on its way', () => {
     fireEvent.click(await screen.findByRole('button', { name: '버리고 이동' }))
     await screen.findByText('다른 곳')
     await answer()
-    expect(stored()).toMatchObject({ ...row.kept, baseRevision: 4 })
+    expect(stored()).toBeNull()
   })
 
   it.each(boxes)('$box: after a failed save it is no change, and Esc leaves at once', async (row) => {

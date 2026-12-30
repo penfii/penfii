@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { ApiError } from '@penfii/api-client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useNavigationType } from 'react-router'
 
 const api = vi.hoisted(() => ({ login: vi.fn(), authOptions: vi.fn(), authStart: vi.fn(), sessions: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
@@ -469,5 +470,18 @@ describe('focus after a sign-in that did not work (FEA-194)', () => {
     await pressButton('right')
     await waitFor(() => expect(api.login).toHaveBeenCalled())
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+function Arrived() {
+  return <output>{useNavigationType()}</output>
+}
+
+describe('where a sign-in leaves the history (PFI-347)', () => {
+  it('replaces the sign-in page, so one Back does not come to it', async () => {
+    api.login.mockResolvedValue(undefined)
+    renderWithProviders(<><LoginForm /><Arrived /></>, { route: '/' })
+    await submit('pw')
+    await waitFor(() => expect(screen.getByRole('status', { name: '' }).textContent).toBe('REPLACE'))
   })
 })

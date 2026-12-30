@@ -75,7 +75,7 @@ function AuditBody({ workspaceId }: { workspaceId: string }) {
                   <td data-label={t('admin.audit.when')}>{formatStamp(entry.occurredAt, locale)}</td>
                   <td data-label={t('admin.audit.who')}>
                     {entry.actorName ?? t(entry.action.endsWith('.purged') ? 'admin.audit.systemCleanup' : 'admin.audit.system')}
-                    {entry.via ? <span className="via-chip" title={entry.via}>{t('admin.audit.via', { client: entry.via })}</span> : null}
+                    {entry.via ? <> <span className="via-chip" title={entry.via}>{t('admin.audit.via', { client: entry.via })}</span></> : null}
                   </td>
                   <td data-label={t('admin.audit.what')}>{has(key) ? t(key) : <code>{entry.action}</code>}</td>
                   <td data-label={t('admin.audit.target')}>{targetText(entry, t)}</td>

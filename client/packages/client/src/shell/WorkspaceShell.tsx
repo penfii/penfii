@@ -11,6 +11,7 @@ import { isFullScreenAddress } from './fullScreen'
 import { useI18n } from '../i18n/I18nProvider'
 import { LogoutButton, useSession } from '../modules/identity'
 import { ContextSidebar } from './ContextSidebar'
+import { useDisplay } from '../design/display'
 import { STACKED_MAX_WIDTH, detailColumnWidth, shouldCollapseNav, storedThreadWidth } from './paneWidth'
 import { useLiveWidth, usePaneWidth } from './usePaneWidth'
 import { useCreate, type CreateKind } from './create'
@@ -56,6 +57,8 @@ export function WorkspaceShell({
     panel,
     ticketWidth: ticketPane.width,
   })
+  // The panes' room depends on the rail's width, which follows the interface text size.
+  useDisplay()
   const [viewport, setViewport] = useState(() => (typeof window === 'undefined' ? 1440 : window.innerWidth))
   const [navRevealed, setNavRevealed] = useState(false)
   useEffect(() => {

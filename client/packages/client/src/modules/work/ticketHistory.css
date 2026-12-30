@@ -1,0 +1,11 @@
+/* The fields of a Ticket's revisions in the history window (PFI-349). */
+.ticket-history-fields { border-collapse: collapse; inline-size: 100%; margin-block: var(--space-2); table-layout: fixed; overflow-wrap: anywhere; }
+.ticket-history-fields :is(th, td) { border-block-end: 1px solid var(--border); padding: var(--space-2); text-align: start; vertical-align: top; font-weight: 400; }
+/* The names of the fields keep their words whole. */
+.ticket-history-fields thead th:first-child { inline-size: 38%; }
+.ticket-history-fields th[scope="row"] { overflow-wrap: break-word; }
+.ticket-history-fields thead th { color: var(--text-muted); font-size: max(.75rem, 11px); }
+.ticket-history-pick { border: 0; margin-block: 0; padding: 0; min-inline-size: 0; }
+.ticket-history-pick legend { font-weight: 600; }
+.ticket-history-pick label { display: flex; align-items: center; gap: var(--space-2); min-block-size: max(44px, 2.75rem); }
+.ticket-history-pick input[type="checkbox"] { inline-size: auto; box-shadow: none; }

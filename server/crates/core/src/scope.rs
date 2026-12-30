@@ -16,7 +16,12 @@ use crate::error::CoreError;
 use crate::planning;
 use crate::platform::{self, ChangeNotice};
 use crate::project_role::{channel_allowed, project_role};
+use crate::work::ticket_query::{
+    decode_cursor, encode_cursor, list_name, readable_position, ticket_channel_readable,
+    tickets_in_order,
+};
 use crate::work::{self, TICKET_COLUMNS, TICKET_FROM, TicketRow, TicketUpdate};
+use chrono::{DateTime, Utc};
 
 /// A scope never returns more than this many Tickets; `truncated` says so.
 pub const SCOPE_TICKET_LIMIT: i64 = 1000;
@@ -38,22 +43,33 @@ pub enum Lens {
     Watching,
 }
 
-pub async fn scope_dataset(
-    pool: &PgPool,
+impl Lens {
+    /// What the lens adds to a condition on `penfii.tickets t`; `$2` is the person.
+    fn condition(self) -> &'static str {
+        match self {
+            Lens::All => "",
+            Lens::Assigned => " AND t.assignee_id=$2",
+            Lens::Created => " AND t.created_by=$2",
+            Lens::Watching => {
+                " AND EXISTS(SELECT 1 FROM penfii.subscriptions s WHERE s.user_id=$2 AND s.target_kind='TICKET' AND s.target_id=t.id AND s.mode IN ('AUTO','EXPLICIT'))"
+            }
+        }
+    }
+}
+
+/// The Projects of a scope that the person can read, and the ids of those whose Tickets are asked for.
+async fn scope_projects(
+    tx: &mut PgConnection,
     actor_id: Uuid,
     target: ScopeTarget,
-    lens: Lens,
     only_projects: &[Uuid],
-) -> Result<ScopeDataset, CoreError> {
-    let mut conn = pool.acquire().await?;
-    crate::db::make_instance_key(&mut conn).await;
-    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+) -> Result<(Vec<ScopeProject>, Vec<Uuid>), CoreError> {
     let workspace_id = match target {
         ScopeTarget::Team { workspace_id, .. } | ScopeTarget::Workspace(workspace_id) => {
             workspace_id
         }
     };
-    crate::access::require_member(&mut tx, workspace_id, actor_id).await?;
+    crate::access::require_member(&mut *tx, workspace_id, actor_id).await?;
     let project_rows = match target {
         ScopeTarget::Team { team_id, .. } => {
             let exists: bool = sqlx::query_scalar(
@@ -89,13 +105,13 @@ pub async fn scope_dataset(
     for row in project_rows {
         let id: Uuid = row.try_get("id")?;
         // A Project the viewer cannot read is not part of the scope, and leaves no trace in it.
-        let (_, role) = project_role(&mut tx, id, actor_id).await?;
+        let (_, role) = project_role(&mut *tx, id, actor_id).await?;
         if let Some(role) = role {
             projects.push(ScopeProject {
                 id,
                 name: row.try_get("name")?,
                 can_edit: crate::project_role::can_collaborate(&role)
-                    && crate::project_role::project_takes_writes(&mut tx, id).await?,
+                    && crate::project_role::project_takes_writes(tx, id).await?,
             });
         }
     }
@@ -106,14 +122,21 @@ pub async fn scope_dataset(
         .map(|p| p.id)
         .filter(|id| only_projects.is_empty() || only_projects.contains(id))
         .collect();
-    let lens_sql = match lens {
-        Lens::All => "",
-        Lens::Assigned => " AND t.assignee_id=$2",
-        Lens::Created => " AND t.created_by=$2",
-        Lens::Watching => {
-            " AND EXISTS(SELECT 1 FROM penfii.subscriptions s WHERE s.user_id=$2 AND s.target_kind='TICKET' AND s.target_id=t.id AND s.mode IN ('AUTO','EXPLICIT'))"
-        }
-    };
+    Ok((projects, project_ids))
+}
+
+pub async fn scope_dataset(
+    pool: &PgPool,
+    actor_id: Uuid,
+    target: ScopeTarget,
+    lens: Lens,
+    only_projects: &[Uuid],
+) -> Result<ScopeDataset, CoreError> {
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let (projects, project_ids) = scope_projects(&mut tx, actor_id, target, only_projects).await?;
+    let lens_sql = lens.condition();
     // When a scope holds more than the cap, the most recently updated Tickets are the ones kept;
     // among those the order is the Project's shared order.
     let rows = sqlx::query_as::<_, TicketRow>(&format!(
@@ -165,12 +188,156 @@ pub async fn scope_dataset(
     // read and `tickets` only Tickets whose channel they may open. What follows describes them.
     let channel_ids: Vec<Uuid> = access.keys().copied().collect();
     work::attach_planned_ends(&mut tx, &mut tickets).await?;
-    let tickets = describe_tickets(&mut tx, actor_id, &projects, tickets, &channel_ids).await?;
+    let tickets =
+        describe_tickets(&mut tx, actor_id, &projects, tickets, &channel_ids, None).await?;
     tx.commit().await?;
     Ok(ScopeDataset {
         projects,
         tickets,
         truncated,
+    })
+}
+
+/// One page of the dataset [`scope_dataset`] answers with.
+pub struct ScopePage {
+    pub projects: Vec<ScopeProject>,
+    pub tickets: Vec<ScopedTicket>,
+    /// The Tickets of the whole dataset that the person may see.
+    pub total: i64,
+    pub truncated: bool,
+    pub next_cursor: Option<String>,
+}
+
+/// The Project, then the card's place in the Project's shared order.
+type ScopePosition = (Uuid, bool, String, DateTime<Utc>, Uuid);
+
+/// [`scope_dataset`] a page at a time, in the same order, with the same cap and the same child counts, reading only
+/// the Tickets of the page.
+pub async fn scope_page(
+    pool: &PgPool,
+    actor_id: Uuid,
+    target: ScopeTarget,
+    lens: Lens,
+    only_projects: &[Uuid],
+    limit: i64,
+    cursor: Option<&str>,
+) -> Result<ScopePage, CoreError> {
+    let (scope, workspace_id) = match target {
+        ScopeTarget::Team {
+            workspace_id,
+            team_id,
+        } => (Some(team_id), workspace_id),
+        ScopeTarget::Workspace(workspace_id) => (None, workspace_id),
+    };
+    let mut only = only_projects.to_vec();
+    only.sort();
+    let list = list_name(&("work", workspace_id, scope, format!("{lens:?}"), only));
+    let after: Option<ScopePosition> = decode_cursor(&list, cursor, |p: &ScopePosition| {
+        readable_position(&p.2, p.3)
+    })?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let (projects, project_ids) = scope_projects(&mut tx, actor_id, target, only_projects).await?;
+    // The cap is taken before the channel rule, as the whole dataset takes it: the most recently updated Tickets.
+    let rows = sqlx::query(&format!(
+        "WITH picked AS MATERIALIZED (
+             SELECT t.id, t.project_id, t.channel_id, t.parent_id, t.status_id, t.created_at, t.updated_at
+             FROM penfii.tickets t
+             WHERE t.project_id=ANY($1){lens}
+               AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
+             ORDER BY t.updated_at DESC, t.id LIMIT {cap}+1
+         ), found AS MATERIALIZED (
+             SELECT t.id, t.parent_id, t.status_id, t.project_id AS p1, (o.sort_key IS NULL) AS p2,
+                    COALESCE(o.sort_key,0) AS p3, t.created_at AS p4
+             FROM (SELECT * FROM picked ORDER BY updated_at DESC, id LIMIT {cap}) t
+             LEFT JOIN penfii.project_ticket_order o ON o.ticket_id=t.id
+             WHERE {readable}
+         ), page AS (
+             SELECT * FROM found
+             WHERE $3::uuid IS NULL OR (p1,p2,p3,p4,id) > ($3,$4,$5::numeric,$6,$7)
+             ORDER BY p1,p2,p3,p4,id LIMIT $8
+         )
+         SELECT c.total, c.truncated, page.id, page.p1, page.p2, page.p3::text AS p3, page.p4,
+                kids.total AS kids_total, kids.done AS kids_done, kids.canceled AS kids_canceled
+         FROM (SELECT (SELECT count(*) FROM found) AS total, (SELECT count(*) FROM picked) > {cap} AS truncated) c
+         LEFT JOIN page ON true
+         LEFT JOIN LATERAL (
+             SELECT count(*) AS total, count(*) FILTER (WHERE ws.category='DONE') AS done,
+                    count(*) FILTER (WHERE ws.category='CANCELED') AS canceled
+             FROM found f JOIN penfii.workflow_statuses ws ON ws.id=f.status_id
+             WHERE f.parent_id=page.id
+         ) kids ON true
+         ORDER BY page.p1,page.p2,page.p3,page.p4,page.id",
+        lens = lens.condition(),
+        cap = SCOPE_TICKET_LIMIT,
+        readable = ticket_channel_readable(),
+    ))
+    .bind(&project_ids)
+    .bind(actor_id)
+    .bind(after.as_ref().map(|p| p.0))
+    .bind(after.as_ref().map(|p| p.1))
+    .bind(after.as_ref().map(|p| p.2.as_str()))
+    .bind(after.as_ref().map(|p| p.3))
+    .bind(after.as_ref().map(|p| p.4))
+    .bind(limit + 1)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut total = 0;
+    let mut truncated = false;
+    let mut positions: Vec<ScopePosition> = Vec::new();
+    let mut children: HashMap<Uuid, ChildSummary> = HashMap::new();
+    for row in &rows {
+        total = row.try_get("total")?;
+        truncated = row.try_get("truncated")?;
+        let Some(id) = row.try_get::<Option<Uuid>, _>("id")? else {
+            continue;
+        };
+        positions.push((
+            row.try_get("p1")?,
+            row.try_get("p2")?,
+            row.try_get("p3")?,
+            row.try_get("p4")?,
+            id,
+        ));
+        let count = |name: &str| row.try_get::<i64, _>(name);
+        if count("kids_total")? > 0 {
+            children.insert(
+                id,
+                ChildSummary {
+                    total: count("kids_total")?,
+                    done: count("kids_done")?,
+                    canceled: count("kids_canceled")?,
+                },
+            );
+        }
+    }
+    let more = positions.len() as i64 > limit;
+    positions.truncate(limit as usize);
+    let ids: Vec<Uuid> = positions.iter().map(|p| p.4).collect();
+    let next_cursor = more
+        .then(|| positions.pop())
+        .flatten()
+        .map(|last| encode_cursor(&list, last));
+    let mut tickets = tickets_in_order(&mut tx, TICKET_COLUMNS, &ids).await?;
+    let channel_ids: Vec<Uuid> = tickets.iter().filter_map(|t| t.channel_id).collect();
+    work::attach_planned_ends(&mut tx, &mut tickets).await?;
+    let tickets = describe_tickets(
+        &mut tx,
+        actor_id,
+        &projects,
+        tickets,
+        &channel_ids,
+        Some(children),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(ScopePage {
+        projects,
+        tickets,
+        total,
+        truncated,
+        next_cursor,
     })
 }
 
@@ -183,6 +350,8 @@ async fn describe_tickets(
     projects: &[ScopeProject],
     mut tickets: Vec<Ticket>,
     channel_ids: &[Uuid],
+    // The child counts, when `tickets` is only a part of the scope; else they are counted over `tickets`.
+    children: Option<HashMap<Uuid, ChildSummary>>,
 ) -> Result<Vec<ScopedTicket>, CoreError> {
     // Labels in one query.
     crate::work::attach_labels_batch(&mut *tx, &mut tickets).await?;
@@ -220,8 +389,9 @@ async fn describe_tickets(
         channels.insert(row.try_get("id")?, row.try_get("name")?);
     }
     // Child counts come from the Tickets the viewer can see in this scope.
-    let mut summaries: HashMap<Uuid, ChildSummary> = HashMap::new();
-    for item in &tickets {
+    let counted: &[Ticket] = if children.is_some() { &[] } else { &tickets };
+    let mut summaries = children.unwrap_or_default();
+    for item in counted {
         let Some(parent) = item.parent_id else {
             continue;
         };
@@ -348,6 +518,38 @@ fn failure(error: CoreError) -> (String, String) {
     }
 }
 
+/// Whether the same request would be refused the same way again. Only such a failure is recorded with the key: what
+/// failed for a passing reason is tried again by the next send (PFI-329).
+fn lasting(error: &CoreError) -> bool {
+    match error {
+        CoreError::NotFound
+        | CoreError::Validation(_)
+        | CoreError::Forbidden(_)
+        | CoreError::Rule { .. }
+        | CoreError::Denied { .. } => true,
+        CoreError::Conflict { code, .. } => *code != "version_conflict",
+        _ => false,
+    }
+}
+
+fn done(ticket_id: Uuid, ticket: &Ticket) -> BulkItemResult {
+    BulkItemResult {
+        ticket_id,
+        key: Some(ticket.key.clone()),
+        ok: true,
+        code: None,
+        message: None,
+    }
+}
+
+/// The receipt of one item's result.
+struct ItemReceipt {
+    key: String,
+    digest: Vec<u8>,
+}
+
+/// The command of one item. Its transaction also records the item as done, so a send that stops at any point leaves
+/// either both or neither.
 async fn change_one(
     pool: &PgPool,
     actor_id: Uuid,
@@ -355,6 +557,7 @@ async fn change_one(
     ticket_id: Uuid,
     change: &BulkChange,
     key: &str,
+    receipt: &ItemReceipt,
 ) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
     let current = work::get_ticket(pool, actor_id, ticket_id).await?;
     // The policy, scope and call log of an MCP call were decided for `workspace_id`: a Ticket of
@@ -362,6 +565,31 @@ async fn change_one(
     if current.workspace_id != workspace_id {
         return Err(CoreError::NotFound);
     }
+    let companion = platform::Companion {
+        command_key: key.to_owned(),
+        workspace: workspace_id,
+        actor: actor_id,
+        key: receipt.key.clone(),
+        kind: "bulk.item",
+        digest: receipt.digest.clone(),
+        body: serde_json::to_value(done(ticket_id, &current))
+            .map_err(|e| CoreError::Internal(e.to_string()))?,
+    };
+    platform::with_companion(
+        companion,
+        apply(pool, actor_id, ticket_id, current, change, key),
+    )
+    .await
+}
+
+async fn apply(
+    pool: &PgPool,
+    actor_id: Uuid,
+    ticket_id: Uuid,
+    current: Ticket,
+    change: &BulkChange,
+    key: &str,
+) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
     match change {
         BulkChange::Status(status_id) => {
             work::change_status(
@@ -464,11 +692,10 @@ async fn change_one(
     }
 }
 
-/// What an earlier request with the same key recorded for one bulk item, if it has. This is not
-/// `platform::replay`/`finish`: the receipt is looked up in a transaction of its own that is thrown
-/// away when fresh, and written in another one after the item has run (success or failure), so a
-/// failed item is recorded too and a retry does not redo it. A receipt for another change is
-/// refused (`idempotency_conflict`), as for any command.
+/// What an earlier request with the same key recorded for one bulk item, if it has: its success, written with its
+/// change, or a lasting refusal. This is not `platform::replay`/`finish`: the receipt is looked up in a transaction of
+/// its own that is thrown away when fresh. A receipt for another change is refused (`idempotency_conflict`), as for
+/// any command.
 async fn recorded_item(
     pool: &PgPool,
     workspace_id: Uuid,
@@ -534,10 +761,59 @@ async fn await_recorded_item(
 const BULK_RECEIPT_WAITS: u32 = 40;
 const BULK_RECEIPT_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// The result of an item that was refused or failed.
+fn failed(ticket_id: Uuid, error: CoreError) -> BulkItemResult {
+    let (code, message) = failure(error);
+    BulkItemResult {
+        ticket_id,
+        key: None,
+        ok: false,
+        code: Some(code),
+        message: Some(message),
+    }
+}
+
+/// Records an item's result unless its change did that already, and gives what the item is to be answered with: this
+/// result, or what another send of the same request recorded first (the second of two equal trash requests answers
+/// `ok`).
+async fn record_result(
+    pool: &PgPool,
+    actor_id: Uuid,
+    workspace_id: Uuid,
+    receipt: &ItemReceipt,
+    result: BulkItemResult,
+) -> Result<BulkItemResult, CoreError> {
+    let actor = platform::actor_key(actor_id);
+    let mut tx = pool.begin().await?;
+    let claimed = platform::claim(
+        &mut tx,
+        workspace_id,
+        &actor,
+        &receipt.key,
+        "bulk.item",
+        &receipt.digest,
+    )
+    .await?;
+    let item = match claimed {
+        platform::Claim::Fresh => {
+            let body =
+                serde_json::to_value(&result).map_err(|e| CoreError::Internal(e.to_string()))?;
+            platform::complete(&mut tx, workspace_id, &actor, &receipt.key, 200, &body).await?;
+            result
+        }
+        platform::Claim::Replayed { body, .. } => {
+            serde_json::from_value(body).map_err(|e| CoreError::Internal(e.to_string()))?
+        }
+    };
+    tx.commit().await?;
+    Ok(item)
+}
+
 /// Applies one change to up to [`BULK_LIMIT`] Tickets. Each Ticket goes through the same command a
 /// single edit uses, in its own transaction, so permissions, Workflow transitions, dependency
 /// blocks and revision checks are never bypassed; the result lists every Ticket. A failure on one
-/// Ticket never hides or undoes the others.
+/// Ticket never hides or undoes the others: once a Ticket may have been changed, whatever goes wrong is the result of
+/// its own item, and the request answers with all of them and their notices.
 pub async fn bulk_change(
     pool: &PgPool,
     actor_id: Uuid,
@@ -574,31 +850,49 @@ pub async fn bulk_change(
         }
     }
     let change_json = change.to_json();
-    let mut items = Vec::new();
-    let mut notices = Vec::new();
+    // Every record is looked at before the first change: a key that stood for another change refuses the whole request
+    // while nothing has happened yet.
+    let mut planned = Vec::with_capacity(ticket_ids.len());
     for ticket_id in ticket_ids {
-        // One key for the Ticket's own command, another for the record of this item's result.
-        let item_key = format!("bulk:{idem}:{ticket_id}");
-        let receipt_key = format!("bulk-item:{idem}:{ticket_id}");
-        let digest = platform::fingerprint(
-            "bulk.item",
-            &json!({"ticketId":ticket_id,"change":change_json}),
-        );
+        // The record of this item's result.
+        let receipt = ItemReceipt {
+            key: format!("bulk-item:{idem}:{ticket_id}"),
+            digest: platform::fingerprint(
+                "bulk.item",
+                &json!({"ticketId":ticket_id,"change":change_json}),
+            ),
+        };
         // A repeated request returns what the first one recorded for this Ticket.
-        if let Some(item) = recorded_item(
+        let recorded = recorded_item(
             pool,
             workspace_id,
             actor_id,
-            &receipt_key,
-            &digest,
+            &receipt.key,
+            &receipt.digest,
             ticket_id,
         )
-        .await?
-        {
+        .await?;
+        planned.push((ticket_id, receipt, recorded));
+    }
+    let mut items = Vec::new();
+    let mut notices = Vec::new();
+    for (ticket_id, receipt, recorded) in planned {
+        if let Some(item) = recorded {
             items.push(item);
             continue;
         }
-        let result = change_one(pool, actor_id, workspace_id, ticket_id, &change, &item_key).await;
+        // The key of the Ticket's own command.
+        let item_key = format!("bulk:{idem}:{ticket_id}");
+        let result = change_one(
+            pool,
+            actor_id,
+            workspace_id,
+            ticket_id,
+            &change,
+            &item_key,
+            &receipt,
+        )
+        .await;
         // The same request, sent again while this one runs, changed this Ticket between this one's
         // look at the receipt and its read of the Ticket: the command key is taken with the revision
         // that copy saw, so this one is refused although the Ticket was changed once, as asked. That
@@ -609,64 +903,52 @@ pub async fn bulk_change(
                 code: "idempotency_conflict",
                 ..
             })
-        ) && let Some(item) = await_recorded_item(
-            pool,
-            workspace_id,
-            actor_id,
-            &receipt_key,
-            &digest,
-            ticket_id,
-        )
-        .await?
-        {
-            items.push(item);
-            continue;
+        ) {
+            match await_recorded_item(
+                pool,
+                workspace_id,
+                actor_id,
+                &receipt.key,
+                &receipt.digest,
+                ticket_id,
+            )
+            .await
+            {
+                Ok(Some(item)) => {
+                    items.push(item);
+                    continue;
+                }
+                Ok(None) => {}
+                // Another change took the key meanwhile, or it cannot be read now.
+                Err(error) => {
+                    items.push(failed(ticket_id, error));
+                    continue;
+                }
+            }
         }
-        let item = match result {
+        let outcome = match result {
             Ok((ticket, notice)) => {
                 notices.extend(notice);
-                BulkItemResult {
-                    ticket_id,
-                    key: Some(ticket.key),
-                    ok: true,
-                    code: None,
-                    message: None,
-                }
+                done(ticket_id, &ticket)
             }
-            Err(error) => {
-                let (code, message) = failure(error);
-                BulkItemResult {
-                    ticket_id,
-                    key: None,
-                    ok: false,
-                    code: Some(code),
-                    message: Some(message),
-                }
+            Err(error) if !lasting(&error) => {
+                items.push(failed(ticket_id, error));
+                continue;
             }
+            Err(error) => failed(ticket_id, error),
         };
-        let mut tx = pool.begin().await?;
-        if let platform::Claim::Fresh = platform::claim(
-            &mut tx,
-            workspace_id,
-            &platform::actor_key(actor_id),
-            &receipt_key,
-            "bulk.item",
-            &digest,
-        )
-        .await?
-        {
-            platform::complete(
-                &mut tx,
-                workspace_id,
-                &platform::actor_key(actor_id),
-                &receipt_key,
-                200,
-                &serde_json::to_value(&item).map_err(|e| CoreError::Internal(e.to_string()))?,
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        items.push(item);
+        // A refusal is recorded here. A success is there already, unless its command only repeated an earlier one.
+        let applied = outcome.ok.then(|| outcome.clone());
+        items.push(
+            match record_result(pool, actor_id, workspace_id, &receipt, outcome).await {
+                Ok(item) => item,
+                Err(error) => match applied {
+                    // The change is made, whether or not its record could be read or written again.
+                    Some(item) if !matches!(error, CoreError::Conflict { .. }) => item,
+                    _ => failed(ticket_id, error),
+                },
+            },
+        );
     }
     let succeeded = items.iter().filter(|i| i.ok).count() as i64;
     Ok((
@@ -678,4 +960,31 @@ pub async fn bulk_change(
         },
         notices,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PFI-313 K5: only what would be answered the same way again is recorded with the key.
+    #[test]
+    fn only_lasting_failures_are_recorded() {
+        for error in [
+            CoreError::NotFound,
+            CoreError::validation("no"),
+            CoreError::forbidden("no"),
+            CoreError::conflict("not_finished", "no"),
+        ] {
+            assert!(lasting(&error), "{error:?}");
+        }
+        for error in [
+            CoreError::conflict("version_conflict", "read again"),
+            CoreError::DbUnavailable("lock"),
+            CoreError::Internal("x".into()),
+            CoreError::StorageUnavailable("x".into()),
+            CoreError::Unauthenticated,
+        ] {
+            assert!(!lasting(&error), "{error:?}");
+        }
+    }
 }

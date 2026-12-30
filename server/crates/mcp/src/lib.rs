@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use penfii_core::fairness::Surface;
 use penfii_core::oauth::{OAuthConfig, Principal, RiskClass, policy};
 use penfii_core::search::SearchEngine;
 use serde_json::{Map, Value, json};
@@ -66,6 +67,8 @@ pub struct Services {
     pub invite_links: penfii_core::invite_link::InviteLinks,
     /// The turns of each person's requests, shared with the web routes (PFI-230).
     pub turns: std::sync::Arc<penfii_core::fairness::UserGates>,
+    /// Counts the calls by what became of them.
+    pub metrics: std::sync::Arc<penfii_core::metrics::Metrics>,
 }
 
 pub struct McpContext {
@@ -437,6 +440,14 @@ pub async fn handle(
             complete(&mut result, era);
             Reply::ok(json!({"jsonrpc": "2.0", "id": id_value, "result": result}))
         }
+        "tools/call" if calls_a_write(params) => {
+            let (ctx, principal, trace) = (ctx.clone(), principal.clone(), trace.clone());
+            let params = params.clone();
+            penfii_core::lifecycle::finish_write(async move {
+                call_tool(&ctx, &principal, era, &trace, &id_value, &params).await
+            })
+            .await
+        }
         "tools/call" => call_tool(ctx, principal, era, trace, &id_value, params).await,
         "resources/list" => resources::rpc_list(ctx, principal, era, &id_value, params).await,
         "resources/templates/list" => resources::rpc_templates(era, &id_value),
@@ -618,6 +629,15 @@ async fn list_tools(
         .collect()
 }
 
+/// Whether the tool a call names may write: such a call runs to its end when the client goes away.
+fn calls_a_write(params: &Map<String, Value>) -> bool {
+    params
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(catalog::by_tool)
+        .is_some_and(|op| op.risk != RiskClass::Read)
+}
+
 async fn call_tool(
     ctx: &McpContext,
     principal: &Principal,
@@ -652,9 +672,12 @@ async fn call_tool(
         );
     }
     if let Err(wait) = ctx.within_rate_limit(principal.grant_id) {
+        ctx.services.metrics.mcp_calls.add("rate_limited", 1);
         return Reply::too_many(id, wait).at("policy", Some(op.tool), "rate_limited");
     }
-    let Ok(_turn) = ctx.services.turns.enter(principal.user_id).await else {
+    let turns = &ctx.services.turns;
+    let Ok(_turn) = turns.enter(principal.user_id, Surface::Mcp).await else {
+        ctx.services.metrics.mcp_calls.add("rate_limited", 1);
         return Reply::too_many(id, 1).at("policy", Some(op.tool), "rate_limited");
     };
     let request_id = trace.request_id.clone();
@@ -664,6 +687,7 @@ async fn call_tool(
         call_id: Uuid::new_v4(),
         grant_id: principal.grant_id,
         client_pk: principal.client_pk,
+        client_name: principal.client_name.as_str().into(),
     };
     let started = Instant::now();
     // The Workspace the operation really targets is the one `authorize` resolved (from the Ticket,
@@ -689,8 +713,11 @@ async fn call_tool(
         Ok(()) => match tools::authorize(ctx, principal, op, &args).await {
             Ok(workspace_id) => {
                 resolved_workspace = workspace_id;
-                penfii_core::origin::within_mcp_call(call, tools::run(ctx, principal, op, &args))
-                    .await
+                penfii_core::origin::within_mcp_call(
+                    call.clone(),
+                    tools::run(ctx, principal, op, &args),
+                )
+                .await
             }
             Err(failure) => {
                 // A refused call still names the Workspace it aimed at on its log row and Audit entry,
@@ -715,6 +742,8 @@ async fn call_tool(
         }
         Ok(done)
     });
+    let counted = outcome.as_ref().map_or_else(|f| f.counted_as(), |_| "ok");
+    ctx.services.metrics.mcp_calls.add(counted, 1);
     let mut reply_challenge = None;
     let mut failure_code = "";
     let (result, log_outcome, resource) = match outcome {
@@ -940,11 +969,12 @@ mod toolset_tests {
         for name in CORE_TOOLS {
             assert!(catalog::by_tool(name).is_some(), "{name} is not a tool");
         }
-        assert!(CORE_TOOLS.len() <= 36);
+        assert!(CORE_TOOLS.len() <= 37);
         let full = size(&standard().collect::<Vec<_>>());
         assert!(full <= 320_000, "full: {full}");
         let core = size(&selected("core"));
-        assert!(core <= 52_000, "core: {core}");
+        // 52,000 for 36 tools until v0.9.0. The 37th, `project_changes_list` (PFI-343), is smaller than the average tool was.
+        assert!(core <= 53_000, "core: {core}");
         for set in Selection::names().into_iter().skip(2) {
             let tools = selected(set);
             assert!(tools.len() <= 45, "{set}: {} tools", tools.len());

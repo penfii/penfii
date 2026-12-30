@@ -1,5 +1,5 @@
 import { useProjectLive } from './live'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Sprint } from '@penfii/contracts'
 import { Link, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -22,6 +22,10 @@ import { useUrlText } from '../../app/useUrlText'
 import { addDays, dayInZone, filterItems, isDay, isMonth, middleOf, type Day, type Filters } from './calendarModel'
 import { refreshOwn } from '../../data/ownWrites'
 import { lostRead } from '../../ui/QueryError'
+import { CAP_ONE_LIST, cut, useRenderCaps } from './renderCap'
+import { PinnedHead, ShowMore } from './CapEnd'
+import { useScrollMemory } from './useScrollMemory'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const ROW_FINE = 30
 /** A finger needs more room than a pointer: rows are taller where the pointer is coarse. */
@@ -132,7 +136,8 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
   const { open: openPanel, selectedId } = useTicketPanel()
-  const opener = useRef<string | null>(null)
+  // State, not a ref: the row it was opened from stays drawn past the limit, so the focus has somewhere to go back to.
+  const [opener, setOpener] = useState<string | null>(null)
   const previousPanel = useRef<string | null>(null)
   const scrolled = useRef(false)
   const [openedOn] = useState(date)
@@ -163,8 +168,51 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
 
   const data = schedule.data
   const zone = data?.calendar?.timeZone ?? browserZone()
-  const rows = useMemo(() => ganttRows(filterItems(data?.items ?? [], filters)), [data?.items, filters])
+  const rows = useMemo(() => {
+    const items = filterItems(data?.items ?? [], filters)
+    // With more lines than are first drawn, those with a bar come before those without (PFI-326).
+    return ganttRows(items, items.length > CAP_ONE_LIST)
+  }, [data?.items, filters])
   const dayMinutes = workDayMinutes(calendar.data?.calendar?.definition)
+
+  // Only the first lines are drawn (PFI-326): the axis, the counts and the notes are still worked out from all of them.
+  const caps = useRenderCaps('timeline', JSON.stringify([filters.text, filters.hideDone]))
+  const ids = useMemo(() => rows.map((row) => row.item.ticket.id), [rows])
+  const { shown, pinned } = cut(ids, caps.capOf('rows', CAP_ONE_LIST), [selectedId, caps.focused, opener])
+  const lines = useMemo(() => {
+    const first = rows.slice(0, shown)
+    return pinned === null ? first : [...first, rows[pinned]]
+  }, [rows, shown, pinned])
+  const capped = lines.length < rows.length
+  // Back and a reload find the page where it was left; the page around this view is what scrolls.
+  const scrollMemory = useScrollMemory('timeline')
+  const pageRef = useCallback((element: HTMLElement | null) => scrollMemory(element?.closest<HTMLElement>('.page-scroll') ?? null), [scrollMemory])
+
+  // A link that opens a Ticket shows its line too, once. Not where Back or a reload has put the page somewhere: that
+  // place stays. (The router calls a fresh load "Back" as well, so the place is what tells them apart.)
+  const [linked] = useState(() => selectedId)
+  const revealed = useRef(false)
+  useEffect(() => {
+    if (revealed.current || !linked || !document.querySelector(`[data-gantt-label="${linked}"]`)) return
+    // A frame later: the remembered place has been put back by then.
+    const frame = requestAnimationFrame(() => {
+      revealed.current = true
+      const label = document.querySelector<HTMLElement>(`[data-gantt-label="${linked}"]`)
+      // At the lower edge: "Show more" below the chart stays out of view, and so does not move the line by drawing more.
+      if (label && !label.closest('.page-scroll')?.scrollTop) label.scrollIntoView?.({ block: 'end' })
+    })
+    return () => cancelAnimationFrame(frame)
+  })
+
+  const unplannedList = useRef<HTMLUListElement>(null)
+  const unplannedFocus = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    if (unplannedFocus.current === null) return
+    const row = unplannedList.current?.children[unplannedFocus.current]
+    if (!row) return
+    unplannedFocus.current = null
+    row.querySelector<HTMLElement>('.list-row-open')?.focus()
+  })
 
   // What is planned: bars, Sprints and Milestones. The fitted view shows exactly this.
   const planned = useMemo(() => {
@@ -198,18 +246,18 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
 
   /** Opens the Ticket and remembers where from, so closing the panel puts the focus back there. */
   function open(ticketId: string) {
-    opener.current = ticketId
+    setOpener(ticketId)
     openPanel(ticketId)
   }
 
   useEffect(() => {
-    if (previousPanel.current && !selectedId && opener.current) {
-      const id = opener.current
+    if (previousPanel.current && !selectedId && opener) {
+      const id = opener
       const target = document.querySelector<HTMLElement | SVGElement>(`[data-gantt-bar="${id}"]`) ?? document.querySelector<HTMLElement>(`[data-gantt-label="${id}"]`)
       target?.focus()
     }
     previousPanel.current = selectedId
-  }, [selectedId])
+  }, [selectedId, opener])
 
   /** Moves the chart ourselves: the scroll event that follows is not the person moving it, so it must not rewrite the shared day. */
   function scrollChartTo(left: number) {
@@ -349,7 +397,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
       )
     } catch (cause) {
       const code = errorCode(cause)
-      setLive(code === 'version_conflict' ? t('timeline.conflict') : code === 'validation' ? t('timeline.invalid') : t('timeline.saveError'))
+      setLive(code === 'version_conflict' ? t('timeline.conflict') : code === 'validation' ? t('timeline.invalid') : t(noAnswer(cause) ? 'lost.done' : 'timeline.saveError'))
       await refresh()
     }
   }
@@ -402,13 +450,17 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
 
   const labels = { hour: t('work.schedule.hourShort'), minute: t('work.schedule.minuteShort') }
   const index = new Map(rows.map((row, at) => [row.item.ticket.id, at]))
+  const drawnAt = new Map(lines.map((row, at) => [row.item.ticket.id, at]))
+  /** The place of a line in the whole list, said only when some are not drawn. */
+  const place = (id: string) => (capped ? { 'aria-posinset': (index.get(id) ?? 0) + 1, 'aria-setsize': rows.length } : {})
   const unplanned = rows.map((row) => ({ row, reason: unplannedReason(row.item, data.calendar !== null) })).filter((entry) => entry.reason !== null)
-  const height = HEAD + rows.length * ROW + 8
+  const height = HEAD + lines.length * ROW + 8
   const drawn = rows.some((row) => planBar(row.item))
   const conflicts = planConflicts(data.edges, rows)
   const off = axis ? nonWorkingSpans(axis, calendar.data?.calendar?.definition) : []
   const keyOf = (id: string) => rows[index.get(id) ?? -1]?.item.ticket.key ?? ''
   const ticketOf = (id: string) => rows[index.get(id) ?? -1]?.item.ticket
+  const unplannedCap = caps.capOf('unplanned', CAP_ONE_LIST)
 
   /** Brings today back into view; the first visit already starts there. */
   function goToday() {
@@ -422,7 +474,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
   }
 
   return (
-    <div className="gantt-view">
+    <div className="gantt-view" ref={pageRef} onFocus={caps.onFocus}>
       <div className="timeline-head gantt-tools">
         <div className="kind-switch" role="radiogroup" aria-label={t('timeline.scale')}>
           {(['day', 'week', 'month', 'fit'] as const).map((value) => (
@@ -476,10 +528,10 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
         <>
           <div className="gantt" role="group" aria-label={t('timeline.chart')}>
             <ul className="gantt-labels" aria-label={t('timeline.list')} style={{ paddingTop: HEAD }}>
-              {rows.map((row) => {
+              {lines.map((row, at) => {
                 const ticket = row.item.ticket
                 return (
-                  <li key={ticket.id} style={{ height: ROW, paddingLeft: `calc(var(--gantt-inset, 8px) + ${String(row.depth * 14)}px)` }} className={`gantt-label state-${row.item.statusCategory.toLowerCase()}`}>
+                  <li key={ticket.id} data-ticket-id={ticket.id} {...place(ticket.id)} style={{ height: ROW, paddingLeft: `calc(var(--gantt-inset, 8px) + ${String(row.depth * 14)}px)` }} className={`gantt-label state-${row.item.statusCategory.toLowerCase()}${at >= shown ? ' is-apart' : ''}`}>
                     <button type="button" className="table-open" data-gantt-label={ticket.id} title={ticket.title} aria-label={t('work.board.openTicket', { key: ticket.key })} onClick={() => open(ticket.id)}>
                       <small className="ticket-key">{ticket.key}</small> <span className="gantt-title">{ticket.title}</span>
                     </button>
@@ -520,26 +572,26 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                   return (
                   <g key={day.label}>
                     <line x1={day.x} x2={day.x} y1={HEAD - 6 * S} y2={height} className="grid" />
-                    {showLabel ? <text x={day.x + 3 * S} y={HEAD - 12 * S} className="axis-label">{day.label.slice(5)}</text> : null}
+                    {showLabel ? <text x={day.x + 3 * S} y={HEAD - 9 * S} className="axis-label">{day.label.slice(5)}</text> : null}
                   </g>
                   )
                 })}
                 {today >= axis.from && today <= axis.to ? (
                   <g>
                     <line x1={axis.x(today)} x2={axis.x(today)} y1={HEAD - 6 * S} y2={height} className="today" />
-                    <text x={axis.x(today) + 3 * S} y={12 * S} className="axis-label today-label">{t('timeline.today')}</text>
+                    <text x={axis.x(today) + 3 * S} y={10 * S} className="axis-label today-label">{t('timeline.today')}</text>
                   </g>
                 ) : null}
                 {data.edges.map((edge) => {
-                  const from = index.get(edge.predecessorId)
-                  const to = index.get(edge.successorId)
+                  const from = drawnAt.get(edge.predecessorId)
+                  const to = drawnAt.get(edge.successorId)
                   if (from === undefined || to === undefined) return null
-                  const a = planBar(rows[from].item)
-                  const b = planBar(rows[to].item)
+                  const a = planBar(lines[from].item)
+                  const b = planBar(lines[to].item)
                   if (!a || !b) return null
                   const canceled = edge.predecessorCategory === 'CANCELED' && !edge.waived
                   const conflict = planConflict(edge, rows)
-                  const names = { from: rows[from].item.ticket.key, to: rows[to].item.ticket.key }
+                  const names = { from: lines[from].item.ticket.key, to: lines[to].item.ticket.key }
                   return (
                     <path
                       key={edge.id}
@@ -552,12 +604,12 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                     </path>
                   )
                 })}
-                {rows.map((row, at) => {
+                {lines.map((row, at) => {
                   const bar = planBar(row.item)
                   const y = HEAD + at * ROW + (ROW - ROW_FINE * S) / 2
                   const ticket = row.item.ticket
                   return (
-                    <g key={ticket.id}>
+                    <g key={ticket.id} data-ticket-id={ticket.id}>
                       {bar ? (
                         <g
                           tabIndex={0}
@@ -618,6 +670,8 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
               </svg>
             </div>
           </div>
+          {shown < rows.length ? <ShowMore shown={shown} total={rows.length} onMore={() => caps.more('rows', CAP_ONE_LIST, ids)} onSeen={() => caps.grow('rows', CAP_ONE_LIST)} /> : null}
+          {pinned !== null ? <PinnedHead at={pinned} total={rows.length} onUpTo={() => caps.upTo('rows', CAP_ONE_LIST, ids, pinned)} /> : null}
           <Legend calendar={off.length > 0} conflicts={conflicts.length > 0} />
           <small className="hint">{t('timeline.hint', { day: formatMinutes(dayMinutes, labels) })}</small>
         </>
@@ -627,9 +681,9 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
       <section className="timeline-unplanned" aria-label={t('timeline.unplanned')}>
         <h3>{t('timeline.unplanned')}</h3>
         {unplanned.length === 0 ? <p className="hint">{t('timeline.unplanned.empty')}</p> : (
-          <ul className="list-rows">
-            {unplanned.map(({ row, reason }) => (
-              <li key={row.item.ticket.id} className="list-row">
+          <ul className="list-rows" ref={unplannedList}>
+            {unplanned.slice(0, unplannedCap).map(({ row, reason }, at) => (
+              <li key={row.item.ticket.id} className="list-row" {...(unplanned.length > unplannedCap ? { 'aria-posinset': at + 1, 'aria-setsize': unplanned.length } : {})}>
                 <button type="button" className="list-row-open" aria-label={t('work.board.openTicket', { key: row.item.ticket.key })} onClick={() => open(row.item.ticket.id)}>
                   <small className="ticket-key">{row.item.ticket.key}</small>
                   <strong className="list-row-title">{row.item.ticket.title}</strong>
@@ -642,14 +696,25 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
             ))}
           </ul>
         )}
+        {unplanned.length > unplannedCap ? (
+          <ShowMore
+            shown={unplannedCap}
+            total={unplanned.length}
+            onMore={() => {
+              unplannedFocus.current = unplannedCap
+              caps.grow('unplanned', CAP_ONE_LIST)
+            }}
+            onSeen={() => caps.grow('unplanned', CAP_ONE_LIST)}
+          />
+        ) : null}
       </section>
 
       <details className="timeline-table">
         <summary>{t('timeline.table')}</summary>
         <div className="table-scroll" role="region" tabIndex={0} aria-label={t('timeline.table')}>
-          <table className="record-table report-table">
+          <table className="record-table report-table" aria-rowcount={capped ? rows.length + 1 : undefined}>
             <thead>
-              <tr>
+              <tr aria-rowindex={capped ? 1 : undefined}>
                 <th scope="col">{t('timeline.col.ticket')}</th>
                 <th scope="col">{t('timeline.col.assignee')}</th>
                 <th scope="col">{t('timeline.col.start')}</th>
@@ -659,10 +724,10 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => {
+              {lines.map((row) => {
                 const s = row.item.schedule
                 return (
-                  <tr key={row.item.ticket.id}>
+                  <tr key={row.item.ticket.id} aria-rowindex={capped ? (index.get(row.item.ticket.id) ?? 0) + 2 : undefined}>
                     <th scope="row" style={{ paddingLeft: `${String(0.5 + row.depth)}rem` }}>
                       <small className="ticket-key">{row.item.ticket.key}</small> {row.item.ticket.title}
                       {row.hasChildren ? <span className="where-chip">{t('timeline.summary')}</span> : null}

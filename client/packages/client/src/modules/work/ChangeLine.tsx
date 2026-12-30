@@ -4,6 +4,8 @@ import { formatStamp } from '../../format'
 import { formatMinutes, scheduleParts, unitSuffix } from './planValues'
 import { formatDue, isPriority } from './ticketModel'
 
+const HIDDEN_TICKET = 'a ticket you cannot see'
+
 type Translate = ReturnType<typeof useI18n>['t']
 
 export function fieldLabelKey(field: TicketField) {
@@ -24,6 +26,8 @@ export function formatChangeValue(field: TicketField, value: FieldChange['from']
     ].filter(Boolean)
     return shown.length > 0 ? shown.join(' · ') : t('work.value.empty')
   }
+  // The server's words for a parent the reader cannot read, in place of its key.
+  if (field === 'parent' && value === HIDDEN_TICKET) return t('work.value.hiddenTicket')
   const text = Array.isArray(value) ? value.join(', ') : value
   if (field === 'priority' && isPriority(text)) return t(`work.priority.${text}`)
   if (field === 'dueOn') return formatDue(text, locale)

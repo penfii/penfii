@@ -400,7 +400,8 @@ pub async fn get_calendar(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<ProjectCalendarView, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (workspace, role) = project_role(&mut tx, project_id, actor_id).await?;
     // A Project's inside is for its participants; every other member is told it does not exist.
     let role = role.ok_or(CoreError::NotFound)?;

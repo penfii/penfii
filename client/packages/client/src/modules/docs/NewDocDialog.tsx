@@ -9,6 +9,7 @@ import { DocPlaceField, useDocPlace, type DocPlace } from './DocPlaceField'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer, useRetryKey } from '../../ui/lostAnswer'
 
 // The template preview parses Markdown; the dialog is reached from the sidebar's page tree, so the parser loads with
 // the first preview, not with every page (bundle budget, M8).
@@ -17,7 +18,8 @@ const DocMarkdown = lazy(() => import('./DocMarkdown').then((module) => ({ defau
 
 /**
  * A new page needs a title before it exists, and says who it is shared with: where it is made (a Project's
- * tab) does not decide that. `onCreate` throws to keep the dialog open with the error.
+ * tab) does not decide that. `onCreate` throws to keep the dialog open with the error; it sends the key it is given, so that
+ * pressing again after a lost answer does not make a second page.
  */
 export function NewDocDialog({
   open,
@@ -41,17 +43,19 @@ export function NewDocDialog({
    * the place here, and sharing with a Project proposes that Project as the place (visible and changeable; area 3 item 2).
    */
   place?: DocPlace
-  onCreate: (title: string, scope: ShareScope, placeProjectId: string | null) => Promise<void>
+  onCreate: (title: string, scope: ShareScope, placeProjectId: string | null, key: string) => Promise<void>
   onClose: () => void
 }) {
   const { t } = useI18n()
   const [title, setTitle] = useState(defaultTitle)
   const [scope, setScope] = useState<ShareScope>(() => startScope(suggestedProjectId))
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'docs.new.error' | 'lost.again'>(false)
+  const { keyFor, forget } = useRetryKey()
   const placeState = useDocPlace(workspaceId, place, open)
   useEffect(() => {
     if (open) {
+      forget()
       setTitle(defaultTitle)
       setScope(startScope(suggestedProjectId))
       placeState.reset()
@@ -71,9 +75,9 @@ export function NewDocDialog({
     setBusy(true)
     setFailed(false)
     try {
-      await onCreate(trimmed, scope, placeState.projectId)
-    } catch {
-      setFailed(true)
+      await onCreate(trimmed, scope, placeState.projectId, keyFor({ trimmed, scope, place: placeState.projectId }))
+    } catch (cause) {
+      setFailed(noAnswer(cause) ? 'lost.again' : 'docs.new.error')
     } finally {
       setBusy(false)
     }
@@ -106,8 +110,8 @@ export function NewDocDialog({
         ) : null}
         <ShareScopePicker workspaceId={workspaceId} name="new-doc-scope" value={scope} onChange={changeScope} suggestedProjectId={suggestedProjectId} placeBeside />
         <DocPlaceField state={placeState} />
-        {failed ? <p className="board-error" role="alert">{t('docs.new.error')}</p> : null}
         <div className="dialog-actions">
+          {failed ? <p className="board-error" role="alert">{t(failed)}</p> : null}
           <Button type="button" variant="ghost" onClick={onClose}>{t('docs.dismiss')}</Button>
           <Button type="submit" disabled={!trimmed || busy}>{t('docs.new.create')}</Button>
         </div>

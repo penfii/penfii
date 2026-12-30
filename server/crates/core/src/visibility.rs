@@ -679,8 +679,22 @@ pub async fn doc_files(
     .bind(ids)
     .fetch_all(&mut *conn)
     .await?;
+    // A file only an automatic record holds (PFI-355) is for the page's editors, and for nobody while the page is in
+    // the trash or once the record is gone.
+    let recorded = sqlx::query(
+        "SELECT DISTINCT rf.file_id, r.page_id
+         FROM penfii.doc_record_files rf
+         JOIN penfii.live_doc_records r ON r.id = rf.record_id
+         JOIN penfii.doc_pages p ON p.id = r.page_id AND p.deleted_at IS NULL
+         JOIN penfii.files f ON f.id = rf.file_id AND f.state = 'AVAILABLE' AND f.deleted_at IS NULL
+         WHERE rf.file_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
     let pages: Vec<Uuid> = rows
         .iter()
+        .chain(&recorded)
         .map(|r| r.try_get("page_id"))
         .collect::<Result<_, _>>()?;
     // A page in the trash is read-only for whoever could read it, so the pictures and files in it stay readable too.
@@ -691,6 +705,12 @@ pub async fn doc_files(
     for row in rows {
         let page: Uuid = row.try_get("page_id")?;
         if readable.get(&page).is_some_and(|rights| rights.read) {
+            out.insert(row.try_get("file_id")?);
+        }
+    }
+    for row in recorded {
+        let page: Uuid = row.try_get("page_id")?;
+        if readable.get(&page).is_some_and(|rights| rights.edit) {
             out.insert(row.try_get("file_id")?);
         }
     }
@@ -741,11 +761,13 @@ pub async fn attached_to_knowledge(
     if ids.is_empty() {
         return Ok(HashSet::new());
     }
-    let rows: Vec<Uuid> =
-        sqlx::query_scalar("SELECT file_id FROM penfii.doc_page_files WHERE file_id = ANY($1)")
-            .bind(ids)
-            .fetch_all(&mut *conn)
-            .await?;
+    let rows: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT file_id FROM penfii.doc_page_files WHERE file_id = ANY($1)
+         UNION SELECT file_id FROM penfii.doc_record_files WHERE file_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
     Ok(rows.into_iter().collect())
 }
 

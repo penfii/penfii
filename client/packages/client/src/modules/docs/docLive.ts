@@ -5,6 +5,7 @@ import type { DocPage, DocFrame, ReceivedFrame } from '@penfii/contracts'
 import { api } from '../../api'
 import { restartFirstReads } from '../../data/firstReads'
 import { queryKeys } from '../../data/queryKeys'
+import { invalidateOnNotice, tabHidden } from '../../data/hiddenTab'
 import { backoffMs, openLiveSocket } from '../../realtime/liveSocket'
 
 /** Notices of one burst (a Save sends a few) are read once: the page is read this long after the last of them. */
@@ -23,6 +24,9 @@ type Frame = ReceivedFrame<DocFrame>
  *  - A connection that opens again reads once, whatever it missed while it was closed.
  *  - `doc.gone` (deleted, or this person lost it) closes the socket at once, so it does not try to come back to a page that
  *    answers 404 before the read has said so; if the read finds the page readable after all, the socket is opened again.
+ *  - In a tab nobody looks at, a change is marked and read when the tab is seen. A page that is gone, or that the person
+ *    may have lost, is read at once all the same (PFI-325). So is one whose automatic records are open: they are for who may
+ *    edit the page, and only the read says that this has ended (PFI-357).
  *  - What a read cannot change is not touched: the saved document is replaced in the cache and nothing else. A draft
  *    being edited lives apart from it (`DocPageView` keeps its own draft and base revision).
  *  - Reading is the page's own doing, not a person's: the API client marks it as background once the person has
@@ -37,6 +41,10 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
   let closedByGone = false
   let failures = 0
   let retry = 0
+  // A notice came while nobody looked: the page is read when the tab is seen again (PFI-325).
+  let unread = false
+  // The server said the page is gone, or the socket was refused: its text must not wait for the tab to be seen.
+  let lost = false
 
   const read = async () => {
     if (stopped) return
@@ -60,6 +68,7 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
         failures += 1
         retry = window.setTimeout(schedule, backoffMs(failures, Math.random))
       } else failures = 0
+      if (state?.status === 'success') lost = false
       if (state?.status === 'error' && isNotFound(state.error)) {
         // Deleted, or no longer readable by this person: the socket has nothing more to say.
         live.close()
@@ -97,8 +106,15 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
       }
     }
   }
+  const showsRecords = () => [queryKeys.docRecords(docId), queryKeys.docRecord(docId)].some((queryKey) => queryClient.getQueryCache().findAll({ queryKey }).some((query) => query.state.data !== undefined))
   const schedule = () => {
     if (stopped) return
+    if (!lost && tabHidden() && !showsRecords()) {
+      unread = true
+      // Out of date for whoever opens the page next, should this screen be left before the tab is seen.
+      void invalidateOnNotice(queryClient, key)
+      return
+    }
     window.clearTimeout(timer)
     timer = window.setTimeout(() => void read(), SETTLE_MS)
   }
@@ -120,20 +136,33 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
         closedByGone = true
         live.close()
       }
+      if (frame.type === 'doc.gone') lost = true
       // `doc.ready` is the first frame of every connection: what changed before it was subscribed (or while the
       // connection was down) is read now.
       if (frame.type === 'doc.ready' || frame.type === 'doc.changed' || frame.type === 'doc.gone') schedule()
     },
-    onStop: () => schedule(),
+    onStop: () => {
+      lost = true
+      schedule()
+    },
   })
   let live = connect()
   const online = () => { if (failures > 0) schedule() }
   window.addEventListener('online', online)
+  const seen = () => {
+    if (!unread || tabHidden()) return
+    unread = false
+    // At once, not after the settle wait: it joins the read that seeing the tab starts, so the page is read once.
+    window.clearTimeout(timer)
+    void read()
+  }
+  document.addEventListener('visibilitychange', seen)
   return () => {
     stopped = true
     window.clearTimeout(timer)
     window.clearTimeout(retry)
     window.removeEventListener('online', online)
+    document.removeEventListener('visibilitychange', seen)
     live.close()
   }
 }

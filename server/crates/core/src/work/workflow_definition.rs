@@ -177,7 +177,8 @@ pub async fn definition(
     project_id: Uuid,
     actor_id: Uuid,
 ) -> Result<Definition, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let admin = crate::project_role::can_manage(&role);
     // An archived Project takes no change of its workflow: the admin still reads the rules and the draft, but `can_manage`
@@ -208,6 +209,12 @@ pub async fn definition(
     })
 }
 
+const INVALID_MODE: &str = "mode must be FLEXIBLE or CONTROLLED";
+
+fn known_mode(mode: &str) -> bool {
+    matches!(mode, "FLEXIBLE" | "CONTROLLED")
+}
+
 fn check_body_size(body: &DraftBody) -> Result<(), CoreError> {
     if body.transitions.len() > MAX_TRANSITIONS {
         return Err(CoreError::validation(format!(
@@ -230,6 +237,10 @@ pub async fn save_draft(
     let mut tx = pool.begin().await?;
     require_project_admin(&mut tx, project_id, actor_id).await?;
     let _ = workflow_row(&mut tx, project_id, false).await?;
+    // A draft may be unfinished, but not of a shape the contract cannot answer back (PFI-312).
+    if !known_mode(&body.mode) {
+        return Err(CoreError::rule("invalid_mode", INVALID_MODE));
+    }
     let value = serde_json::to_value(&body).map_err(|e| CoreError::Internal(e.to_string()))?;
     let row = sqlx::query("INSERT INTO penfii.workflow_drafts(project_id,author_id,base_version,body) VALUES($1,$2,$3,$4) ON CONFLICT (project_id,author_id) DO UPDATE SET base_version=EXCLUDED.base_version, body=EXCLUDED.body, updated_at=now() RETURNING updated_at")
         .bind(project_id).bind(actor_id).bind(base_version).bind(value)
@@ -310,13 +321,8 @@ async fn evaluate(
     let existing_by_id: HashMap<Uuid, &TransitionDef> =
         existing.iter().map(|t| (t.id, t)).collect();
     let mut errors: Vec<Issue> = Vec::new();
-    if !matches!(body.mode.as_str(), "FLEXIBLE" | "CONTROLLED") {
-        errors.push(issue(
-            "invalid_mode",
-            "mode must be FLEXIBLE or CONTROLLED",
-            None,
-            None,
-        ));
+    if !known_mode(&body.mode) {
+        errors.push(issue("invalid_mode", INVALID_MODE, None, None));
     }
     if body.transitions.len() > MAX_TRANSITIONS {
         errors.push(issue(
@@ -588,7 +594,8 @@ pub async fn validate(
     body: DraftBody,
 ) -> Result<ValidationReport, CoreError> {
     check_body_size(&body)?;
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     require_project_admin(&mut tx, project_id, actor_id).await?;
     let (workspace_id, _) = project_role(&mut tx, project_id, actor_id).await?;
     let (version, mode) = workflow_row(&mut tx, project_id, false).await?;

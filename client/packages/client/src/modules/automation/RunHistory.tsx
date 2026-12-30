@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import type { AutomationRunList } from '@penfii/contracts'
-import { Link, useLocation, useSearchParams } from 'react-router'
+import { Link, useLocation, useParams, useSearchParams } from 'react-router'
 import { api } from '../../api'
 import { Badge, Button, Field, Select } from '../../design/ui'
 import { formatStamp } from '../../format'
@@ -13,6 +13,7 @@ import { ACTIONS } from './model'
 import { reasonFor } from './runReasons'
 import { QueryError, lostRead } from '../../ui/QueryError'
 import { automationQueries } from './queries'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const GOOD = new Set(['SUCCEEDED', 'NO_MATCH'])
 const RESULTS = ['SUCCEEDED', 'NO_MATCH', 'PARTIAL', 'FAILED', 'BLOCKED_PERMISSION', 'BLOCKED_WORKFLOW', 'BLOCKED_MAPPING', 'BLOCKED_LOOP', 'QUEUED', 'RUNNING', 'SKIPPED', 'CANCELED'] as const
@@ -134,6 +135,7 @@ function Runs({ query, filtered, invalidate, ruleLink }: { query: RunsQuery; fil
 
 function RunSteps({ runId, invalidate }: { runId: string; invalidate: readonly unknown[] }) {
   const { t } = useI18n()
+  const { workspaceId } = useParams()
   const queryClient = useQueryClient()
   const detail = useQuery(automationQueries.run(runId))
   const retry = useMutation({
@@ -145,23 +147,30 @@ function RunSteps({ runId, invalidate }: { runId: string; invalidate: readonly u
   })
   if (!detail.data) return detail.isError ? <QueryError query={detail} compact /> : <p className="hint" role="status">{t('loading')}</p>
   const { steps, canRetry, run } = detail.data
+  // A run that has ended runs nothing more. A step it left RUNNING may or may not have made its change (PFI-309).
+  const ended = run.state !== 'QUEUED' && run.state !== 'RUNNING'
+  const shownState = (state: string) => (!ended ? state : state === 'RUNNING' ? 'UNCONFIRMED' : state === 'PENDING' ? 'NOT_RUN' : state)
+  const unconfirmed = ended && steps.some((step) => step.state === 'RUNNING')
   return (
     <div className="automation-run-steps">
       {run.targetTrashed ? <p className="hint">{t('automation.history.trashedTarget', { key: run.targetTicketKey ?? '' })} <Badge tone="neutral">{t('automation.history.trashed')}</Badge></p> : null}
       <ol>
         {steps.map((step) => (
           <li key={step.stepNo}>
-            <strong>{KNOWN_ACTIONS.has(step.actionKind) ? t(`automation.action.${step.actionKind}` as MessageKey) : step.actionKind}</strong> — {t(`automation.step.state.${step.state}` as MessageKey)}
+            <strong>{KNOWN_ACTIONS.has(step.actionKind) ? t(`automation.action.${step.actionKind}` as MessageKey) : step.actionKind}</strong> — {t(`automation.step.state.${shownState(step.state)}` as MessageKey)}
             {step.errorCode ? <Reason code={step.errorCode} actionKind={step.actionKind} /> : null}
             {step.masked ? <> <Badge tone="neutral">{t('automation.history.stepMasked')}</Badge></> : null}
+            {shownState(step.state) === 'UNCONFIRMED' ? <p className="hint">{t('automation.history.unconfirmedHint')}</p> : null}
           </li>
         ))}
       </ol>
       {steps.length === 0 ? <p className="hint">{t('automation.history.noSteps')}</p> : null}
       {steps.some((step) => step.masked) ? <p className="hint">{t('automation.history.maskedCount', { count: steps.filter((step) => step.masked).length })}</p> : null}
-      <p className="hint">{canRetry ? t('automation.history.retryHint') : t('automation.history.noRetry')}</p>
+      {unconfirmed && run.targetTicketKey && !run.targetHidden && !run.targetTrashed ? <p><Link className="btn btn-secondary" to={`/w/${workspaceId}/tickets/${run.targetTicketKey}`}>{t('automation.history.openTarget')}</Link></p> : null}
+      {/* The reasons "cannot retry" gives are not the reason here; the step's own sentence is (PFI-309). */}
+      {unconfirmed ? null : <p className="hint">{canRetry ? t('automation.history.retryHint') : t('automation.history.noRetry')}</p>}
       <Button variant="secondary" disabled={!canRetry || retry.isPending} onClick={() => retry.mutate()}>{t('automation.history.retry')}</Button>
-      {retry.isError ? <p role="alert" className="form-error">{t('automation.error.generic')}</p> : null}
+      {retry.isError ? <p role="alert" className="form-error">{t(noAnswer(retry.error) ? 'lost.done' : 'automation.error.generic')}</p> : null}
     </div>
   )
 }

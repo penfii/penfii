@@ -6,6 +6,7 @@
 
 pub mod client;
 pub mod policy;
+mod recent;
 pub mod retention;
 pub mod scopes;
 pub mod server;
@@ -36,6 +37,8 @@ pub struct OAuthConfig {
     pub policy_defaults: PolicyDefaults,
     /// Extra browser origins `/mcp` accepts (`PENFII_MCP_ALLOWED_ORIGINS`).
     pub allowed_origins: Vec<String>,
+    /// Lives as long as the server this configuration was read for.
+    recent: recent::RecentAnswers,
 }
 
 impl OAuthConfig {
@@ -61,6 +64,7 @@ impl OAuthConfig {
             dcr_enabled: crate::config::boolean(lookup, "PENFII_MCP_DCR_ENABLED")?.unwrap_or(false),
             policy_defaults: PolicyDefaults::from_lookup(lookup)?,
             allowed_origins: crate::config::origins(lookup, "PENFII_MCP_ALLOWED_ORIGINS")?,
+            recent: recent::RecentAnswers::default(),
         })
     }
 
@@ -75,6 +79,12 @@ impl OAuthConfig {
         let public_url = crate::config::get(lookup, "PENFII_PUBLIC_URL")
             .ok_or_else(|| "PENFII_MCP_ENABLED needs PENFII_PUBLIC_URL".to_string())?;
         Self::from_lookup(&public_url, fetcher, lookup).map(Some)
+    }
+
+    /// How many answers of a refresh are in memory now.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn kept_answers(&self) -> usize {
+        self.recent.count()
     }
 
     pub fn issuer(&self) -> &str {

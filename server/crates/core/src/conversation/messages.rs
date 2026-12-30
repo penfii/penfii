@@ -232,7 +232,8 @@ pub async fn locate_message(
     conversation_id: Uuid,
     message_id: Uuid,
 ) -> Result<MessageLocation, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     // The conversation is checked first, so nothing is said about a message in a conversation the caller cannot read.
     access::require_read(&mut tx, user_id, conversation_id).await?;
     let row = sqlx::query_as::<_, (Option<Uuid>, i64, Option<i64>)>(

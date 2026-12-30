@@ -11,12 +11,14 @@ import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { parseRefs } from '../../markdown/excerpt'
 import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
+import { noAnswer } from '../../ui/lostAnswer'
 import { shortLength } from '../../ui/shortCount'
 import { hasMarkers, type MergeLabels } from '../markdown-editor/mergeText'
 import type { UploadSummary } from '../markdown-editor/types'
 import { headingInRide } from './DocMarkdown'
 import { placeInView } from './docPlace'
-import { clearEditDraft, findEditDraft, ownEditDraft, settleEditDraft, takeEditDraft, writeEditDraft, type FoundEditDraft } from './editDraft'
+import { useMarkDraftSeen } from './draftExpiry'
+import { clearEditDraft, editDraftBase, findEditDraft, ownEditDraft, settleEditDraft, takeEditDraft, writeEditDraft, type FoundEditDraft } from './editDraft'
 import { resolveDocReferences } from './markdownProviders'
 import type { useOtherSave } from './useOtherSave'
 
@@ -37,7 +39,7 @@ type Editing = {
   caret?: { offset: number; y: number }
 }
 
-type Problem = 'conflict' | 'markers' | 'invalid' | 'error' | null
+type Problem = 'conflict' | 'markers' | 'invalid' | 'error' | 'lost' | null
 
 /**
  * The editing of one page: the draft in the boxes and in this browser, starting it, saving it and leaving it.
@@ -112,6 +114,8 @@ export function useDocEditSession({ workspaceId, docId, page, refused, viewer, s
     }
     writeEditDraft(viewer, docId, { markdown: draft, title: titleDraft, baseRevision: editing.baseRevision, baseTitle: editing.baseTitle, baseMarkdown: editing.baseMd, restoredFrom: editing.restoredFrom, staleRestricted: 0, ...(markers ? { markers } : {}) })
   }, [editing, viewer, permissionLost, dirty, docId, draft, titleDraft, markers])
+
+  useMarkDraftSeen(editing && viewer ? editDraftBase(viewer, docId) : null)
 
   // The draft this tab would continue, shown on the page while it is read (M52: its own, else a closed tab's).
   const reading = activeEdit === null
@@ -280,7 +284,7 @@ export function useDocEditSession({ workspaceId, docId, page, refused, viewer, s
         void loadLatest()
       }
       else if (isApiError(error) && (error.status === 422 || error.status === 400)) setProblem('invalid')
-      else setProblem('error')
+      else setProblem(noAnswer(error) ? 'lost' : 'error')
       return false
     } finally {
       savingNow.current = false

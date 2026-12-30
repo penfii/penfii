@@ -23,7 +23,7 @@ export function useWatch(kind: WatchTargetKind, targetId: string) {
       await refreshOwn(queryClient, [queryKeys.subscription(kind, targetId), queryKeys.all.scopeDataset])
     },
   })
-  const messages = { on: t('notice.watch.on'), off: t('notice.watch.off'), error: t('notice.watch.error'), undo: t('notice.undo') }
+  const messages = { on: t('notice.watch.on'), off: t('notice.watch.off'), error: t('notice.watch.error'), lost: t('lost.done'), undo: t('notice.undo') }
   return { on, pending: set.isPending || status.isPending, toggle: () => void announceToggle(!on, set.mutateAsync, messages) }
 }
 

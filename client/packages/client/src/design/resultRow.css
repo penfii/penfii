@@ -1,0 +1,6 @@
+.result-row { display: flex; align-items: flex-start; gap: 0.6rem; flex-wrap: wrap; }
+.result-mark { flex: none; line-height: 1; }
+.result-done { color: var(--success); }
+.result-kept { color: var(--accent-text); }
+.result-failed { color: var(--danger); }
+.result-text { display: flex; flex-direction: column; gap: 0.15rem; flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }

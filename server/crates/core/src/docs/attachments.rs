@@ -35,11 +35,13 @@ pub async fn attach_file(
     }
     // A file already on pages is read through them: one the uploader may no longer read (taken off a RESTRICTED Doc)
     // is not put on another page, where it would open again for them and that page's readers.
-    let on_pages: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM penfii.doc_page_files WHERE file_id=$1)")
-            .bind(file_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let on_pages: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM penfii.doc_page_files WHERE file_id=$1)
+             OR EXISTS(SELECT 1 FROM penfii.doc_record_files WHERE file_id=$1)",
+    )
+    .bind(file_id)
+    .fetch_one(&mut *tx)
+    .await?;
     if on_pages
         && !crate::visibility::files(&mut tx, actor, &[file_id])
             .await?

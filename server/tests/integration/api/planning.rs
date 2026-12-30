@@ -459,7 +459,7 @@ async fn private_channel_tickets_do_not_leak_through_dependencies(pool: PgPool) 
         &format!("/v1/workspaces/{workspace_id}/channels"),
         Some(&world.owner_cookie),
         None,
-        Some(json!({"name":"deps private","visibility":"PRIVATE","projectId":project_id})),
+        Some(json!({"name":"deps secret","visibility":"PRIVATE","projectId":project_id})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{private}");

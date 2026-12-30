@@ -2,8 +2,10 @@
 //! Message commands live in `messages`. Read cursors live in `reads`.
 
 mod messages;
+mod name;
 pub mod queries;
 mod reads;
+mod shared_rights;
 pub(crate) mod unread;
 pub(crate) use reads::{has_read, lock_reader};
 pub mod recovery;
@@ -18,6 +20,7 @@ pub use reads::{
     ManualUnread, UpdateRead, get_conversation_read, get_thread_read, manual_conversation_unread,
     manual_thread_unread, update_conversation_read, update_thread_read,
 };
+pub use shared_rights::{Readable, SharedRights, Unknown};
 pub use unread::conversation_counts;
 
 use chrono::{DateTime, Utc};
@@ -81,9 +84,10 @@ pub async fn create_channel(
         ));
     }
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor_id),
     )
     .await?;
     let role = access::require_member(&mut tx, workspace_id, actor_id).await?;
@@ -165,6 +169,9 @@ pub async fn create_channel(
         tx.commit().await?;
         return Ok(channel);
     }
+    // PFI-360: after the replay, so that a retry is not refused for the channel it made itself.
+    name::lock(&mut tx, workspace_id, project_id).await?;
+    name::refuse_taken(&mut tx, actor_id, workspace_id, project_id, None, &name).await?;
     let channel = insert_channel(
         &mut tx,
         actor_id,
@@ -374,8 +381,26 @@ pub(crate) async fn require_channel_settings(
     Ok(row)
 }
 
-/// Changes a channel's visibility, description or member-invitation switch.
+/// Who may change a channel's settings at all, with what they are to it.
+async fn require_settings_standing(
+    conn: &mut PgConnection,
+    actor_id: Uuid,
+    channel_id: Uuid,
+) -> Result<Standing, CoreError> {
+    let st = standing(conn, actor_id, channel_id).await?;
+    let workspace_admin = st.workspace_role == "OWNER" || st.workspace_role == "ADMIN";
+    let global_public =
+        st.row.project_id.is_none() && st.row.visibility != "PRIVATE" && workspace_admin;
+    if !st.runs_channel() && !global_public {
+        return Err(st.refusal());
+    }
+    Ok(st)
+}
+
+/// Changes a channel's name, visibility, description or member-invitation switch.
 ///
+/// * The name (PFI-360): the same people as the description. Another name of the same place is refused
+///   ([`name::refuse_taken`]); links, webhooks and subscriptions follow the channel, and no message is posted.
 /// * The description and the switch: the channel's manager and its Project's admin (and a Workspace
 ///   owner or admin for a public Workspace-wide channel, which has no switch to change).
 /// * Public -> private: the same people. Private -> public shows the past messages to people who could
@@ -383,20 +408,27 @@ pub(crate) async fn require_channel_settings(
 ///   cannot open it to themself that way.
 /// * A change of visibility makes or removes no membership. The people who read it only through its
 ///   public rule hear that their access changed.
+#[allow(clippy::too_many_arguments)]
 pub async fn update_channel(
     pool: &PgPool,
     actor_id: Uuid,
     channel_id: Uuid,
+    name: Option<&str>,
     visibility: Option<&str>,
     description: Option<&str>,
     allow_member_invites: Option<bool>,
     expected: Option<&penfii_contracts::ExpectedChannel>,
 ) -> Result<(Channel, Vec<ChangeNotice>), CoreError> {
-    if visibility.is_none() && description.is_none() && allow_member_invites.is_none() {
+    if name.is_none()
+        && visibility.is_none()
+        && description.is_none()
+        && allow_member_invites.is_none()
+    {
         return Err(CoreError::validation(
-            "visibility, description or allowMemberInvites is required",
+            "name, visibility, description or allowMemberInvites is required",
         ));
     }
+    let name = name.map(|name| require_label(name, "name")).transpose()?;
     if let Some(visibility) = visibility
         && visibility != "PUBLIC"
         && visibility != "PRIVATE"
@@ -418,24 +450,25 @@ pub async fn update_channel(
     // The gate is taken first, as for every change of who reads a channel. It is not counted as an access change here: an
     // edit of the description changes none, and the row trigger counts the visibility or the invitation switch when one is
     // written.
-    crate::platform::permission_change_lock(
+    crate::platform::permission_admin_lock(
         &mut tx,
         crate::platform::ChangeOf::Conversation(channel_id),
+        Some(actor_id),
     )
     .await?;
+    // PFI-334: the rights before the row, which a long deletion may hold, and again under its lock.
+    let before = require_settings_standing(&mut tx, actor_id, channel_id).await?;
+    // PFI-360: the lock of the names comes before the channel's row, as when a channel is made.
+    if name.is_some() {
+        name::lock(&mut tx, before.row.workspace_id, before.row.project_id).await?;
+    }
     // The channel is read and changed under one lock: the visibility the rules below start from cannot
     // be changed by someone else in between (a private channel opened by a non-manager that way).
     sqlx::query("SELECT 1 FROM penfii.channels WHERE id = $1 FOR UPDATE")
         .bind(channel_id)
         .fetch_optional(&mut *tx)
         .await?;
-    let st = standing(&mut tx, actor_id, channel_id).await?;
-    let workspace_admin = st.workspace_role == "OWNER" || st.workspace_role == "ADMIN";
-    let global_public =
-        st.row.project_id.is_none() && st.row.visibility != "PRIVATE" && workspace_admin;
-    if !st.runs_channel() && !global_public {
-        return Err(st.refusal());
-    }
+    let st = require_settings_standing(&mut tx, actor_id, channel_id).await?;
     if let (Some(read), Some(wanted)) = (
         expected.and_then(|read| read.description.as_ref()),
         description.as_ref(),
@@ -450,6 +483,31 @@ pub async fn update_channel(
             &stored,
             wanted,
         )?;
+    }
+    // The name the channel had, when this changes it.
+    let renamed_from = match &name {
+        Some(wanted) => {
+            if let Some(read) = expected.and_then(|read| read.name.as_deref()) {
+                CoreError::unless_read(Some(read.trim()), &st.row.name.as_str(), &wanted.as_str())?;
+            }
+            (*wanted != st.row.name).then(|| st.row.name.clone())
+        }
+        None => None,
+    };
+    // Only a name that really differs is compared: a change of letter case or spacing, and a description of a channel
+    // that already shares its name, go through.
+    if let (Some(old), Some(new)) = (&renamed_from, &name)
+        && !name::same(&mut tx, old, new).await?
+    {
+        name::refuse_taken(
+            &mut tx,
+            actor_id,
+            st.row.workspace_id,
+            st.row.project_id,
+            Some(channel_id),
+            new,
+        )
+        .await?;
     }
     let was = st.row.visibility.clone();
     let changes_visibility = visibility.is_some_and(|v| v != was);
@@ -494,6 +552,34 @@ pub async fn update_channel(
     } else {
         Vec::new()
     };
+    // Whoever lists the channel reads its new name: asked before anything changes, like the people above.
+    let named: Vec<Uuid> = if renamed_from.is_some() {
+        sqlx::query_scalar(
+            "SELECT wm.user_id FROM penfii.workspace_members wm
+             WHERE wm.workspace_id = $1 AND wm.state = 'ACTIVE'
+               AND (EXISTS (SELECT 1 FROM penfii.channel_members cm
+                            WHERE cm.channel_id = $2 AND cm.user_id = wm.user_id)
+                    OR ($5 = 'PUBLIC'
+                        AND ($3::uuid IS NULL OR penfii.in_share_scope($3, $4, wm.user_id))))
+             ORDER BY wm.user_id",
+        )
+        .bind(st.row.workspace_id)
+        .bind(channel_id)
+        .bind(st.row.project_id)
+        .bind(st.row.team_id)
+        .bind(&was)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+    if renamed_from.is_some() {
+        sqlx::query("UPDATE penfii.channels SET name = $2 WHERE id = $1")
+            .bind(channel_id)
+            .bind(name.as_deref())
+            .execute(&mut *tx)
+            .await?;
+    }
     if let Some(visibility) = visibility {
         sqlx::query("UPDATE penfii.channels SET visibility = $2 WHERE id = $1")
             .bind(channel_id)
@@ -552,6 +638,24 @@ pub async fn update_channel(
         )
         .await?;
     }
+    if let Some(from) = renamed_from {
+        // Who reads the audit log need not be in a private channel: its names are not written there.
+        let detail = if was == "PUBLIC" && channel.visibility == "PUBLIC" {
+            serde_json::json!({"from": from, "to": channel.name, "actorCanRead": can_read})
+        } else {
+            serde_json::json!({"actorCanRead": can_read})
+        };
+        crate::audit::audit(
+            &mut tx,
+            channel.workspace_id,
+            Some(actor_id),
+            "channel.renamed",
+            "CHANNEL",
+            channel_id,
+            detail,
+        )
+        .await?;
+    }
     if changes_switch {
         crate::audit::audit(
             &mut tx,
@@ -581,6 +685,7 @@ pub async fn update_channel(
     notices.extend(
         members
             .into_iter()
+            .chain(named)
             .map(|user_id| ChangeNotice::Space { user_id }),
     );
     Ok((channel, notices))
@@ -592,9 +697,10 @@ pub async fn join_channel(
     channel_id: Uuid,
 ) -> Result<Channel, CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Conversation(channel_id),
+        Some(actor_id),
     )
     .await?;
     let Some(row) = load_channel(&mut tx, channel_id, actor_id).await? else {
@@ -645,9 +751,10 @@ pub async fn add_channel_member(
     user_id: Uuid,
 ) -> Result<(ChannelMember, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Conversation(channel_id),
+        Some(actor_id),
     )
     .await?;
     let st = standing(&mut tx, actor_id, channel_id).await?;
@@ -784,9 +891,10 @@ pub async fn set_channel_member_role(
         return Err(CoreError::validation("role must be MANAGER or MEMBER"));
     }
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Conversation(channel_id),
+        Some(actor_id),
     )
     .await?;
     let st = standing(&mut tx, actor_id, channel_id).await?;
@@ -888,9 +996,10 @@ pub async fn leave_channel(
     user_id: Uuid,
 ) -> Result<Vec<ChangeNotice>, CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Conversation(channel_id),
+        Some(actor_id),
     )
     .await?;
     let st = standing(&mut tx, actor_id, channel_id).await?;
@@ -1018,9 +1127,10 @@ pub async fn create_dm(
         return Err(CoreError::validation("userIds must include the caller"));
     }
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor_id),
     )
     .await?;
     access::require_member(&mut tx, workspace_id, actor_id).await?;
@@ -1040,10 +1150,7 @@ pub async fn create_dm(
     // Two calls for the same people at the same time both saw "no DM yet" and each made one. The
     // lock is per Workspace and set of people, held to the end of the transaction, so the second
     // call waits and then finds the first one's DM.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(dm_lock_key(workspace_id, &distinct))
-        .execute(&mut *tx)
-        .await?;
+    crate::locks::direct_message(&mut tx, dm_lock_key(workspace_id, &distinct)).await?;
     let member_count = i64::try_from(distinct.len()).unwrap_or(i64::MAX);
     let existing: Option<(Uuid, DateTime<Utc>, i64, i64)> =
         sqlx::query_as::<_, (Uuid, DateTime<Utc>, i64, i64)>(

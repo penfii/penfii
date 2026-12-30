@@ -65,7 +65,7 @@ test.describe('FEA-180/181/182: signing in', () => {
 
 test.describe('FEA-178: a document at full width', () => {
   test('the setting is saved at once for everyone, keeps an open draft, and a failed save puts the page back', async ({ page, request, allowProblem }) => {
-    allowProblem(/500|Failed to load resource/)
+    allowProblem(/409|500|Failed to load resource/)
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const doc = await api.createDoc(workspaceId, `QA wide ${randomUUID().slice(0, 5)}`)
@@ -104,12 +104,19 @@ test.describe('FEA-178: a document at full width', () => {
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await expect.poll(async () => (await request.get(`/v1/docs/${doc.id}`)).json().then((page) => [page.fullWidth, page.contentMd === 'draft-text-fea178'])).toEqual([false, true])
 
-    // A refused save: the page returns to what is stored and says so.
-    await page.route(new RegExp(`/v1/docs/${doc.id}$`), (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"code":"internal_error","message":"x"}' }) : route.continue()))
-    await page.getByRole('button', { name: 'More actions' }).click()
-    await page.getByRole('menuitemcheckbox', { name: 'Full width' }).click()
-    await expect(page.getByText('The layout could not be saved. The page shows what is stored.').first()).toBeVisible()
-    await expect(page.locator('.doc-page')).not.toHaveClass(/is-wide/)
+    // The page returns to what is stored. A refused save says so; one without an answer says that nobody knows (PFI-323).
+    const address = new RegExp(`/v1/docs/${doc.id}$`)
+    for (const [status, said] of [
+      [409, 'The layout could not be saved. The page shows what is stored.'],
+      [500, 'No answer came back, so we do not know whether it was done. Check how it is now, and try again if needed.'],
+    ] as const) {
+      await page.route(address, (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status, contentType: 'application/json', body: '{"code":"e2e","message":"x"}' }) : route.continue()))
+      await page.getByRole('button', { name: 'More actions' }).click()
+      await page.getByRole('menuitemcheckbox', { name: 'Full width' }).click()
+      await expect(page.getByText(said).first()).toBeVisible()
+      await expect(page.locator('.doc-page')).not.toHaveClass(/is-wide/)
+      await page.unroute(address)
+    }
   })
 })
 

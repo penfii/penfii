@@ -12,7 +12,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 const PRIVATE = 'a private thought of the first person'
 const ORIGIN = () => process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080'
 
-test('the next person of a shared browser gets nothing of the one who signed out offline', async ({ page, request, watchPage, allowProblem }) => {
+test('the next person of a shared browser gets nothing of the one who signed out offline', async ({ page, request, watchPage, allowProblem, browserName }) => {
   const owner = await apiAs(request, accountA.email)
   const workspaceId = await owner.workspaceId()
   const anna = await owner.newPerson(workspaceId, 'anna')
@@ -58,6 +58,9 @@ test('the next person of a shared browser gets nothing of the one who signed out
   await page.close()
 
   allowProblem(/ERR_INTERNET_DISCONNECTED|ERR_FAILED|WebSocket|ws:\/\/|Failed to fetch|Load failed|NetworkError|status of 40[14]|401 GET|\/avatar|session\/logout|WebKit encountered an internal error/)
+  // Firefox ends a request that finds the browser offline with NS_ERROR_OFFLINE, where Chromium says
+  // ERR_INTERNET_DISCONNECTED (above): the reads the open page had on their way when the line went.
+  if (browserName === 'firefox') allowProblem(/^request failed: (GET|POST) \S+\/v1\/\S+ \(NS_ERROR_OFFLINE\)$/)
   await context.setOffline(true)
   await second.getByRole('button', { name: anna.name }).click()
   await second.getByRole('menu', { name: anna.name }).getByRole('menuitem', { name: 'Sign out' }).click()

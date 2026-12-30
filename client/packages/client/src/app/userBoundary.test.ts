@@ -197,6 +197,18 @@ describe('the boundary between two people on one browser', () => {
     expect(lastUserId()).toBe('u-b')
   })
 
+  it('keeps the text sizes and density across signing out and across people, unlike the chat settings (PFI-352)', () => {
+    for (const key of ['penfii.display.ui', 'penfii.display.content', 'penfii.display.density']) localStorage.setItem(key, 'large')
+    localStorage.setItem('penfii.chat.density', 'compact')
+    adoptUser('u-a')
+    endUserSession(new QueryClient(), { forget: true })
+    adoptUser('u-b')
+    expect(localStorage.getItem('penfii.display.ui')).toBe('large')
+    expect(localStorage.getItem('penfii.display.content')).toBe('large')
+    expect(localStorage.getItem('penfii.display.density')).toBe('large')
+    expect(localStorage.getItem('penfii.chat.density')).toBeNull()
+  })
+
   it('keeps what the sign-in page remembers across signing out and across people (FEA-181)', () => {
     localStorage.setItem('penfii.login.email', 'kept@example.test')
     localStorage.setItem('penfii.login.method', 'google')

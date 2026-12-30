@@ -12,6 +12,7 @@ import { UploadFailure, failureText } from '../files/UploadFailure'
 import { canRetryUpload, failureOf, type UploadFailure as UploadFailureKind } from '../files/useFileUploads'
 import { EmojiPicker } from '../emoji/EmojiPicker'
 import { caretBox } from './caret'
+import { onDisplayChanged } from '../../design/display'
 import { belowStickyTools, caretScrollDelta, fitHeight, keyboardIsUp, scrollParent } from './scroll'
 import { continueList, indentList } from './lists'
 import { placeMenu, type Placement } from './popover'
@@ -343,6 +344,11 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const el = area.current
     if (grow && el && tab === 'write') fitHeight(el)
   }, [grow, shownText, areaWidth, tab])
+  // A new text size or density of Settings changes the height of the same text (PFI-352).
+  useEffect(() => {
+    if (!grow || tab !== 'write') return
+    return onDisplayChanged(() => { if (area.current) fitHeight(area.current) })
+  }, [grow, tab])
   // Names put in late: the caret stays by the same words.
   useLayoutEffect(() => {
     const before = renamedFrom.current

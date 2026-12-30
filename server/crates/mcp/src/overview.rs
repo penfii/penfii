@@ -1,7 +1,8 @@
 //! `workspace_overview` is the first thing a client calls, and it grows with the Workspace (PFI-224). An answer whose
 //! response body fits in [`BUDGET_BYTES`] is handed over as it is. A larger one is cut, section by section, and says
 //! so: `truncated` (cut section -> how many the person can see), `nextCursor` (cut section -> where to go on) and a
-//! `notice`. The arguments `section` and `cursor` read the rest, one section at a time.
+//! `notice`. The arguments `section` and `cursor` read the rest, one section at a time. What is not a section (the
+//! `accessVersion`) is in every answer.
 //!
 //! Sections are in a stable order: Teams, Projects and Channels by name, direct messages oldest first (the order of
 //! the whole answer, most recent message first, would move under a cursor).
@@ -75,6 +76,8 @@ pub(crate) fn fit(
             }
         })
         .collect();
+    let mut always = space.as_object().cloned().unwrap_or_default();
+    always.retain(|key, _| !SECTIONS.contains(&key.as_str()));
 
     // One item at a time to the section that has used the least, so a long list cannot push the others out and the
     // room a short one leaves goes to the rest.
@@ -91,7 +94,7 @@ pub(crate) fn fit(
         sections[next].taken += 1;
         // A page of one section always moves on, however large its first item is.
         let first_of_page = asked.is_some() && sections[next].taken == 1;
-        if !first_of_page && response_bytes(&render(&sections)) > BUDGET_BYTES {
+        if !first_of_page && response_bytes(&render(&always, &sections)) > BUDGET_BYTES {
             sections[next].taken -= 1;
             sections[next].open = false;
             continue;
@@ -100,11 +103,11 @@ pub(crate) fn fit(
         section.used += size;
         section.open = section.start + section.taken < section.items.len();
     }
-    Ok(render(&sections))
+    Ok(render(&always, &sections))
 }
 
-fn render(sections: &[Section]) -> Value {
-    let mut answer = Map::new();
+fn render(always: &Map<String, Value>, sections: &[Section]) -> Value {
+    let mut answer = always.clone();
     let mut truncated = Map::new();
     let mut next = Map::new();
     let mut shown = Vec::new();

@@ -193,3 +193,20 @@ describe('ticket title saves', () => {
     expect(screen.getByRole('heading', { name: SAVED })).toBeTruthy()
   })
 })
+
+describe('a title longer than the six lines of the field', () => {
+  it('says that there is more, shows all of it on request and folds again', () => {
+    // The layout is not computed here: the field's content is 12 lines of 28 px.
+    const height = vi.spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get').mockReturnValue(12 * 28)
+    render(<I18nProvider><Host onSave={vi.fn(async () => true)} /></I18nProvider>)
+    const field = screen.getByRole<HTMLTextAreaElement>('textbox')
+    const more = screen.getByRole('button', { expanded: false })
+    expect(field.style.height).toBe('168px')
+    fireEvent.click(more)
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    expect(field.style.height).toBe('336px')
+    fireEvent.click(more)
+    expect(field.style.height).toBe('168px')
+    height.mockRestore()
+  })
+})

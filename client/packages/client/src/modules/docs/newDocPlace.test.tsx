@@ -43,7 +43,7 @@ describe('a new Doc: who can open it and where it is are two choices (area 3 ite
     fireEvent.click(screen.getByRole('radio', { name: 'A Project' }))
     expect(placeBox().value).toBe(proposed)
     fireEvent.click(screen.getByRole('button', { name: /create/i }))
-    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('Notes', expect.objectContaining({ visibility: 'PROJECT', projectId: proposed }), proposed))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('Notes', expect.objectContaining({ visibility: 'PROJECT', projectId: proposed }), proposed, expect.any(String)))
   })
 
   it('a place chosen by hand is kept, whatever the sharing', async () => {
@@ -55,7 +55,7 @@ describe('a new Doc: who can open it and where it is are two choices (area 3 ite
     fireEvent.click(screen.getByRole('radio', { name: /workspace/i }))
     expect(placeBox().value).toBe(MOB)
     fireEvent.click(screen.getByRole('button', { name: /create/i }))
-    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('Notes', expect.objectContaining({ visibility: 'WORKSPACE' }), MOB))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('Notes', expect.objectContaining({ visibility: 'WORKSPACE' }), MOB, expect.any(String)))
   })
 
   it('made in a Project or under a page, the place is shown, not asked, and sharing does not move it', async () => {
@@ -64,7 +64,7 @@ describe('a new Doc: who can open it and where it is are two choices (area 3 ite
     expect(screen.queryByRole('combobox', { name: 'Place' })).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: /workspace/i }))
     fireEvent.click(screen.getByRole('button', { name: /create/i }))
-    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('Notes', expect.objectContaining({ visibility: 'WORKSPACE' }), WEB))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('Notes', expect.objectContaining({ visibility: 'WORKSPACE' }), WEB, expect.any(String)))
     cleanup()
     open({ projectId: null, underParent: true })
     expect(await screen.findByText(/Under the chosen page/)).toBeTruthy()

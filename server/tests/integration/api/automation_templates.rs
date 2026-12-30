@@ -108,6 +108,34 @@ async fn definition_of(world: &World, rule: Uuid) -> Value {
     .unwrap()
 }
 
+/// The `{{…}}` places of a definition's texts, and the names of its variables.
+fn places(definition: &Value) -> Vec<String> {
+    fn walk(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => out.extend(
+                text.split("{{")
+                    .skip(1)
+                    .filter_map(|rest| rest.split_once("}}"))
+                    .map(|(place, _)| place.to_string()),
+            ),
+            Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
+            Value::Object(map) => map.iter().for_each(|(key, item)| {
+                if key == "name"
+                    && let Value::String(name) = item
+                {
+                    out.push(format!("variable {name}"));
+                }
+                walk(item, out);
+            }),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(definition, &mut out);
+    out.sort();
+    out
+}
+
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn every_template_makes_a_valid_draft_that_is_not_active(pool: PgPool) {
     let world = &World::new(pool).await;
@@ -155,6 +183,60 @@ async fn every_template_makes_a_valid_draft_that_is_not_active(pool: PgPool) {
             template.id, validation.problems
         );
     }
+    // The same templates in Korean (PFI-358): valid, with the same `{{…}}` places and variable names as the English ones,
+    // which are what a request without a language makes.
+    for template in &catalog {
+        let make = |locale: Option<&'static str>| {
+            templates::create_from_template_with(
+                &world.pool,
+                world.owner_id,
+                &template.id,
+                world.workspace_id,
+                project.parse().unwrap(),
+                None,
+                None,
+                None,
+                inputs.as_object().unwrap(),
+                locale,
+            )
+        };
+        let english = make(None).await.unwrap();
+        let named_english = make(Some("en-US")).await.unwrap();
+        let korean = make(Some("ko-KR")).await.unwrap();
+        assert_eq!(english.summary.name, template.name);
+        assert_eq!(english.summary.name, named_english.summary.name);
+        assert_ne!(english.summary.name, korean.summary.name);
+        let (en, ko) = (
+            definition_of(world, english.summary.id).await,
+            definition_of(world, korean.summary.id).await,
+        );
+        assert_eq!(en, definition_of(world, named_english.summary.id).await);
+        assert_eq!(places(&en), places(&ko), "{}", template.id);
+        let validation = rules::validate_rule(&world.pool, world.owner_id, korean.summary.id)
+            .await
+            .unwrap();
+        assert!(
+            validation.valid,
+            "{}: {:?}",
+            template.id, validation.problems
+        );
+    }
+    assert!(
+        templates::create_from_template_with(
+            &world.pool,
+            world.owner_id,
+            "comment_when_done",
+            world.workspace_id,
+            project.parse().unwrap(),
+            None,
+            None,
+            None,
+            inputs.as_object().unwrap(),
+            Some("fr-FR"),
+        )
+        .await
+        .is_err()
+    );
     // A required input that is missing is refused, and nothing is created.
     let before: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.automation_rules")
         .fetch_one(&world.pool)

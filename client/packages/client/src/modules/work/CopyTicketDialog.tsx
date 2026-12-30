@@ -18,6 +18,7 @@ import { projectLabel } from '../../format'
 import { refreshOwn } from '../../data/ownWrites'
 import { refusalKey } from '../../ui/errorText'
 import { liveProjects } from '../spaces/lifecycle'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const DEFAULT_INCLUDE: CopyInclude = { priority: true, ticketType: true, labels: true, assignee: false, estimate: false, schedule: false, attachments: false }
 const INCLUDE_KEYS = ['priority', 'ticketType', 'labels', 'assignee', 'estimate', 'schedule', 'attachments'] as const
@@ -79,7 +80,7 @@ export function CopyTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
         setDone(result)
       }
     } catch (cause) {
-      setError(errorKey(cause))
+      setError(noAnswer(cause) ? 'lost.again' : errorKey(cause))
     } finally {
       setBusy(false)
     }
@@ -129,8 +130,8 @@ export function CopyTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
             </div>
           </fieldset>
           <p className="hint">{t('work.copy.requesterNote')}</p>
-          {error ? <p className="form-error" role="alert">{t(error)}</p> : null}
           <div className="dialog-actions">
+            {error ? <p className="form-error" role="alert">{t(error)}</p> : null}
             <Button type="button" variant="secondary" onClick={onClose}>{t('cancel')}</Button>
             <Button type="submit" variant="primary" disabled={busy || title.trim() === ''}>{busy ? t('work.copy.submitting') : t('work.copy.submit')}</Button>
           </div>

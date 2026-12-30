@@ -23,7 +23,7 @@ afterEach(cleanup)
 async function invite() {
   fireEvent.click(screen.getByRole('button', { name: 'open' }))
   fireEvent.change(await screen.findByLabelText(/^Email/), { target: { value: 'new@example.test' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Invite member' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Invite' }))
   await screen.findByText('Invitation created.')
 }
 
@@ -43,6 +43,15 @@ describe('Inviting a member (board A2)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'open' }))
     // UI-1-S-20: the line belongs to the address field, like the hints of the fields under it.
     expect(await screen.findByRole('textbox', { name: /Members of the workspace can see the invited address\./ })).toBeTruthy()
+  })
+
+  it('does not say it failed when the answer is lost, and says where to look; the address stays', async () => {
+    api.createInvitation.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    fireEvent.change(await screen.findByLabelText(/^Email/), { target: { value: 'new@example.test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Invite' }))
+    expect(await screen.findByText(/we do not know whether the invitation was made\. Look in the list of invitations/)).toBeTruthy()
+    expect(screen.getByLabelText<HTMLInputElement>(/^Email/).value).toBe('new@example.test')
   })
 
   it('closes from the result', async () => {

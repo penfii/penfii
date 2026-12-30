@@ -1,6 +1,7 @@
 import { Suspense, forwardRef, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import type { FileObject, TicketAttachment } from '@penfii/contracts'
 import { api } from '../../api'
+import type { MarkdownViewProps } from '../../markdown/MarkdownView'
 import { LazyMarkdownView } from '../../markdown/LazyMarkdownView'
 import { useI18n } from '../../i18n/I18nProvider'
 import { fileContentUrl, type FileResolution } from '../../markdown/reference'
@@ -23,7 +24,7 @@ function mediaKind(mime: string | null) {
   return kind === 'csv' ? 'file' : kind
 }
 
-export function TicketMarkdownView({ source, context = 'conversation', attachments, uploads }: {
+export function TicketMarkdownView({ source, context = 'conversation', attachments, uploads, rehypeExtra, headingIdPrefix }: Pick<MarkdownViewProps, 'rehypeExtra' | 'headingIdPrefix'> & {
   source: string
   context?: MarkdownContext
   attachments?: TicketAttachment[]
@@ -39,7 +40,7 @@ export function TicketMarkdownView({ source, context = 'conversation', attachmen
     return { state: 'ok', kind: mediaKind(file.mime), name: file.filename, size: file.byteSize, mime: file.mime ?? undefined, url: file.url }
   }
   return (
-    <LazyMarkdownView source={source} context={context} resolveFile={resolveFile} pending={<p className="hint" role="status">{t('loading')}</p>} />
+    <LazyMarkdownView source={source} context={context} resolveFile={resolveFile} rehypeExtra={rehypeExtra} headingIdPrefix={headingIdPrefix} pending={<p className="hint" role="status">{t('loading')}</p>} />
   )
 }
 

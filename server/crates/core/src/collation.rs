@@ -138,11 +138,41 @@ pub async fn reindex_changed(
 /// A unique violation is named by its index: those rows must be looked at before anything else runs.
 fn reindex_error(database: &str, error: sqlx::Error) -> String {
     match error.as_database_error() {
-        Some(db) if db.code().as_deref() == Some("23505") => format!(
-            "{database}: the unique index {} holds duplicate values; no data was changed. Keep Penfii stopped and \
-             restore the backup made before the upgrade, or remove the duplicates by hand",
-            db.constraint().unwrap_or("(unnamed)")
-        ),
+        Some(db) if db.code().as_deref() == Some("23505") => {
+            duplicate_values(database, db.constraint().unwrap_or("(unnamed)"))
+        }
         _ => format!("{database}: reindex failed: {error}"),
+    }
+}
+
+/// The way out is the one of `docs/self-hosting.md`: a restore stops at the same index.
+fn duplicate_values(database: &str, index: &str) -> String {
+    format!(
+        "{database}: the unique index {index} holds duplicate values; no data was changed. Keep core-api stopped and \
+         remove the duplicates in the database that is running, as docs/self-hosting.md says under \"holds duplicate \
+         values\", then start again. Restoring a backup does not help: it stops at the same index"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn duplicate_values_send_the_operator_to_the_documented_clean_up() {
+        let message = super::duplicate_values("penfii", "users_email_key");
+        assert!(
+            message.contains("the unique index users_email_key holds duplicate values"),
+            "{message}"
+        );
+        assert!(message.contains("docs/self-hosting.md"), "{message}");
+        assert!(
+            !message.contains("restore the backup"),
+            "a restore stops at the same index: {message}"
+        );
+        let guide = include_str!("../../../../docs/self-hosting.md");
+        assert!(
+            guide.contains("holds duplicate values`,**")
+                && guide.contains("Remove the duplicates in the database that is running"),
+            "the section the message names is in the guide"
+        );
     }
 }

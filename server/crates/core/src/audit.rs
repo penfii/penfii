@@ -143,9 +143,11 @@ pub async fn list_audit(
                           AND a.data->>'userId' ~ '^[0-9a-fA-F-]{36}$'
                      THEN (SELECT x.display_name FROM penfii.users x WHERE x.id = (a.data->>'userId')::uuid)
                 END AS subject_label,
-                -- An action that came through MCP names its client (the call's own client, else
-                -- the client the entry recorded); 'MCP' when that client is gone.
+                -- An action that came through MCP names its client: as it was called then if the entry
+                -- recorded that, else the call's own client, else the client the entry recorded; 'MCP'
+                -- when that client is gone.
                 CASE WHEN a.data->>'via' = 'mcp' THEN coalesce(
+                    a.data->>'appName',
                     (SELECT c.client_name FROM penfii.mcp_call_log l
                      JOIN penfii.oauth_clients c ON c.id = l.client_pk WHERE l.id = a.command_id),
                     (SELECT c.client_name FROM penfii.oauth_clients c

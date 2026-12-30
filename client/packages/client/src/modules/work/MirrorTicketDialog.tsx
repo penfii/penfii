@@ -13,6 +13,7 @@ import { projectLabel } from '../../format'
 import { refreshOwn } from '../../data/ownWrites'
 import { refusalKey } from '../../ui/errorText'
 import { liveProjects } from '../spaces/lifecycle'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const WORDED = ['mirror_exists', 'mirror_same_project', 'source_not_live', 'target_project_archived'] as const
 const errorKey = (cause: unknown): MessageKey => refusalKey(cause, 'work.mirror.error', WORDED)
@@ -49,7 +50,7 @@ export function MirrorTicketDialog({ ticket, workspaceId, sourceStatusName, onCl
       notify({ message: t('work.mirror.done', { key: ticket.key }) })
       onClose()
     } catch (cause) {
-      setError(errorKey(cause))
+      setError(noAnswer(cause) ? 'lost.again' : errorKey(cause))
     } finally {
       setBusy(false)
     }
@@ -76,9 +77,9 @@ export function MirrorTicketDialog({ ticket, workspaceId, sourceStatusName, onCl
             {columns.map((item) => <option key={item.stateId} value={item.stateId}>{item.name}</option>)}
           </Select>
         </Field>
-        {target !== '' && board.data && !canEdit ? <p className="form-error" role="alert">{t('work.mirror.error.notAllowed')}</p> : null}
-        {error ? <p className="form-error" role="alert">{t(error)}</p> : null}
         <div className="dialog-actions">
+          {target !== '' && board.data && !canEdit ? <p className="form-error" role="alert">{t('work.mirror.error.notAllowed')}</p> : null}
+          {error ? <p className="form-error" role="alert">{t(error)}</p> : null}
           <Button type="button" variant="secondary" onClick={onClose}>{t('cancel')}</Button>
           <Button type="submit" variant="primary" disabled={busy || target === '' || chosenColumn === '' || !canEdit}>{busy ? t('work.mirror.submitting') : t('work.mirror.submit')}</Button>
         </div>

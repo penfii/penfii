@@ -103,6 +103,11 @@ export function errorText(error: unknown, fallback: string, unavailable = fallba
   // The server's own sentence is English and about sign-in attempts.
   if (isApiError(error) && error.code === 'rate_limited') return rateLimitedText(error) ?? error.message
   if (isNoAnswer(error)) return textNow('error.serverNotAnswering') ?? fallback
-  if (isApiError(error) && !isStatusOnly(error) && error.message.trim().length > 0) return error.message
+  // The server's sentence for its own failure ("internal error") says nothing to a person, and is English only.
+  if (isApiError(error) && error.status >= 500) return fallback
+  // The server's reason for a refusal exists in English only: another language says what failed first and quotes it.
+  if (isApiError(error) && !isStatusOnly(error) && error.message.trim().length > 0) {
+    return textNow('error.serverReason')?.replace('{what}', () => fallback).replace('{reason}', () => error.message) ?? error.message
+  }
   return fallback
 }

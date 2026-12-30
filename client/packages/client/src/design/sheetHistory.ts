@@ -29,6 +29,16 @@ function installSkipper(): void {
   })
 }
 
+/**
+ * For a choice that closes the layer on top and then changes the address: call it with the closing, and change the address
+ * when it resolves. Done at once, the change would land on the layer's own entry, which would stay behind.
+ */
+export function layerSteppedBack(): Promise<void> {
+  const id = mark().sheet
+  if (!id || !open.has(id)) return Promise.resolve()
+  return new Promise((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }))
+}
+
 export function useSheetBack(active: boolean, onClose: () => void): void {
   const mobile = useIsMobile()
   const id = useId()

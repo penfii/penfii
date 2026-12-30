@@ -105,6 +105,7 @@ async fn update_channel(
         &state.pool,
         user_id,
         id,
+        body.name.as_deref(),
         body.visibility.as_deref(),
         body.description.as_deref(),
         body.allow_member_invites,

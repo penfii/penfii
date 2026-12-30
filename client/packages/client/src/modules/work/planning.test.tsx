@@ -1032,7 +1032,7 @@ describe('Planning page', () => {
       await waitFor(() => expect(within(rowOf('Parent task')).getByRole('button', { name: 'Todo' })).toBeTruthy())
     })
 
-    it('explains a refusal in the Milestone list the same way, and a network failure as one to retry', async () => {
+    it('explains a refusal in the Milestone list the same way, and says of a lost answer that it is not known', async () => {
       api.changeTicketStatus.mockImplementation((id: string) => {
         if (id === 'b') return Promise.reject(refusal('dependency_blocked', { canceledBlockers: 1 }))
         return Promise.reject(new TypeError('Failed to fetch'))
@@ -1044,7 +1044,7 @@ describe('Planning page', () => {
       await pick('Waiting task', 'Done')
       expect(await screen.findByText(/The state of PFI-002 was not changed\. A canceled predecessor blocks/)).toBeTruthy()
       await pick('Free task', 'Done')
-      expect(await screen.findByText(/The state of PFI-003 was not changed\. Could not change the state\. Try again\./)).toBeTruthy()
+      expect(await screen.findByText(/^PFI-003: .*we do not know whether it was done/)).toBeTruthy()
     })
   })
 

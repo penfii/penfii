@@ -1,3 +1,4 @@
+import { koreanParticle } from '../../i18n/koreanParticle'
 import { useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
@@ -8,6 +9,10 @@ import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
 import { TEMPLATE_NAME_MAX } from '../../ui/fieldLimits'
 import { shortLength } from '../../ui/shortCount'
+import { noAnswer } from '../../ui/lostAnswer'
+
+/** What a restore puts back: a Version, or an automatic record and what the screen calls it. */
+export type RestoreSource = { versionNo: number } | { recordId: string; name: string }
 
 export type DocActions = ReturnType<typeof useDocActions>
 
@@ -33,35 +38,45 @@ export function useDocActions(workspaceId: string, docId: string, page: DocPage 
       await api.createDocTemplate(workspaceId, name, docId)
       await queryClient.invalidateQueries({ queryKey: queryKeys.docTemplates(workspaceId) })
       setTemplateOpen(false)
-    } catch {
-      setNotice(t('docs.template.error'))
+    } catch (error) {
+      // The list the person is sent to is read again: it may hold the template now.
+      if (noAnswer(error)) void queryClient.invalidateQueries({ queryKey: queryKeys.docTemplates(workspaceId) })
+      setNotice(t(noAnswer(error) ? 'lost.check' : 'docs.template.error'))
     } finally {
       savingTemplate.current = false
     }
   }
 
-  /** Puts a Version back as a new revision, on the server (the same operation as the API and MCP). */
-  async function restore(versionNo: number) {
-    const base = queryClient.getQueryData<DocPage>(queryKeys.doc(docId))?.revisionNo ?? page!.revisionNo
+  /**
+   * Puts a Version or an automatic record back as a new revision, on the server (the same operation as the API and MCP), from the revision the
+   * person looked at. A refusal is thrown, after the page it speaks of was read again.
+   */
+  async function restore(source: RestoreSource, expectedRevision: number): Promise<'done' | 'same'> {
+    let restored: DocPage & { keptVersionNo: number | null }
     try {
-      const restored = await api.restoreDocVersion(docId, versionNo, base)
-      queryClient.setQueryData(queryKeys.doc(docId), restored)
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.docVersions(docId) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.all.docReferences }),
-      ])
-      notify({ message: restored.keptVersionNo != null
-        ? t('docs.history.restoredKept', { no: String(versionNo), kept: String(restored.keptVersionNo) })
-        : t('docs.history.restored', { no: String(versionNo) }) })
+      restored = 'recordId' in source
+        ? await api.restoreDocRecord(docId, source.recordId, expectedRevision)
+        : await api.restoreDocVersion(docId, source.versionNo, expectedRevision)
     } catch (error) {
-      if (isApiError(error) && error.status === 409) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.doc(docId) })
-        notify({ message: t('docs.history.restoreConflict') })
-      } else {
-        notify({ message: t('docs.history.restoreError') })
-      }
+      if (isApiError(error) && [403, 404, 409].includes(error.status)) await queryClient.invalidateQueries({ queryKey: queryKeys.doc(docId) })
+      throw error
     }
+    // A replayed or late answer can be older than the page read since.
+    queryClient.setQueryData<DocPage>(queryKeys.doc(docId), (old) => (old && old.revisionNo > restored.revisionNo ? old : restored))
+    if (restored.revisionNo === expectedRevision) return 'same'
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.docVersions(docId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.all.docReferences }),
+    ])
+    const kept = restored.keptVersionNo == null ? null : { kept: String(restored.keptVersionNo), keptTo: koreanParticle(String(restored.keptVersionNo), 'direction') }
+    if ('recordId' in source) {
+      notify({ message: kept ? t('docs.history.recordRestoredKept', { when: source.name, ...kept }) : t('docs.history.recordRestored', { when: source.name }) })
+    } else {
+      const version = { no: String(source.versionNo), object: koreanParticle(String(source.versionNo), 'object') }
+      notify({ message: kept ? t('docs.history.restoredKept', { ...version, ...kept }) : t('docs.history.restored', version) })
+    }
+    return 'done'
   }
 
   /**
@@ -79,11 +94,11 @@ export function useDocActions(workspaceId: string, docId: string, page: DocPage 
     try {
       const saved = await api.updateDoc(docId, { fullWidth: next })
       setWide(saved.fullWidth === true)
-    } catch {
+    } catch (error) {
       // What is really stored, not a guess: ask, and fall back to the value from before when that fails too.
       const stored = await api.getDoc(docId).then((fresh) => fresh.fullWidth === true, () => before)
       setWide(stored)
-      notify({ message: t('docs.layout.error') })
+      notify({ message: t(noAnswer(error) ? 'lost.done' : 'docs.layout.error') })
     } finally {
       setLayoutBusy(false)
     }
@@ -105,7 +120,10 @@ export function useDocActions(workspaceId: string, docId: string, page: DocPage 
       else if (isApiError(error) && error.status === 409) {
         setNotice(t('docs.version.conflict'))
         void queryClient.invalidateQueries({ queryKey: queryKeys.doc(docId) })
-      } else setNotice(t('docs.version.error'))
+      } else {
+        if (noAnswer(error)) void queryClient.invalidateQueries({ queryKey: queryKeys.docVersions(docId) })
+        setNotice(t(noAnswer(error) ? 'lost.done' : 'docs.version.error'))
+      }
     } finally {
       setVersioning(false)
     }

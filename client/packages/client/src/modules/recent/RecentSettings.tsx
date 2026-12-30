@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { RecentVisitRetention } from '@penfii/contracts'
 import { api } from '../../api'
@@ -8,6 +8,7 @@ import '../../pages/settingsActions.css'
 import { useClearVisits } from './useClearVisits'
 import { useRecentSettings } from './useRecentSettings'
 import { QueryError, lostRead } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const RETENTIONS: RecentVisitRetention[] = [7, 30, 90]
 
@@ -21,16 +22,20 @@ export function RecentSettings({ workspaceId }: { workspaceId: string }) {
   const { settings, change } = useRecentSettings(workspaceId)
   const { clear, dialog: clearDialog } = useClearVisits(workspaceId)
   const { confirm, dialog: confirmDialog } = useConfirm()
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'lost.done' | 'recentSettings.saveFailed'>(false)
   const [lengthened, setLengthened] = useState(false)
+  /** The number of the latest choice on this page, a retention or clearing: a count read for an earlier one asks nothing any more. */
+  const latestChoice = useRef(0)
   const current = settings.data
 
   function save(body: { enabled?: boolean; retentionDays?: RecentVisitRetention }) {
     setFailed(false)
-    change.mutate(body, { onError: () => setFailed(true) })
+    change.mutate(body, { onError: (error) => setFailed(noAnswer(error) ? 'lost.done' : 'recentSettings.saveFailed') })
   }
 
   async function chooseRetention(days: RecentVisitRetention) {
+    // A later choice drops the count still being read for this one: no question about a choice that was left (PFI-359).
+    const choice = ++latestChoice.current
     if (!current || days === current.retentionDays) return
     setLengthened(false)
     if (days > current.retentionDays) {
@@ -42,9 +47,10 @@ export function RecentSettings({ workspaceId }: { workspaceId: string }) {
     try {
       count = (await api.previewRecentVisitRetention(workspaceId, days)).count
     } catch {
-      setFailed(true)
+      if (choice === latestChoice.current) setFailed('recentSettings.saveFailed')
       return
     }
+    if (choice !== latestChoice.current) return
     const ok = await confirm({
       title: t('recentSettings.shortenTitle'),
       body: count > 0 ? t('recentSettings.shortenBody', { days: String(days), count: count }) : t('recentSettings.shortenBodyNone', { days: String(days) }),
@@ -81,11 +87,11 @@ export function RecentSettings({ workspaceId }: { workspaceId: string }) {
           ))}
           <p className="hint">{lengthened ? t('recentSettings.lengthenHint') : t('recentSettings.retentionHint')}</p>
         </fieldset>
-        {failed ? <p className="board-error" role="alert">{t('recentSettings.saveFailed')}</p> : null}
+        {failed ? <p className="board-error" role="alert">{t(failed)}</p> : null}
         <p className="hint" aria-live="polite">{t('recentSettings.count', { count: current.count, max: String(current.maxCount) })}</p>
         <div className="row-actions">
           <Link className="btn btn-secondary" to={`/w/${workspaceId}/recent`}>{t('recentSettings.openList')}</Link>
-          <Button type="button" variant="danger" onClick={() => void clear()}>{t('recentSettings.clearAll')}</Button>
+          <Button type="button" variant="danger" onClick={() => { latestChoice.current += 1; void clear() }}>{t('recentSettings.clearAll')}</Button>
         </div>
       </section>
       {clearDialog}

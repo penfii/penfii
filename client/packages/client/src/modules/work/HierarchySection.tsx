@@ -94,14 +94,14 @@ export function HierarchySection({
               <button type="button" className="hierarchy-link" aria-label={t('work.hierarchy.open', { key: ancestor.key })} onClick={() => onOpen(ancestor.id)}>
                 <span className={`kind-chip kind-${ancestor.hierarchyKind.toLowerCase()}`}>{t(`work.kind.${ancestor.hierarchyKind}`)}</span>
                 <small className="ticket-key">{ancestor.key}</small>
-                <span className="hierarchy-title">{ancestor.title}</span>
+                <span className="hierarchy-title" title={ancestor.title}>{ancestor.title}</span>
               </button>
             </li>
           ))}
           <li className="current" style={{ ['--depth' as string]: chain.length }} aria-current="true">
             <span className={`kind-chip kind-${kind.toLowerCase()}`}>{t(`work.kind.${kind}`)}</span>
             <small className="ticket-key">{ticket.key}</small>
-            <span className="hierarchy-title">{ticket.title}</span>
+            <span className="hierarchy-title" title={ticket.title}>{ticket.title}</span>
           </li>
         </ol>
       ) : null}

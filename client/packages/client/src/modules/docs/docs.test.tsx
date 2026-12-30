@@ -4,7 +4,7 @@ import type { ReactElement } from 'react'
 import { RouterProvider, createMemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
-import type { DocNode, DocPage, DocVersion } from '@penfii/contracts'
+import type { DocNode, DocPage } from '@penfii/contracts'
 
 const api = vi.hoisted(() => ({
   getDocTree: vi.fn(), createDoc: vi.fn(), updateDoc: vi.fn(), moveDoc: vi.fn(), deleteDoc: vi.fn(), getDoc: vi.fn(),
@@ -38,10 +38,6 @@ const page = (over: Partial<DocPage> = {}): DocPage => ({
   id: 'p1', workspaceId: 'w', projectId: null, parentId: null, title: '회의록', visibility: 'WORKSPACE', scopeProjectId: null, scopeTeamId: null, position: 1,
   contentMd: '', revisionNo: 3, latestVersionNo: 2, hasUnversionedChanges: true, materializedAt: '', updatedAt: '', updatedBy: null, createdBy: 'u1',
   liveEditing: false, myRole: 'MANAGER', rights: { edit: true, manage: true }, ...over,
-})
-const version = (over: Partial<DocVersion> = {}): DocVersion => ({
-  versionNo: 1, title: '첫 제목', sourceRevisionNo: 1, createdBy: 'u1', createdByName: 'Alice', createdAt: '2026-10-20T00:00:00Z', isCurrent: false,
-  via: null, contentMd: 'old', ...over,
 })
 
 function mount(ui: ReactElement, path = '/w/w/docs') {
@@ -82,7 +78,7 @@ describe('A page made inside a Project starts shared with that Project (M42)', (
     expect((within(dialog).getByRole('radio', { name: '프로젝트' }) as HTMLInputElement).checked).toBe(true)
     fireEvent.change(within(dialog).getByLabelText('제목'), { target: { value: '계획' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
-    await waitFor(() => expect(api.createDoc).toHaveBeenCalledWith('w', expect.objectContaining({ title: '계획', visibility: 'PROJECT', scopeProjectId: 'p' })))
+    await waitFor(() => expect(api.createDoc).toHaveBeenCalledWith('w', expect.objectContaining({ title: '계획', visibility: 'PROJECT', scopeProjectId: 'p' }), expect.any(String)))
   })
 
   it('picks "프로젝트" for a subpage of a page shared with a Project, and keeps "작업공간 전체" for a workspace page', async () => {
@@ -271,7 +267,7 @@ describe('Doc tree', () => {
     fireEvent.change(screen.getByLabelText('제목'), { target: { value: ' 주간 회의 ' } })
     fireEvent.click(create)
     await waitFor(() => expect(selected).toEqual(['new']))
-    expect(api.createDoc).toHaveBeenCalledWith('w', expect.objectContaining({ title: '주간 회의', visibility: 'WORKSPACE' }))
+    expect(api.createDoc).toHaveBeenCalledWith('w', expect.objectContaining({ title: '주간 회의', visibility: 'WORKSPACE' }), expect.any(String))
 
     api.moveDoc.mockRejectedValue(new ApiError(422, 'doc_cycle', 'cycle'))
     api.previewMoveDoc.mockResolvedValue({ ok: true, plan: { pages: 1, fromProjectId: null, toProjectId: null, changesProject: false, newParentId: null } })
@@ -713,7 +709,7 @@ describe('Doc page', () => {
     localStorage.removeItem(`${key}:me`)
     localStorage.setItem(key, JSON.stringify({ ...kept, baseRevision: 2 }))
     mount(<DocPageView workspaceId="w" docId="p1" />)
-    const stale = (await screen.findByText(/그 뒤에 다른 사람이 문서를 저장했습니다/)).closest('.doc-banner') as HTMLElement
+    const stale = (await screen.findByText(/그 뒤에 문서가 저장되었습니다/)).closest('.doc-banner') as HTMLElement
     fireEvent.click(within(stale).getByRole('button', { name: '편집 버리기' }))
     await waitFor(() => expect(screen.queryByText(/저장하지 않은 편집이 남아 있습니다/)).toBeNull())
     expect(Object.keys(localStorage).filter((name) => name.startsWith(key))).toEqual([])
@@ -1126,9 +1122,9 @@ describe('Doc page', () => {
     fireEvent.click(save)
     expect(await screen.findByText('저장 중…')).toBeTruthy()
     await act(async () => { release() })
-    expect(await screen.findByText('저장하지 못함')).toBeTruthy()
-    // The failure stays, the draft is still here, and the button now says what it does.
-    expect(screen.getByRole('alert').textContent).toBe('저장하지 못함')
+    // No answer: not claimed as not saved. It stays, the draft is still here, and the button now says what it does.
+    expect(await screen.findByText('답이 없어 저장되었는지 알 수 없음')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toBe('답이 없어 저장되었는지 알 수 없음')
     fail = false
     fireEvent.click(screen.getByRole('button', { name: '다시 저장' }))
     await act(async () => { release() })
@@ -1178,8 +1174,8 @@ describe('Doc page', () => {
     void router.navigate('/elsewhere')
     fireEvent.click(await screen.findByRole('button', { name: '저장하고 이동' }))
     await waitFor(() => expect(api.saveDoc).toHaveBeenCalledTimes(1))
-    // The save failed: still here, the failure is shown.
-    expect(await screen.findByText('저장하지 못함')).toBeTruthy()
+    // The save got no answer: still here, and it is said.
+    expect(await screen.findByText('답이 없어 저장되었는지 알 수 없음')).toBeTruthy()
     // The failure text and the answer to the held navigation (reset, which closes the question) are two steps of the
     // same click, and the text can be there first. The second navigation starts only once the first was answered:
     // otherwise it meets the question of the first one, still open, and its click would answer that one.
@@ -1248,57 +1244,6 @@ describe('Doc page', () => {
     expect(await screen.findByText('마지막 버전 이후 저장된 변경이 없습니다')).toBeTruthy()
   })
 
-  it('History lists only created Versions; Restore asks, then the server puts the Version back as a new revision', async () => {
-    api.getDoc.mockResolvedValue(page())
-    api.getDocVersions.mockResolvedValue({ items: [{ ...version({ versionNo: 2, title: '둘째', via: 'Codex' }), isCurrent: false }, version()], nextBefore: null })
-    api.restoreDocVersion.mockResolvedValue({ ...page({ title: '첫 제목', contentMd: 'old', revisionNo: 4 }), restoredVersionNo: 1, keptVersionNo: 3 })
-    mount(<DocPageView workspaceId="w" docId="p1" />)
-    fireEvent.click(await screen.findByRole('button', { name: '기록' }))
-    expect(await screen.findByText('버전 2')).toBeTruthy()
-    expect(screen.getByText('버전 1')).toBeTruthy()
-    // The app that made a Version follows the person's name; a Version made without one says nothing.
-    expect(screen.getAllByText(/앱을 통해/).map((chip) => chip.textContent)).toEqual(['Codex 앱을 통해'])
-    fireEvent.click(screen.getAllByRole('button', { name: '복원' }).at(-1)!)
-    // Nothing is sent before the person confirms, and no draft is opened: the server does the restore.
-    expect(await screen.findByText(/버전 1을\(를\) 지금 복원할까요/)).toBeTruthy()
-    expect(api.restoreDocVersion).not.toHaveBeenCalled()
-    expect(api.getDocVersion).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: '복원' }))
-    await waitFor(() => expect(api.restoreDocVersion).toHaveBeenCalledWith('p1', 1, 3))
-    expect(api.saveDoc).not.toHaveBeenCalled()
-    expect(api.createDocVersion).not.toHaveBeenCalled()
-    expect(screen.queryByRole('textbox', { name: '문서 본문' })).toBeNull()
-  })
-
-  it('a Restore answered 409 reloads the page and says so; it never opens an editor with the Version text', async () => {
-    api.getDoc.mockResolvedValue(page())
-    api.getDocVersions.mockResolvedValue({ items: [version()], nextBefore: null })
-    api.restoreDocVersion.mockRejectedValue(new ApiError(409, 'version_conflict', 'stale'))
-    mount(<DocPageView workspaceId="w" docId="p1" />)
-    fireEvent.click(await screen.findByRole('button', { name: '기록' }))
-    fireEvent.click(await screen.findByRole('button', { name: '복원' }))
-    fireEvent.click(await screen.findByRole('button', { name: '복원' }))
-    await waitFor(() => expect(api.restoreDocVersion).toHaveBeenCalled())
-    await waitFor(() => expect(api.getDoc.mock.calls.length).toBeGreaterThan(1))
-    expect(screen.queryByRole('textbox', { name: '문서 본문' })).toBeNull()
-  })
-
-  it('follows a heading link inside a Version preview to that Version\'s own heading', async () => {
-    api.getDoc.mockResolvedValue(page({ contentMd: '## 세부 사항\n' }))
-    api.getDocVersions.mockResolvedValue({ items: [version()], nextBefore: null })
-    api.getDocVersion.mockResolvedValue(version({ contentMd: '[아래로](#끝)\n\n## 끝\n' }))
-    mount(<DocPageView workspaceId="w" docId="p1" />)
-    fireEvent.click(await screen.findByRole('button', { name: '기록' }))
-    fireEvent.click(await screen.findByRole('button', { name: '보기' }))
-    const link = await screen.findByRole('link', { name: '아래로' })
-    const target = document.getElementById('version-p1-1-끝')!
-    expect(target).not.toBeNull()
-    const scroll = vi.fn()
-    target.scrollIntoView = scroll
-    fireEvent.click(link)
-    expect(scroll).toHaveBeenCalled()
-  })
-
   it('posts a comment with a neutral Markdown link for the mentioned person', async () => {
     api.getDoc.mockResolvedValue(page())
     api.searchDirectory.mockResolvedValue({ query: 'b', results: [{ type: 'person', id: '10000000-0000-4000-8000-000000000002', title: 'Bob Lee', subtitle: '', person: { id: '10000000-0000-4000-8000-000000000002', displayName: 'Bob Lee', username: null, email: '', organizationId: 'o', organizationName: 'Acme', affiliation: [] } }] })
@@ -1312,7 +1257,7 @@ describe('Doc page', () => {
     fireEvent.change(box, { target: { value: (box as HTMLTextAreaElement).value + '확인 부탁' } })
     fireEvent.click(screen.getByRole('button', { name: '댓글 달기' }))
     await waitFor(() => expect(api.createDocComment).toHaveBeenCalled())
-    expect(api.createDocComment).toHaveBeenCalledWith('p1', '[@](penfii:user/10000000-0000-4000-8000-000000000002) 확인 부탁', [])
+    expect(api.createDocComment).toHaveBeenCalledWith('p1', '[@](penfii:user/10000000-0000-4000-8000-000000000002) 확인 부탁', [], expect.any(String))
   })
 
   it('holds back a new or edited comment over the server\'s size limit and says how large it is', async () => {

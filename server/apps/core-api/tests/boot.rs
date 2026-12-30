@@ -2,6 +2,7 @@
 //! down in.
 
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::MetadataExt;
 use std::process::{Child, Command, Stdio};
 
 use sqlx::PgPool;
@@ -96,6 +97,8 @@ async fn it_comes_up_in_order_and_on_sigterm_goes_down_in_order(pool: PgPool) {
             break;
         }
     }
+    // The kernel gives the files of a process that must not be dumped to root (as root there is nothing to see).
+    let environment = std::fs::metadata(format!("/proc/{}/environ", child.id())).unwrap();
     wait_until_sigterm_is_caught(&child);
     let signalled = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
@@ -115,6 +118,7 @@ async fn it_comes_up_in_order_and_on_sigterm_goes_down_in_order(pool: PgPool) {
         .read_to_string(&mut errors)
         .unwrap();
     assert!(status.success(), "{status}:\n{said}{errors}");
+    assert_eq!(environment.uid(), 0, "its memory could be dumped");
 
     assert_in_order(
         &said,

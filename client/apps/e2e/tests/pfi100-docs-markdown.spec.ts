@@ -80,15 +80,15 @@ test.describe('PFI-100 Docs on Markdown', () => {
     expect((await api.doc(doc.id)).contentMd).toBe('second body\n')
 
     await page.getByRole('button', { name: 'History' }).click()
-    await page.getByRole('button', { name: 'View' }).first().click()
-    await expect(page.locator('.doc-history-preview')).toContainText('first body')
-    await page.getByRole('button', { name: 'Restore' }).click()
-    // Restore asks first, then the server makes the new revision: no draft is opened and no Save is needed.
     const dialog = page.getByRole('dialog')
-    await expect(dialog).toContainText('Restore Version 1 now?')
+    await dialog.getByRole('button', { name: /^Version 1/ }).click()
+    await expect(dialog.locator('.hview-text')).toContainText('first body')
+    await dialog.getByRole('button', { name: 'Restore this version…' }).click()
+    // Restore shows the change first, then the server makes the new revision: no draft is opened and no Save is needed.
+    await expect(dialog).toContainText('Restoring version 1 changes this')
     expect((await api.doc(doc.id)).contentMd).toBe('second body\n')
     const restored = page.waitForResponse((answer) => answer.request().method() === 'POST' && new URL(answer.url()).pathname === `/v1/docs/${doc.id}/versions/1/restore`)
-    await dialog.getByRole('button', { name: 'Restore', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Restore version 1' }).click()
     const answer = await (await restored).json() as { revisionNo: number; keptVersionNo: number | null; restoredVersionNo: number }
     expect(answer).toMatchObject({ revisionNo: doc.revisionNo + 2, restoredVersionNo: 1, keptVersionNo: 2 })
     await expect(page.getByRole('textbox', { name: 'Document body' })).toHaveCount(0)

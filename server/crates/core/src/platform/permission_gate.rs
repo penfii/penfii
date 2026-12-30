@@ -9,6 +9,9 @@ pub enum ChangeOf {
     Project(uuid::Uuid),
     /// A channel or a DM (they share ids with their conversation).
     Conversation(uuid::Uuid),
+    /// A Doc page.
+    Doc(uuid::Uuid),
+    Webhook(uuid::Uuid),
     Team(uuid::Uuid),
     Ticket(uuid::Uuid),
     Group(uuid::Uuid),
@@ -36,6 +39,75 @@ pub async fn permission_change_gate(
     access_changed(conn, workspace).await
 }
 
+/// PFI-334: the lock of a command that changes roles, members, grants, Team links, visibility or sharing, or makes an
+/// invitation or a webhook. Such commands of a Workspace run one at a time: each takes this **before it checks the caller's
+/// rights**, so the check sees every change that could take them away. It takes the gate first (gate, then this lock, then
+/// rows: the order of contract K5) and counts no access change; the triggers do when a row is written. Inside an
+/// Automation step it does nothing: the step holds the gate exclusively, which already excludes every such command.
+///
+/// `actor` is the person asking (`None`: the operator's `admin-cli`). Their account is read again here: it was looked
+/// at when the request came in, and disabling it writes no role or membership row a later check would read.
+///
+/// Which commands take it is listed in the test `permission_commands_queue_before_they_check`.
+pub async fn permission_admin_lock(
+    conn: &mut sqlx::PgConnection,
+    of: ChangeOf,
+    actor: Option<uuid::Uuid>,
+) -> Result<(), crate::CoreError> {
+    let Some(workspace) = change_workspace(conn, of).await? else {
+        return Ok(());
+    };
+    if in_automation_step() {
+        return Ok(());
+    }
+    take_gate_shared(conn, workspace).await?;
+    crate::locks::permission_change(&mut *conn, workspace).await?;
+    if let Some(actor) = actor {
+        let disabled: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM penfii.users WHERE id = $1 AND disabled_at IS NOT NULL)",
+        )
+        .bind(actor)
+        .fetch_one(&mut *conn)
+        .await?;
+        if disabled {
+            return Err(crate::CoreError::forbidden("the account is disabled"));
+        }
+    }
+    Ok(())
+}
+
+/// [`permission_admin_lock`] for a command that also counts an access change, as [`permission_change_gate`] does.
+pub async fn permission_admin_gate(
+    conn: &mut sqlx::PgConnection,
+    of: ChangeOf,
+    actor: Option<uuid::Uuid>,
+) -> Result<(), crate::CoreError> {
+    permission_change_gate(conn, of).await?;
+    permission_admin_lock(conn, of, actor).await
+}
+
+/// [`permission_admin_gate`] for every Workspace the account `user_id` is a member of: disabling or enabling an account
+/// changes what it may do in all of them. `asked_from` is the Workspace the command came through. All in id order, so two
+/// such commands cannot wait for each other.
+pub(crate) async fn permission_admin_gate_of_account(
+    conn: &mut sqlx::PgConnection,
+    user_id: uuid::Uuid,
+    asked_from: uuid::Uuid,
+    actor: Option<uuid::Uuid>,
+) -> Result<(), crate::CoreError> {
+    let workspaces: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT workspace_id FROM penfii.workspace_members WHERE user_id = $1 UNION SELECT $2 ORDER BY 1",
+    )
+    .bind(user_id)
+    .bind(asked_from)
+    .fetch_all(&mut *conn)
+    .await?;
+    for workspace in workspaces {
+        permission_admin_gate(conn, ChangeOf::Workspace(workspace), actor).await?;
+    }
+    Ok(())
+}
+
 /// The lock of [`permission_change_gate`], in the same place and order, **without** counting an access change. For a command
 /// that may turn out to change nothing that decides access (an edit of a channel's description): it takes the gate first,
 /// as every change does, and the row triggers of migration 0009 count the change when a column that decides access is
@@ -55,10 +127,7 @@ async fn take_gate_shared(
     workspace: uuid::Uuid,
 ) -> Result<(), crate::CoreError> {
     if !in_automation_step() {
-        sqlx::query("SELECT pg_advisory_xact_lock_shared(penfii.permission_gate_key($1))")
-            .bind(workspace)
-            .execute(&mut *conn)
-            .await?;
+        crate::locks::gate_shared(&mut *conn, workspace).await?;
     }
     Ok(())
 }
@@ -73,6 +142,11 @@ async fn change_workspace(
         ChangeOf::Project(id) => ("SELECT workspace_id FROM penfii.projects WHERE id=$1", id),
         ChangeOf::Conversation(id) => (
             "SELECT workspace_id FROM penfii.conversations WHERE id=$1",
+            id,
+        ),
+        ChangeOf::Doc(id) => ("SELECT workspace_id FROM penfii.doc_pages WHERE id=$1", id),
+        ChangeOf::Webhook(id) => (
+            "SELECT c.workspace_id FROM penfii.webhooks w JOIN penfii.conversations c ON c.id = w.channel_id WHERE w.id=$1",
             id,
         ),
         ChangeOf::Team(id) => ("SELECT workspace_id FROM penfii.teams WHERE id=$1", id),
@@ -110,11 +184,11 @@ pub async fn access_changed(
 /// counters of every Workspace the person is a member of. Opaque and only ever compared for equality; a version that has
 /// been left is never reached again.
 pub async fn access_version(
-    pool: &sqlx::PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     user_id: uuid::Uuid,
 ) -> Result<String, crate::CoreError> {
     Ok(sqlx::query_scalar("SELECT penfii.user_access_version($1)")
         .bind(user_id)
-        .fetch_one(pool)
+        .fetch_one(executor)
         .await?)
 }

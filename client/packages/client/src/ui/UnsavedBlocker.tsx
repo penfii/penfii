@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18nProvider'
 import type { MessageKey } from '../i18n/messages'
 import { useOpenEdit } from '../app/openEdits'
 import { sessionIsOver } from '../app/userBoundary'
+import { dropHistory } from './historyParams'
 
 /** The words of the question. The default is the Wiki's; another screen names its own keys. */
 export type UnsavedCopy = { title: MessageKey; body: MessageKey; keep: MessageKey; leave: MessageKey; saveAndLeave: MessageKey }
@@ -49,7 +50,13 @@ type BlockerProps = {
   kept?: boolean
 }
 
-const changesPage = (current: Location, next: Location) => current.pathname !== next.pathname || current.search !== next.search
+/** A history window opened over the screen is in the address, and leaves nothing under it (PFI-347). */
+const pageSearch = (search: string) => {
+  const params = new URLSearchParams(search)
+  dropHistory(params)
+  return params.toString()
+}
+const changesPage = (current: Location, next: Location) => current.pathname !== next.pathname || pageSearch(current.search) !== pageSearch(next.search)
 
 function Blocker({ active, onSave, copy = DOCS_COPY, leaves = changesPage, onLeave, leaveTone = 'primary', kept = false, onAsking }: BlockerProps & { onAsking: (asking: boolean) => void }) {
   const { t } = useI18n()

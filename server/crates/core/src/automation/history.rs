@@ -385,6 +385,22 @@ pub async fn get_run(
     })
 }
 
+/// The runs that ended as SUCCEEDED or PARTIAL with fewer steps recorded than the branches they matched have
+/// actions: up to 0.7.2 an interrupted run could end without the rest of its steps (PFI-309). Only the runs still
+/// kept can be counted; nothing is run again.
+pub async fn count_runs_missing_steps(pool: &PgPool) -> Result<i64, CoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.automation_runs r
+         JOIN penfii.automation_rule_versions v ON v.id=r.version_id
+         WHERE r.state IN ('SUCCEEDED','PARTIAL') AND jsonb_typeof(r.condition_result)='array'
+           AND (SELECT count(*) FROM penfii.automation_run_steps s WHERE s.run_id=r.id) <
+               (SELECT coalesce(sum(jsonb_array_length(v.definition->'branches'->((c->>'branch')::int)->'actions')),0)
+                FROM jsonb_array_elements(r.condition_result) c WHERE c->>'matched'='true')",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Queues the run again. It continues from the first step that did not succeed; succeeded steps are never repeated,
 /// and a run whose last step is still marked RUNNING (outcome unknown) is refused until the runner has settled it.
 pub async fn retry_run(
@@ -437,6 +453,7 @@ pub async fn retry_run(
     )
     .await?;
     tx.commit().await?;
+    super::schedule::run_soon();
     get_run(pool, actor, run_id).await
 }
 

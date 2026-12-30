@@ -57,6 +57,19 @@ describe('channel webhooks', () => {
     expect(within(dialog).getAllByRole('button', { name: 'Close' }).length).toBeGreaterThanOrEqual(1)
   })
 
+  it('says what to look for when the answer to a new webhook is lost, and reads the list again', async () => {
+    create.mockRejectedValue(new TypeError('Failed to fetch'))
+    renderWebhooks()
+    fireEvent.click(screen.getByRole('button', { name: 'Manage webhooks' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'deploys' } })
+    fireEvent.change(screen.getByLabelText('Author name'), { target: { value: 'Deploy Bot' } })
+    const reads = list.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: 'Create webhook' }))
+    expect(await screen.findByText(/we do not know whether the webhook was made\. Look in the list/)).toBeTruthy()
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads))
+    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('deploys')
+  })
+
   it('shows a secret only until the person dismisses it', async () => {
     create.mockResolvedValue({
       secret: 'shown-once',

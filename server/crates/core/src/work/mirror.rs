@@ -748,14 +748,17 @@ pub(crate) async fn board_cards(
     project_id: Uuid,
     role: &str,
     with_description: bool,
+    only_status: Option<Uuid>,
 ) -> Result<HashMap<Uuid, Vec<MirrorCard>>, CoreError> {
     let rows = sqlx::query(
         "SELECT m.id,m.ticket_id,m.status_id,m.sort_key::text AS sort_key,m.version
          FROM penfii.ticket_mirrors m JOIN penfii.tickets t ON t.id=m.ticket_id
-         WHERE m.project_id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
+         WHERE m.project_id=$1 AND ($2::uuid IS NULL OR m.status_id=$2)
+           AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
          ORDER BY m.sort_key, m.ticket_id",
     )
     .bind(project_id)
+    .bind(only_status)
     .fetch_all(&mut *conn)
     .await?;
     if rows.is_empty() {
@@ -774,7 +777,7 @@ pub(crate) async fn board_cards(
     let ticket_rows = sqlx::query_as::<_, TicketRow>(&format!(
         "SELECT {columns} FROM {TICKET_FROM} WHERE t.id=ANY($1)"
     ))
-    .bind(&ids)
+    .bind(visible.iter().copied().collect::<Vec<_>>())
     .fetch_all(&mut *conn)
     .await?;
     let mut tickets: Vec<Ticket> = ticket_rows.into_iter().map(ticket).collect();

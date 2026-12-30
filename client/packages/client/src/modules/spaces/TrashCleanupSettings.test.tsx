@@ -117,7 +117,7 @@ describe('The automatic clean-up setting (PFI-195)', () => {
     await waitFor(() => expect(days().value).toBe('10'))
     expect(toggle().checked).toBe(true)
     fireEvent.click(save())
-    expect(await screen.findByText(/Could not save. What you entered is still here./)).toBeTruthy()
+    expect(await screen.findByText(/we do not know whether it was saved\. What you entered is still here/)).toBeTruthy()
     expect(api.setTrashSettings.mock.calls[1]?.[1]).toMatchObject({ spaceCleanupEnabled: true, spaceCleanupDays: 10, expectedVersion: 3 })
   })
 

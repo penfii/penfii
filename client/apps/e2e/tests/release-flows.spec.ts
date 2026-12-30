@@ -81,7 +81,7 @@ test.describe('invitation, password reset and recovery (e-mail)', () => {
     const dialog = page.getByRole('dialog', { name: 'Invite member' })
     await dialog.getByRole('textbox', { name: 'Email' }).fill(invitee.email)
     const created = page.waitForResponse((r) => r.request().method() === 'POST' && /\/v1\/workspaces\/[^/]+\/invitations$/.test(r.url()))
-    await dialog.getByRole('button', { name: 'Invite member' }).click()
+    await dialog.getByRole('button', { name: 'Invite', exact: true }).click()
     const token = ((await (await created).json()) as { inviteToken: string }).inviteToken
     let mailed = `/invite/${token}`
     if (linkExpected()) {

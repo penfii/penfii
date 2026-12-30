@@ -1,5 +1,7 @@
 /** Texts of the consent page. A catalog part (`consent`): loaded with the screen that draws these texts, not with the first screen. */
 export const consentScreenKo = {
+  'consent.policy.blocked': '{workspace}: 작업공간 정책으로 AI 앱(MCP) 접근이 막혀 있습니다.',
+  'consent.policy.readOnly': '{workspace}: 작업공간 정책으로 AI 앱은 읽기만 할 수 있습니다.',
   'consent.loadFailed': '요청을 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요.',
   'consent.retry': '다시 시도',
   'consent.title': '{client}이(가) Penfii에 연결하려고 합니다',

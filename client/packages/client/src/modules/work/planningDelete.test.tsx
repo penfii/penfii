@@ -166,7 +166,8 @@ describe('Deleting a Sprint', () => {
     fireEvent.click(within(card('Next Sprint')).getByRole('button', { name: 'Delete…' }))
     const box = await dialog()
     expect((within(box).getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(await within(box).findByRole('alert')).toBeTruthy()
+    // Nothing was being saved: the sentence is that of a read.
+    expect((await within(box).findByRole('alert')).textContent).toContain('Could not load the latest values. Please try again.')
     expect((within(box).getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(within(box).getByRole('button', { name: 'Try again' }))
     expect(await within(box).findByText('0 linked tickets')).toBeTruthy()

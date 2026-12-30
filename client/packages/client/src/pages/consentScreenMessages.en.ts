@@ -1,6 +1,8 @@
 import type { consentScreenKo } from './consentScreenMessages'
 
 export const consentScreenEn: Record<keyof typeof consentScreenKo, string> = {
+  'consent.policy.blocked': '{workspace}: AI app (MCP) access is blocked by workspace policy.',
+  'consent.policy.readOnly': '{workspace}: AI apps can only read, by workspace policy.',
   'consent.loadFailed': 'The request could not be loaded. Check your connection and try again.',
   'consent.retry': 'Try again',
   'consent.title': '{client} wants to connect to Penfii',

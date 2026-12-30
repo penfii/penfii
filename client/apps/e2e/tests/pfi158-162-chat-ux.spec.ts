@@ -189,7 +189,7 @@ test('the compact density puts the time, the author and the text on one line, an
   const { workspace, channel, tag } = await channelWith(request, 30)
   await logIn(page, accountA.email)
   await page.goto(`/w/${workspace}/settings/appearance`)
-  await page.getByRole('radio', { name: /Compact/ }).check()
+  await page.getByRole('group', { name: /Chat message layout|채팅 메시지 모양/ }).getByRole('radio', { name: /One line|한 줄/ }).check()
   await page.goto(`/w/${workspace}/c/${channel.conversationId}`)
   const row = page.locator('.message', { hasText: `message 30 ${tag}` })
   await expect(row).toHaveAttribute('data-density', 'compact')
@@ -201,7 +201,7 @@ test('the compact density puts the time, the author and the text on one line, an
   })
   expect(boxes).toEqual({ sameLine: true, timeLeft: true })
   await page.goto(`/w/${workspace}/settings/appearance`)
-  await page.getByRole('radio', { name: /Basic/ }).check()
+  await page.getByRole('group', { name: /Chat message layout|채팅 메시지 모양/ }).getByRole('radio', { name: /Default|기본/ }).check()
 })
 
 // ---- how a message link behaves around the app (PFI-158) ----

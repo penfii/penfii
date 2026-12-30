@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { TICKET_MIN, maxTicketWidth, MAIN_MIN, MAIN_VISIBLE_MIN, RAIL_WIDTH, clampWidth, dragSample, maxContextNav, maxThreadWidth, NAV_DEFAULT, NAV_MIN, THREAD_DEFAULT, THREAD_MIN, detailColumnWidth, defaultThreadWidth, countedThreadWidth, isSecondPress, NAV_EDGE_WIDTH, navRoom, navTrackWidth, paneRoom, shouldCollapseNav, THREAD_FIT_MIN, TICKET_DEFAULT } from './paneWidth'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest'
+import { TICKET_MIN, maxTicketWidth, MAIN_MIN, MAIN_VISIBLE_MIN, RAIL_WIDTH, clampWidth, dragSample, maxContextNav, maxThreadWidth, NAV_DEFAULT, NAV_MIN, THREAD_DEFAULT, THREAD_MIN, detailColumnWidth, defaultThreadWidth, countedThreadWidth, isSecondPress, NAV_EDGE_WIDTH, navRoom, navTrackWidth, paneRoom, shouldCollapseNav, railWidth, THREAD_FIT_MIN, TICKET_DEFAULT } from './paneWidth'
 
 describe('pane widths', () => {
   it('keeps a pane inside the room the window leaves', () => {
@@ -157,5 +158,24 @@ describe('context nav shown on a narrow desktop', () => {
     expect(shouldCollapseNav(1181, stored, detailColumnWidth(1181, 'ticket:1', TICKET_DEFAULT))).toBe(true)
     expect(shouldCollapseNav(1440, stored, detailColumnWidth(1440, 'ticket:1', TICKET_DEFAULT))).toBe(true)
     expect(navRoom(900, 0, 0)).toBe(maxContextNav(900, 0, 0))
+  })
+})
+
+describe('the rail at a larger text (PFI-352)', () => {
+  afterEach(() => { document.documentElement.style.fontSize = '' })
+
+  it('gives the other panes the room the drawn rail leaves and folds the sidebar by 76px all the same', () => {
+    expect(railWidth()).toBe(RAIL_WIDTH)
+    const folds = shouldCollapseNav(1280, 248, 240)
+    document.documentElement.style.fontSize = '32px'
+    // The collapsed sidebar's strip is 1.5rem and at least 24px, as the stylesheet draws it, and the panes get what it leaves.
+    expect(navTrackWidth(NAV_DEFAULT, true)).toBe(48)
+    expect(navTrackWidth(NAV_DEFAULT, false)).toBe(NAV_DEFAULT)
+    document.documentElement.style.fontSize = '14px'
+    expect(navTrackWidth(NAV_DEFAULT, true)).toBe(24)
+    document.documentElement.style.fontSize = '20.57px'
+    expect(railWidth()).toBeCloseTo(96.5, 0)
+    expect(maxThreadWidth(1280, 248, 0)).toBeCloseTo(1280 - 96.5 - 248 - MAIN_VISIBLE_MIN, 0)
+    expect(shouldCollapseNav(1280, 248, 240)).toBe(folds)
   })
 })

@@ -70,7 +70,7 @@ export function PushSettings() {
         </label>
       ) : null}
       {usable ? <p className="hint" role="status">{on ? t('push.state.on') : t('push.state.off')}</p> : null}
-      {push.failed ? <p className="board-error" role="alert">{t('push.error')}</p> : null}
+      {push.failed ? <p className="board-error" role="alert">{t(push.failed)}</p> : null}
       <p className="hint">{t('push.kinds')}</p>
       {push.devices.length > 0 ? (
         <>

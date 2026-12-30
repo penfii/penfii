@@ -6,8 +6,8 @@ import { FakeWebSocket, installFakeWebSocket } from '../../test/fakeWebSocket'
 import { acquireProjectLive, closeAllProjectLive } from './live'
 import { clearProjectGone } from './projectGone'
 import { noteWriteSent, noteWriteSettled } from '../../data/ownWrites'
-import { refreshTicket } from './refresh'
-import { BATCH_MS, handleProjectFrame, helloFor, newSyncState } from './projectSync'
+import { refreshTicket, refreshTicketChanges } from './refresh'
+import { BATCH_MS, BOARD_WAIT_MS, handleProjectFrame, helloFor, newSyncState, visitSyncState } from './projectSync'
 import { createQueryClient } from '../../data/queryClient'
 
 function spy() {
@@ -25,16 +25,16 @@ describe('applying the frames of a Project socket', () => {
   it('reads what the Project screens show once when the first connection is ready (a Sprint change in between has no record), and keeps the head as its position', () => {
     const { client, keys } = spy()
     const state = newSyncState()
-    expect(helloFor(state)).toEqual({ v: 1, type: 'hello', afterChangeSeq: 0 })
+    expect(helloFor(client, 'p', state)).toEqual({ v: 1, type: 'hello', afterChangeSeq: 0 })
     handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 7 })
     expect(keys()).toEqual([
       key(queryKeys.projectBoard('p')),
       key(queryKeys.projectPlanning('p')),
       key(queryKeys.projectSchedule('p')),
       key(queryKeys.projectCalendar('p')),
-      key(queryKeys.projectWorkflow('p')),
       // PFI-212: the counts of the Project page come from here, and it may be shown from the cache.
       key(queryKeys.projectStatusSummary('p')),
+      key(queryKeys.projectWorkflow('p')),
     ])
     expect(state.lastSeq).toBe(7)
   })
@@ -71,9 +71,10 @@ describe('applying the frames of a Project socket', () => {
     // A later connection continues from its position: the replay carries the changes, nothing is read as a whole.
     const later = spy()
     later.client.setQueryData(queryKeys.ticket('t1'), { id: 't1', projectId: 'p', parentId: null })
-    helloFor(state)
+    void helloFor(client, 'p', state)
     handleProjectFrame(later.client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 7 })
-    expect(later.keys()).toEqual([])
+    // Only what has no number in the feed (PFI-325): no Ticket and not the Board.
+    expect(later.keys()).toEqual([queryKeys.projectPlanning('p'), queryKeys.projectSchedule('p'), queryKeys.projectCalendar('p'), queryKeys.projectStatusSummary('p'), queryKeys.projectWorkflow('p')].map(key))
   })
 
   it('refreshes the Ticket a change names, moves its position forward, and ignores a change it already holds', () => {
@@ -125,6 +126,35 @@ describe('applying the frames of a Project socket', () => {
     expect(state.lastSeq).toBe(3)
   })
 
+  it('reads the plan at the next connection although a resync came on the one before', async () => {
+    const { client, keys, reset } = spy()
+    const state = newSyncState()
+    void helloFor(client, 'p', state)
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 7 })
+    handleProjectFrame(client, 'p', state, { type: 'project.resync_required', projectId: 'p' })
+    // The line drops and comes back: a Sprint changed meanwhile has no number, so no replay brings it.
+    void helloFor(client, 'p', state)
+    reset()
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 7 })
+    expect(keys().filter((read) => read === key(queryKeys.projectPlanning('p')))).toHaveLength(1)
+  })
+
+  it('does not let the held echo of an earlier connection stand for a resync of the new one', async () => {
+    const { client, keys, reset } = spy()
+    const state = newSyncState()
+    void helloFor(client, 'p', state)
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 7 })
+    noteWriteSent('w-held')
+    handleProjectFrame(client, 'p', state, { type: 'project.resync_required', projectId: 'p', writeId: 'w-held' })
+    void helloFor(client, 'p', state)
+    // Answered only now, on the next connection, before its ready.
+    noteWriteSettled('w-held')
+    await vi.advanceTimersByTimeAsync(0)
+    reset()
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 7 })
+    expect(keys().filter((read) => read === key(queryKeys.projectPlanning('p')))).toHaveLength(1)
+  })
+
   it('moves its position past the number a resync_required names, so the next change is no hole (PFI-145)', () => {
     const { client, keys, reset } = spy()
     const state = newSyncState()
@@ -157,17 +187,18 @@ describe('applying the frames of a Project socket', () => {
     const { client, keys, reset } = spy()
     const state = newSyncState()
     handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 0 })
-    helloFor(state)
+    void helloFor(client, 'p', state)
     reset()
     handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 4 })
-    expect(keys()).toContain(key(queryKeys.projectCalendar('p')))
+    // The labels are read only when the whole Project is.
+    expect(keys()).toContain(key(queryKeys.projectLabels('p')))
 
     const behind = newSyncState()
     handleProjectFrame(client, 'p', behind, { type: 'project.ready', projectId: 'p', headSeq: 10 })
-    helloFor(behind)
+    void helloFor(client, 'p', behind)
     reset()
     handleProjectFrame(client, 'p', behind, { type: 'project.ready', projectId: 'p', headSeq: 6 })
-    expect(keys()).toContain(key(queryKeys.projectCalendar('p')))
+    expect(keys()).toContain(key(queryKeys.projectLabels('p')))
     expect(behind.lastSeq).toBe(6)
   })
 
@@ -231,7 +262,7 @@ describe('the shared Project socket', () => {
     vi.advanceTimersByTime(BATCH_MS)
     expect(keys()).toContain(key(queryKeys.ticket('t1')))
     // Caught up from the feed: the whole Project was not read again.
-    expect(keys()).not.toContain(key(queryKeys.projectCalendar('p')))
+    expect(keys()).not.toContain(key(queryKeys.projectLabels('p')))
     release()
   })
 
@@ -357,5 +388,299 @@ describe('reading changes together', () => {
     invalidate.mockClear()
     vi.advanceTimersByTime(BATCH_MS)
     expect(invalidate).not.toHaveBeenCalled()
+  })
+})
+
+/** A Board the way a screen holds it: watched, answered by hand. */
+function watchedBoard(client: ReturnType<typeof createQueryClient>) {
+  const answers: Array<(board: object) => void> = []
+  const observer = new QueryObserver(client, { queryKey: queryKeys.projectBoard('p'), queryFn: () => new Promise<object>((resolve) => answers.push(resolve)) })
+  const stop = observer.subscribe(() => undefined)
+  return { answers, stop }
+}
+const board = (changeSeq: number | undefined, more: object = {}) => ({ projectId: 'p', workflowVersion: 1, columns: [], changeSeq, ...more })
+
+describe('PFI-325: reads when a Project is opened', () => {
+  let sockets: FakeWebSocket[]
+  beforeEach(() => {
+    vi.useFakeTimers()
+    sockets = installFakeWebSocket()
+  })
+  afterEach(() => {
+    closeAllProjectLive()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  async function opened(seq: number | undefined, order: 'board first' | 'socket first') {
+    const client = createQueryClient()
+    const held = watchedBoard(client)
+    const release = acquireProjectLive(client, 'p')
+    await vi.advanceTimersByTimeAsync(1)
+    const socket = sockets[0] as FakeWebSocket
+    if (order === 'board first') held.answers[0]!(board(seq))
+    await vi.advanceTimersByTimeAsync(0)
+    socket.open()
+    if (order === 'socket first') {
+      // Nothing is said while the Board is being read.
+      expect(socket.sent).toEqual([])
+      held.answers[0]!(board(seq))
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    return { client, held, socket, done: () => { release(); held.stop() } }
+  }
+
+  for (const order of ['board first', 'socket first'] as const) {
+    it(`asks from the number the Board says and reads the Board once (${order})`, async () => {
+      const { held, socket, done } = await opened(5, order)
+      expect(socket.sent).toEqual([{ v: 1, type: 'hello', afterChangeSeq: 5 }])
+      socket.receive({ type: 'project.ready', projectId: 'p', headSeq: 5 })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(held.answers).toHaveLength(1)
+      done()
+    })
+  }
+
+  it('stops waiting for the Board after ten seconds, and reads it once more only when its answer is older than the head', async () => {
+    for (const [answered, reads] of [[7, 1], [6, 2]] as const) {
+      sockets.length = 0
+      const client = createQueryClient()
+      const held = watchedBoard(client)
+      const release = acquireProjectLive(client, 'p')
+      await vi.advanceTimersByTimeAsync(1)
+      const socket = sockets[0] as FakeWebSocket
+      socket.open()
+      await vi.advanceTimersByTimeAsync(BOARD_WAIT_MS)
+      expect(socket.sent).toEqual([{ v: 1, type: 'hello', afterChangeSeq: 0 }])
+      socket.receive({ type: 'project.ready', projectId: 'p', headSeq: 7 })
+      held.answers[0]!(board(answered))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(held.answers).toHaveLength(reads)
+      release()
+      held.stop()
+      closeAllProjectLive()
+    }
+  })
+
+  it('reads the Board again for a server that says no number, as before', async () => {
+    const { held, socket, done } = await opened(undefined, 'socket first')
+    expect(socket.sent).toEqual([{ v: 1, type: 'hello', afterChangeSeq: 0 }])
+    socket.receive({ type: 'project.ready', projectId: 'p', headSeq: 5 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(held.answers).toHaveLength(2)
+    done()
+  })
+
+  it('reads the Board on ready when it has Mirrors, or when a State has changed since its cards were read', async () => {
+    const withMirror = createQueryClient()
+    withMirror.setQueryData(queryKeys.projectWorkflow('p'), { version: 1 })
+    const mirrored = watchedBoard(withMirror)
+    mirrored.answers[0]!(board(5, { columns: [{ id: 'c', tickets: [], mirrors: [{}] }] }))
+    await vi.advanceTimersByTimeAsync(0)
+    const state = newSyncState()
+    await helloFor(withMirror, 'p', state)
+    handleProjectFrame(withMirror, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 5 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mirrored.answers).toHaveLength(2)
+    mirrored.stop()
+
+    const renamed = createQueryClient()
+    const workflow = new QueryObserver(renamed, { queryKey: queryKeys.projectWorkflow('p'), queryFn: () => Promise.resolve({ version: 2 }) })
+    renamed.setQueryData(queryKeys.projectWorkflow('p'), { version: 1 })
+    const stop = workflow.subscribe(() => undefined)
+    const held = watchedBoard(renamed)
+    held.answers[0]!(board(5))
+    await vi.advanceTimersByTimeAsync(0)
+    const second = newSyncState()
+    await helloFor(renamed, 'p', second)
+    handleProjectFrame(renamed, 'p', second, { type: 'project.ready', projectId: 'p', headSeq: 5 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(held.answers).toHaveLength(2)
+    held.stop()
+    stop()
+  })
+
+  it('takes a first number above 1 for a hole when the Project had no change at the ready', () => {
+    const { client, keys, reset } = spy()
+    const state = newSyncState()
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 0 })
+    reset()
+    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 't1', changeSeq: 2, changeKind: 'ticket.created' })
+    expect(keys()).toContain(key(queryKeys.projectLabels('p')))
+  })
+
+  it('reads nothing for changes while the tab is hidden, and the Board once when it is seen', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const client = createQueryClient()
+    const held = watchedBoard(client)
+    held.answers[0]!(board(5))
+    await vi.advanceTimersByTimeAsync(0)
+    const state = newSyncState()
+    await helloFor(client, 'p', state)
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 5 })
+    await vi.advanceTimersByTimeAsync(0)
+    visibility.mockReturnValue('hidden')
+    for (let seq = 6; seq < 26; seq += 1) handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: `t${seq}`, changeSeq: seq, changeKind: 'ticket.updated' })
+    handleProjectFrame(client, 'p', state, { type: 'project.resync_required', projectId: 'p' })
+    await vi.advanceTimersByTimeAsync(BATCH_MS)
+    expect(held.answers).toHaveLength(1)
+    expect(state.lastSeq).toBe(25)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(held.answers).toHaveLength(2)
+    held.stop()
+    visibility.mockRestore()
+  })
+
+  it('leaves the personal lists alone for a Ticket that is not on them', () => {
+    const { client, keys, reset } = spy()
+    client.setQueryData(queryKeys.favorites('w'), [{ targetId: 't9' }])
+    client.setQueryData(queryKeys.later('w', 'ACTIVE'), [{ targetId: 't1' }])
+    reset()
+    void refreshTicketChanges(client, 'p', [{ ticketId: 't1', kind: 'ticket.updated' }])
+    expect(keys()).not.toContain(key(queryKeys.all.favorites))
+    expect(keys()).toContain(key(queryKeys.all.later))
+    reset()
+    void refreshTicketChanges(client, 'p', [{ ticketId: 't9', kind: 'ticket.updated' }])
+    expect(keys()).toContain(key(queryKeys.all.favorites))
+    expect(keys()).not.toContain(key(queryKeys.all.later))
+  })
+})
+
+describe('PFI-325: a hidden tab, and a Board of an earlier visit', () => {
+  let client: ReturnType<typeof createQueryClient>
+  let stops: Array<() => void>
+  let wire: Array<{ answer: () => void; fail: () => void }>
+  let reads: string[]
+  let server: Record<string, unknown>
+  let visibility: { mockReturnValue: (value: DocumentVisibilityState) => unknown; mockRestore: () => void }
+  const settle = () => vi.advanceTimersByTimeAsync(0)
+  const boardKey = queryKeys.projectBoard('p')
+  const workflowKey = queryKeys.projectWorkflow('p')
+  const at = (changeSeq: number, mark: string, workflowVersion = 1) => ({ projectId: 'p', changeSeq, mark, workflowVersion, columns: [] })
+  const shown = () => (client.getQueryData(boardKey) as { mark: string }).mark
+  const change = (seq: number) => ({ type: 'project.ticket.change', projectId: 'p', ticketId: 't', changeKind: 'ticket.updated', changeSeq: seq })
+  const hide = () => visibility.mockReturnValue('hidden')
+  const see = async () => {
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+    await settle()
+  }
+  /** A query a screen holds: what it shows, answered by hand with what the server held when it was asked. */
+  function watch(name: string, queryKey: readonly unknown[], data: unknown) {
+    client.setQueryData(queryKey, data)
+    const queryFn = () => {
+      reads.push(name)
+      const answered = server[name]
+      return new Promise((resolve, reject) => wire.push({ answer: () => resolve(answered), fail: () => reject(new Error('down')) }))
+    }
+    stops.push(new QueryObserver(client, { queryKey, staleTime: Infinity, retry: false, refetchOnWindowFocus: false, queryFn }).subscribe(() => undefined))
+  }
+  async function drain() {
+    for (let n = 0; wire.length > 0 && n < 20; n += 1) {
+      wire.shift()!.answer()
+      await settle()
+    }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    client = createQueryClient()
+    client.mount()
+    stops = []
+    wire = []
+    reads = []
+    server = {}
+  })
+  afterEach(() => {
+    stops.forEach((stop) => stop())
+    client.unmount()
+    visibility.mockRestore()
+    vi.useRealTimers()
+  })
+
+  for (const answered of ['while hidden', 'after the tab is seen'] as const) {
+    for (const notice of ['a Ticket change', 'resync_required'] as const) {
+      it(`does not lose ${notice} to a read asked for before the tab was hidden and answered ${answered}`, async () => {
+        watch('board', boardKey, at(5, 'old'))
+        const state = { ...newSyncState(), lastSeq: 5, connectedBefore: true }
+        server.board = at(5, 'old')
+        void client.refetchQueries({ queryKey: boardKey })
+        await settle()
+        hide()
+        server.board = at(6, 'new')
+        handleProjectFrame(client, 'p', state, notice === 'resync_required' ? { type: 'project.resync_required', projectId: 'p', changeSeq: 6 } : change(6))
+        await vi.advanceTimersByTimeAsync(BATCH_MS)
+        if (answered === 'while hidden') await drain()
+        await see()
+        await drain()
+        expect(shown()).toBe('new')
+        expect(reads).toHaveLength(2)
+      })
+    }
+  }
+
+  it('takes frames that come twice, out of order or not at all while hidden with no read, and ends on one read of what the server holds', async () => {
+    watch('board', boardKey, at(5, 'old'))
+    const state = { ...newSyncState(), lastSeq: 5, connectedBefore: true }
+    hide()
+    server.board = at(10, 'new')
+    for (const seq of [6, 6, 7, 6, 10, 8]) handleProjectFrame(client, 'p', state, change(seq))
+    await vi.advanceTimersByTimeAsync(BATCH_MS)
+    expect(reads).toHaveLength(0)
+    await see()
+    await drain()
+    expect(shown()).toBe('new')
+    expect(reads).toEqual(['board'])
+  })
+
+  it('reads a Board of an earlier visit once at the first ready, though the feed shows nothing new (a Sprint renamed since)', async () => {
+    watch('board', boardKey, at(5, 'old name'))
+    server.board = at(5, 'new name')
+    const state = visitSyncState(client, 'p')
+    expect(await helloFor(client, 'p', state)).toMatchObject({ afterChangeSeq: 5 })
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 5 })
+    await settle()
+    await drain()
+    expect(reads).toEqual(['board'])
+    expect(shown()).toBe('new name')
+  })
+
+  for (const hidden of [false, true]) {
+    it(`reads the Board when a State was renamed while the ${hidden ? 'hidden' : 'visible'} tab was disconnected`, async () => {
+      watch('board', boardKey, at(5, 'old', 1))
+      watch('workflow', workflowKey, { version: 1 })
+      server = { board: at(5, 'new', 2), workflow: { version: 2 } }
+      const state = { ...newSyncState(), lastSeq: 5, connectedBefore: true }
+      await helloFor(client, 'p', state)
+      if (hidden) hide()
+      handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 5 })
+      await settle()
+      await drain()
+      if (hidden) expect(reads).toEqual([])
+      await see()
+      await drain()
+      expect(shown()).toBe('new')
+      expect(reads.filter((name) => name === 'board')).toHaveLength(1)
+    })
+  }
+
+  it('compares the workflow versions once a failed read of the workflow has worked', async () => {
+    watch('board', boardKey, at(5, 'old', 1))
+    watch('workflow', workflowKey, { version: 1 })
+    server = { board: at(5, 'new', 2), workflow: { version: 2 } }
+    const state = { ...newSyncState(), lastSeq: 5, connectedBefore: true }
+    await helloFor(client, 'p', state)
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 5 })
+    await settle()
+    wire.shift()!.fail()
+    await settle()
+    expect(reads).toEqual(['workflow'])
+    void client.refetchQueries({ queryKey: workflowKey })
+    await settle()
+    await drain()
+    expect(shown()).toBe('new')
   })
 })

@@ -87,6 +87,52 @@ pub async fn restore_version(
     expected_revision: i64,
     version_no: i32,
 ) -> Result<Value, CoreError> {
+    restore(
+        pool,
+        config,
+        actor,
+        page_id,
+        expected_revision,
+        Source::Version(version_no),
+    )
+    .await
+}
+
+/// Restores an automatic record (PFI-355): [`restore_version`] with the record's stored title and text, and the same
+/// rights, conflicts, kept Version and audit. The answer names `restoredRecordId`.
+pub async fn restore_record(
+    pool: &PgPool,
+    config: &KnowledgeConfig,
+    actor: Uuid,
+    page_id: Uuid,
+    expected_revision: i64,
+    record_id: Uuid,
+) -> Result<Value, CoreError> {
+    restore(
+        pool,
+        config,
+        actor,
+        page_id,
+        expected_revision,
+        Source::Record(record_id),
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Version(i32),
+    Record(Uuid),
+}
+
+async fn restore(
+    pool: &PgPool,
+    config: &KnowledgeConfig,
+    actor: Uuid,
+    page_id: Uuid,
+    expected_revision: i64,
+    source: Source,
+) -> Result<Value, CoreError> {
     let max = usize::try_from(config.doc_max_content_bytes).unwrap_or(usize::MAX);
     let mut tx = pool.begin().await?;
     let (workspace, rights) = lock_readable(&mut tx, actor, page_id).await?;
@@ -103,14 +149,29 @@ pub async fn restore_version(
     if revision != expected_revision {
         return Err(conflict(revision));
     }
-    let (title, candidate): (String, String) = sqlx::query_as(
-        "SELECT title, content_md FROM penfii.doc_versions WHERE page_id=$1 AND version_no=$2",
-    )
-    .bind(page_id)
-    .bind(version_no)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(CoreError::NotFound)?;
+    let stored: Option<(String, String)> = match source {
+        Source::Version(version_no) => sqlx::query_as(
+            "SELECT title, content_md FROM penfii.doc_versions WHERE page_id=$1 AND version_no=$2",
+        )
+        .bind(page_id)
+        .bind(version_no)
+        .fetch_optional(&mut *tx)
+        .await?,
+        Source::Record(record_id) => {
+            sqlx::query_as(
+                "SELECT title, content_md FROM penfii.live_doc_records WHERE page_id=$1 AND id=$2",
+            )
+            .bind(page_id)
+            .bind(record_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+    };
+    let (title, candidate) = stored.ok_or(CoreError::NotFound)?;
+    let (restored_key, restored, action) = match source {
+        Source::Version(number) => ("restoredVersionNo", json!(number), "doc.version_restored"),
+        Source::Record(id) => ("restoredRecordId", json!(id), "doc.record_restored"),
+    };
     let checked = crate::mdbody::check(
         &candidate,
         crate::mdbody::Rules {
@@ -124,7 +185,9 @@ pub async fn restore_version(
         // A file may be named only if it is attached to this page or kept by a Version of it.
         let attached: std::collections::HashSet<Uuid> = sqlx::query_scalar(
             "SELECT file_id FROM penfii.doc_page_files WHERE page_id=$1
-             UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1",
+             UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1
+             UNION SELECT f.file_id FROM penfii.doc_record_files f
+                   JOIN penfii.live_doc_records r ON r.id = f.record_id WHERE r.page_id=$1",
         )
         .bind(page_id)
         .fetch_all(&mut *tx)
@@ -138,6 +201,8 @@ pub async fn restore_version(
             ));
         }
         kept = freeze_if_new(&mut tx, workspace, actor, page_id, &old_title, &old_hash).await?;
+        // The Version holds what goes, so no record is made; the run of saves is the restorer's now.
+        super::records::before_change(&mut tx, page_id, actor, false).await?;
         let mut found = super::extracted_of(&checked.derived);
         // No new read path: a file reaches the page's readers through the page's own attachment row. The ones the page
         // already carries are re-marked as used; any other is attached only if the restorer may read it.
@@ -171,6 +236,14 @@ pub async fn restore_version(
         .bind(actor)
         .fetch_one(&mut *tx)
         .await?;
+        let mut facts = json!({"source": "restore", "editorIds": [actor], "keptVersionNo": kept});
+        facts[restored_key] = restored.clone();
+        let mut detail = json!({"fromRevisionNo": revision, "toRevisionNo": new_revision, "keptVersionNo": kept});
+        let detail_key = match source {
+            Source::Version(_) => "versionNo",
+            Source::Record(_) => "recordId",
+        };
+        detail[detail_key] = restored.clone();
         super::write::finish_write(
             &mut tx,
             config,
@@ -179,28 +252,23 @@ pub async fn restore_version(
             revision,
             &found,
             Some(actor),
-            saved_facts(
-                json!({"source": "restore", "editorIds": [actor], "restoredVersionNo": version_no,
-                       "keptVersionNo": kept}),
-                title != old_title,
-            ),
+            saved_facts(facts, title != old_title),
         )
         .await?;
         crate::audit::audit(
             &mut tx,
             workspace,
             Some(actor),
-            "doc.version_restored",
+            action,
             "DOC",
             page_id,
-            json!({"versionNo": version_no, "fromRevisionNo": revision,
-                   "toRevisionNo": new_revision, "keptVersionNo": kept}),
+            detail,
         )
         .await?;
     }
     let page = load_page(&mut tx, page_id).await?;
     let mut value = page_json(&mut tx, actor, page).await?;
-    value["restoredVersionNo"] = json!(version_no);
+    value[restored_key] = restored;
     value["keptVersionNo"] = json!(kept);
     tx.commit().await?;
     Ok(value)
@@ -238,13 +306,14 @@ async fn freeze_if_new(
         .fetch_one(&mut *tx)
         .await?;
     sqlx::query(
-        "INSERT INTO penfii.doc_versions(page_id,version_no,title,content_hash,source_revision_no,created_by,content_md)
-         SELECT id,$2,title,content_hash,revision_no,$3,content_md
+        "INSERT INTO penfii.doc_versions(page_id,version_no,title,content_hash,source_revision_no,created_by,content_md,via,origin)
+         SELECT id,$2,title,content_hash,revision_no,$3,content_md,$4,'beforeRestore'
          FROM penfii.doc_pages WHERE id=$1",
     )
     .bind(page_id)
     .bind(next)
     .bind(actor)
+    .bind(crate::origin::via())
     .execute(&mut *tx)
     .await?;
     // The files the Version names stay with the page while the Version exists.
@@ -308,7 +377,9 @@ async fn save_source(
     // kept by a Version of it (a Restore can bring such a file back).
     let attached: std::collections::HashSet<Uuid> = sqlx::query_scalar(
         "SELECT file_id FROM penfii.doc_page_files WHERE page_id=$1
-             UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1",
+             UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1
+             UNION SELECT f.file_id FROM penfii.doc_record_files f
+                   JOIN penfii.live_doc_records r ON r.id = f.record_id WHERE r.page_id=$1",
     )
     .bind(page_id)
     .fetch_all(&mut *tx)
@@ -341,6 +412,8 @@ async fn save_source(
     let found = super::extracted_of(&checked.derived);
     let hash = crate::markdown_migration::sha256_hex(&checked.text);
     if hash != old_hash || title != old_title {
+        // Before the write, whose tidying may remove a file the old text names.
+        super::records::before_change(&mut tx, page_id, actor, false).await?;
         let revision: i64 = sqlx::query_scalar(
             "UPDATE penfii.doc_pages
              SET content_md=$2, content_hash=$3, title=$4,
@@ -449,13 +522,14 @@ pub async fn create_version_keyed(
         None => 1,
     };
     sqlx::query(
-        "INSERT INTO penfii.doc_versions(page_id,version_no,title,content_hash,source_revision_no,created_by,content_md)
-         SELECT id,$2,title,content_hash,revision_no,$3,content_md
+        "INSERT INTO penfii.doc_versions(page_id,version_no,title,content_hash,source_revision_no,created_by,content_md,via,origin)
+         SELECT id,$2,title,content_hash,revision_no,$3,content_md,$4,'manual'
          FROM penfii.doc_pages WHERE id=$1",
     )
     .bind(page_id)
     .bind(next)
     .bind(actor)
+    .bind(crate::origin::via())
     .execute(&mut *tx)
     .await?;
     // The files the Version names stay with the page while the Version exists, so History can show
@@ -501,7 +575,7 @@ async fn version_json(
 ) -> Result<Value, CoreError> {
     let row = sqlx::query(
         "SELECT v.version_no, v.title, v.content_md, v.content_hash, v.source_revision_no, v.created_by,
-                v.created_at, u.display_name,
+                v.created_at, u.display_name, v.via, v.origin,
                 (v.content_hash = p.content_hash AND v.title = p.title) AS is_current
          FROM penfii.doc_versions v
          JOIN penfii.doc_pages p ON p.id = v.page_id
@@ -529,7 +603,7 @@ async fn version_json(
 }
 
 fn version_row(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
-    Ok(json!({
+    let mut value = json!({
         "versionNo": row.try_get::<i32, _>("version_no")?,
         "title": row.try_get::<String, _>("title")?,
         "sourceRevisionNo": row.try_get::<i64, _>("source_revision_no")?,
@@ -537,11 +611,17 @@ fn version_row(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
         "createdByName": row.try_get::<String, _>("display_name")?,
         "createdAt": time(row.try_get("created_at")?),
         "isCurrent": row.try_get::<bool, _>("is_current")?,
-    }))
+        "via": row.try_get::<Option<String>, _>("via")?,
+    });
+    // Left out for a Version made before it was recorded.
+    if let Some(origin) = row.try_get::<Option<String>, _>("origin")? {
+        value["origin"] = json!(origin);
+    }
+    Ok(value)
 }
 
-/// Says for each of a page's Versions which AI app made it (`via`, null without one): the app of the call that made
-/// its `doc.version_created` event.
+/// Fills `via` (the AI app that made a Version) where the row holds none: the app of the call that made its
+/// `doc.version_created` event, while that call is still logged.
 async fn add_via(
     conn: &mut sqlx::PgConnection,
     page_id: Uuid,
@@ -549,8 +629,12 @@ async fn add_via(
 ) -> Result<(), CoreError> {
     let numbers: Vec<i64> = versions
         .iter()
+        .filter(|v| v["via"].is_null())
         .filter_map(|v| v["versionNo"].as_i64())
         .collect();
+    if numbers.is_empty() {
+        return Ok(());
+    }
     let made: Vec<(i64, Uuid)> = sqlx::query_as(
         "SELECT (facts->>'versionNo')::bigint, command_id FROM penfii.domain_events
          WHERE target_id=$1 AND target_kind='DOC' AND event_kind='doc.version_created'
@@ -562,12 +646,14 @@ async fn add_via(
     .await?;
     let commands: Vec<Uuid> = made.iter().map(|(_, command)| *command).collect();
     let apps = crate::work::client_names(conn, &commands).await?;
-    for version in versions {
-        version["via"] = made
-            .iter()
-            .find(|(number, _)| version["versionNo"].as_i64() == Some(*number))
-            .and_then(|(_, command)| apps.get(command))
-            .map_or(Value::Null, |name| Value::String(name.clone()));
+    for (number, command) in made {
+        if let Some(name) = apps.get(&command)
+            && let Some(version) = versions
+                .iter_mut()
+                .find(|v| v["versionNo"].as_i64() == Some(number))
+        {
+            version["via"] = json!(name);
+        }
     }
     Ok(())
 }
@@ -587,7 +673,7 @@ pub async fn list_versions(
     let limit = crate::paging::clamp_limit(limit, DEFAULT_LIMIT, MAX_LIMIT);
     let rows = sqlx::query(
         "SELECT v.version_no, v.title, v.content_md, v.content_hash, v.source_revision_no, v.created_by,
-                v.created_at, u.display_name,
+                v.created_at, u.display_name, v.via, v.origin,
                 (v.content_hash = p.content_hash AND v.title = p.title) AS is_current
          FROM penfii.doc_versions v
          JOIN penfii.doc_pages p ON p.id = v.page_id

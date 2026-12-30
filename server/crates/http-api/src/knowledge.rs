@@ -49,6 +49,15 @@ pub(crate) fn routes() -> Router<AppState> {
             "/v1/docs/{id}/versions/{versionNo}/restore",
             post(restore_doc_version),
         )
+        .route("/v1/docs/{id}/records", get(list_doc_records))
+        .route(
+            "/v1/docs/{id}/records/{recordId}",
+            get(get_doc_record).delete(delete_doc_record),
+        )
+        .route(
+            "/v1/docs/{id}/records/{recordId}/restore",
+            post(restore_doc_record),
+        )
         .route("/v1/docs/{id}/move", post(move_doc))
         .route("/v1/docs/{id}/move-preview", post(preview_move_doc))
         .route("/v1/docs/{id}/delete-preview", get(delete_doc_preview))
@@ -328,6 +337,61 @@ async fn get_doc_version(
         docs::history::get_version(&state.pool, user, id, version_no).await?,
         "contentMd",
     ))
+}
+
+#[derive(serde::Deserialize)]
+struct RecordsQuery {
+    before: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_doc_records(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Q(query): Q<RecordsQuery>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    let list = docs::records::list(&state.pool, user, id, query.before.as_deref(), query.limit);
+    Ok(Json(list.await?).into_response())
+}
+
+async fn get_doc_record(
+    State(state): State<AppState>,
+    Path((id, record_id)): Path<(Uuid, Uuid)>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    Ok(crate::markdown_json(
+        StatusCode::OK,
+        docs::records::get(&state.pool, user, id, record_id).await?,
+        "contentMd",
+    ))
+}
+
+async fn restore_doc_record(
+    State(state): State<AppState>,
+    Path((id, record_id)): Path<(Uuid, Uuid)>,
+    Actor(user): Actor,
+    Body(body): Body<RestoreVersionBody>,
+) -> Result<Response, ApiError> {
+    let page = docs::history::restore_record(
+        &state.pool,
+        &state.knowledge,
+        user,
+        id,
+        body.expected_revision_no,
+        record_id,
+    )
+    .await?;
+    Ok(crate::markdown_json(StatusCode::OK, page, "contentMd"))
+}
+
+async fn delete_doc_record(
+    State(state): State<AppState>,
+    Path((id, record_id)): Path<(Uuid, Uuid)>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    docs::records::delete(&state.pool, user, id, record_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(serde::Deserialize)]

@@ -73,6 +73,7 @@ pub(crate) async fn comment_change(
         ticket_revision_no: revision_no,
         change_kind: kind.into(),
         write_id: None,
+        shown_in: Default::default(),
     })
 }
 
@@ -171,9 +172,9 @@ pub async fn create_comment(
     // A comment is a work event for Activity, but it is not a Ticket revision.
     let (actor_kind, recorded_actor, _) = crate::origin::recorded_actor(actor_id);
     sqlx::query(
-        "INSERT INTO penfii.activity_entries(id,workspace_id,origin_project_id,origin_channel_id,ticket_id,actor_kind,actor_user_id,command_id,activity_kind,data,security_context)
-         VALUES($1,$2,$3,$4,$5,$9,$6,$7,'ticket.commented',$8,jsonb_build_object('projectId',$3::text,'channelId',$4::text))",
-    ).bind(Uuid::new_v4()).bind(workspace).bind(project).bind(channel).bind(ticket_id).bind(recorded_actor).bind(crate::origin::command_id(Uuid::new_v4())).bind(crate::origin::event_facts(json!({"commentId":id}))).bind(actor_kind)
+        "INSERT INTO penfii.activity_entries(id,workspace_id,origin_project_id,origin_channel_id,ticket_id,actor_kind,actor_user_id,command_id,activity_kind,data,security_context,via)
+         VALUES($1,$2,$3,$4,$5,$9,$6,$7,'ticket.commented',$8,jsonb_build_object('projectId',$3::text,'channelId',$4::text),$10)",
+    ).bind(Uuid::new_v4()).bind(workspace).bind(project).bind(channel).bind(ticket_id).bind(recorded_actor).bind(crate::origin::command_id(Uuid::new_v4())).bind(crate::origin::event_facts(json!({"commentId":id}))).bind(actor_kind).bind(crate::origin::via())
      .execute(&mut *tx).await?;
     crate::events::emit(&mut tx, crate::events::NewEvent {
         workspace_id: workspace, target_kind: "TICKET", target_id: ticket_id, target_version: None,
@@ -449,9 +450,9 @@ pub(super) async fn insert_transition_comment(
     .await?;
     crate::docs::backrefs::refresh_source(&mut *tx, "TICKET", ticket.id).await?;
     sqlx::query(
-        "INSERT INTO penfii.activity_entries(id,workspace_id,origin_project_id,origin_channel_id,ticket_id,actor_kind,actor_user_id,command_id,activity_kind,data,security_context)
-         VALUES($1,$2,$3,$4,$5,$9,$6,$7,'ticket.commented',$8,jsonb_build_object('projectId',$3::text,'channelId',$4::text))",
-    ).bind(Uuid::new_v4()).bind(ticket.workspace_id).bind(ticket.project_id).bind(ticket.channel_id).bind(ticket.id).bind(author_id).bind(crate::origin::command_id(Uuid::new_v4())).bind(crate::origin::event_facts(json!({"commentId":id}))).bind(actor_kind)
+        "INSERT INTO penfii.activity_entries(id,workspace_id,origin_project_id,origin_channel_id,ticket_id,actor_kind,actor_user_id,command_id,activity_kind,data,security_context,via)
+         VALUES($1,$2,$3,$4,$5,$9,$6,$7,'ticket.commented',$8,jsonb_build_object('projectId',$3::text,'channelId',$4::text),$10)",
+    ).bind(Uuid::new_v4()).bind(ticket.workspace_id).bind(ticket.project_id).bind(ticket.channel_id).bind(ticket.id).bind(author_id).bind(crate::origin::command_id(Uuid::new_v4())).bind(crate::origin::event_facts(json!({"commentId":id}))).bind(actor_kind).bind(crate::origin::via())
      .execute(&mut *tx).await?;
     crate::events::emit(&mut *tx, crate::events::NewEvent {
         workspace_id: ticket.workspace_id, target_kind: "TICKET", target_id: ticket.id, target_version: None,

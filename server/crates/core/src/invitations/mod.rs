@@ -55,6 +55,12 @@ pub async fn create_invitation(
     crate::membership::validate_role(role)?;
     let (_, email_key) = identity::normalize_email(email)?;
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor_id),
+    )
+    .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor_id).await?;
     // Only an owner hands out the owner or admin role; an admin invites plain members.
     if actor_role != "OWNER" && role != "MEMBER" {
@@ -236,6 +242,12 @@ pub async fn reissue_invitation(
 ) -> Result<Invitation, CoreError> {
     let ttl = invite_ttl(limits)?;
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor_id),
+    )
+    .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor_id).await?;
     let request = json!({"invitationId": invitation_id});
     if let Some(key) = idempotency_key
@@ -520,6 +532,12 @@ pub async fn revoke_invitation(
     invitation_id: Uuid,
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor),
+    )
+    .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor).await?;
     let row = sqlx::query(
         "SELECT email_key, role, accepted_at, revoked_at, expires_at <= now() AS expired

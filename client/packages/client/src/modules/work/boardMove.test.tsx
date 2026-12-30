@@ -10,7 +10,7 @@ import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFi
 const api = vi.hoisted(() => ({
   getProjectBoard: vi.fn(), getFavorites: vi.fn(), getLater: vi.fn(), getProjectPins: vi.fn(), getSpace: vi.fn(), getProjectLabels: vi.fn(),
   getProjectMembers: vi.fn(), getProjectTicketTypes: vi.fn(), moveTicket: vi.fn(), getProjectViews: vi.fn(), getProjectPlanning: vi.fn(),
-  assignSprint: vi.fn(), getProjectWorkflow: vi.fn(),
+  assignSprint: vi.fn(), getProjectWorkflow: vi.fn(), getProjectBoardCards: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
 
@@ -54,6 +54,47 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('moving a card on the Board', () => {
+  for (const why of ['a resync read is on its way', 'the tab has just been seen again'] as const) {
+    it(`reads the whole Board after a move made while ${why}, so a teammate's change is not lost (PFI-325)`, async () => {
+      const a = ticket({ id: 'a', key: 'PFI-001', title: 'API login', statusId: 's-todo' })
+      const b = ticket({ id: 'b', key: 'PFI-002', title: 'old title', statusId: 's-done' })
+      const moved = { ...a, statusId: 's-doing', revisionNo: 2 }
+      const renamed = { ...b, title: 'new title', revisionNo: 2 }
+      let now = [a, b]
+      api.getProjectBoard.mockImplementation(() => Promise.resolve(fixtureBoard(now)))
+      api.getProjectBoardCards.mockImplementation((_project: string, ids: string[]) => Promise.resolve({ projectId: 'p', workflowVersion: 1, cards: now.filter((item) => ids.includes(item.id)).map((item) => ({ id: item.id, ticket: item, afterId: null })) }))
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      const { client } = mount(createQueryClient())
+      await screen.findByText('old title')
+      const state = { ...newSyncState(), lastSeq: 5, connectedBefore: true }
+      if (why === 'the tab has just been seen again') visibility.mockReturnValue('hidden')
+      now = [a, renamed]
+      // The read that brings the teammate's change has not answered when the card is moved.
+      let answerSlow: () => void = () => undefined
+      api.getProjectBoard.mockImplementationOnce(() => {
+        const asked = fixtureBoard(now)
+        return new Promise((resolve) => { answerSlow = () => resolve(asked) })
+      })
+      const before = api.getProjectBoard.mock.calls.length
+      await act(async () => { handleProjectFrame(client, 'p', state, { type: 'project.resync_required', projectId: 'p', changeSeq: 6 }) })
+      if (why === 'the tab has just been seen again') {
+        visibility.mockReturnValue('visible')
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })) })
+      }
+      await waitFor(() => expect(api.getProjectBoard).toHaveBeenCalledTimes(before + 1))
+      api.moveTicket.mockImplementation(() => {
+        now = [moved, renamed]
+        return Promise.resolve(moved)
+      })
+      await moveRight()
+      await waitFor(() => expect(api.moveTicket).toHaveBeenCalled())
+      await act(async () => { answerSlow() })
+      expect(await screen.findByText('new title')).toBeTruthy()
+      expect(inColumn('In Progress')).toBe(true)
+      visibility.mockRestore()
+    })
+  }
+
   it('steps a top-level card down past the next one, as it is shown, and shows the order the server keeps (SI, fix1)', async () => {
     const three = [ticket({ id: 'a', key: 'PFI-001', title: 'One' }), ticket({ id: 'b', key: 'PFI-002', title: 'Two', updatedAt: '2026-10-20T00:00:00Z' }), ticket({ id: 'c', key: 'PFI-003', title: 'Three' })]
     let order = three
@@ -112,6 +153,20 @@ describe('moving a card on the Board', () => {
     await waitFor(() => expect(api.moveTicket).toHaveBeenCalled())
     await waitFor(() => expect(inColumn('Todo')).toBe(true))
     expect(inColumn('In Progress')).toBe(false)
+  })
+
+  it('does not say that a move failed when its answer was lost, and shows where the server has the card', async () => {
+    api.moveTicket.mockImplementation(() => {
+      // It arrived: only the answer did not.
+      api.getProjectBoard.mockImplementation(() => Promise.resolve(fixtureBoard([{ ...tickets[0]!, statusId: 's-doing', revisionNo: 2 }])))
+      return Promise.reject(new TypeError('Failed to fetch'))
+    })
+    mount()
+    await screen.findByText('API login')
+    await moveRight()
+    expect(await screen.findByText(/we do not know whether it was done/)).toBeTruthy()
+    await waitFor(() => expect(inColumn('In Progress')).toBe(true))
+    expect(inColumn('Todo')).toBe(false)
   })
 
   it('puts the card back when the browser is offline, without needing the Board to be read again', async () => {

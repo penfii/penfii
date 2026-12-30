@@ -83,7 +83,7 @@ export function BoardColumn({
   moveChoices: Array<{ id: string; name: string }>
   /** False when moving this card to the top would change nothing. */
   canMoveToTop: (ticket: BoardTicket) => boolean
-  onSetWip: (stateId: string, limit: number | null) => Promise<boolean>
+  onSetWip: (stateId: string, limit: number | null) => Promise<'saved' | 'lost' | 'failed'>
   /** The Tickets chosen for a bulk archive/trash. Only Completed and Canceled cards can be chosen. */
   picked?: Set<string>
   /** Chooses or releases several cards at once (the column's own check). */

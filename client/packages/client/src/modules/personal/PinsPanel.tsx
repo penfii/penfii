@@ -11,6 +11,7 @@ import { queries } from '../../data/queries'
 import { CloseIcon } from '../../design/icons'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { PIN_TITLE_MAX } from '../../ui/fieldLimits'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Shared Pins of a Project: what everyone in it should find first. Only a Project admin changes them. */
 export function PinsPanel({ projectId, startWith = null }: { projectId: string; /** A form to show open from the start, where adding is the point (the key docs manager). */ startWith?: 'doc' | null }) {
@@ -22,7 +23,7 @@ export function PinsPanel({ projectId, startWith = null }: { projectId: string; 
   // The forms are folded behind their buttons until asked for (L9, PR-06): the list of pins comes first.
   const [adding, setAdding] = useState<'doc' | 'link' | null>(startWith)
   const [title, setTitle] = useState('')
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'pins.error' | 'lost.check' | 'lost.done'>(false)
   const tree = useDocTree(workspaceId, projectId)
   if (!pins.data) return null
   const { canManage } = pins.data
@@ -39,8 +40,8 @@ export function PinsPanel({ projectId, startWith = null }: { projectId: string; 
       await api.addProjectPin(projectId, { url: url.trim(), title: title.trim() || null })
       setUrl('')
       setTitle('')
-    } catch {
-      setFailed(true)
+    } catch (cause) {
+      setFailed(noAnswer(cause) ? 'lost.check' : 'pins.error')
     }
     await refresh()
   }
@@ -48,8 +49,8 @@ export function PinsPanel({ projectId, startWith = null }: { projectId: string; 
     setFailed(false)
     try {
       await api.addProjectPin(projectId, { docId })
-    } catch {
-      setFailed(true)
+    } catch (cause) {
+      setFailed(noAnswer(cause) ? 'lost.check' : 'pins.error')
     }
     await refresh()
   }
@@ -57,8 +58,8 @@ export function PinsPanel({ projectId, startWith = null }: { projectId: string; 
     setFailed(false)
     try {
       await api.moveProjectPin(projectId, pinId, beforePinId)
-    } catch {
-      setFailed(true)
+    } catch (cause) {
+      setFailed(noAnswer(cause) ? 'lost.done' : 'pins.error')
     }
     await refresh()
   }
@@ -105,9 +106,10 @@ export function PinsPanel({ projectId, startWith = null }: { projectId: string; 
           <CountedInput aria-label={t('pins.linkTitle')} placeholder={t('pins.linkTitle')} value={title} limit={PIN_TITLE_MAX} onChange={(event) => setTitle(event.target.value)} />
           <Button type="submit" variant="secondary" disabled={!url.trim()}>{t('pins.add')}</Button>
           <Button type="button" variant="ghost" onClick={() => setAdding(null)}>{t('cancel')}</Button>
-          {failed ? <p className="board-error" role="alert">{t('pins.error')}</p> : null}
         </form>
       ) : null}
+      {/* Also for a move and a key doc, when the form of a link is closed. */}
+      {failed ? <p className="board-error" role="alert">{t(failed)}</p> : null}
     </section>
   )
 }

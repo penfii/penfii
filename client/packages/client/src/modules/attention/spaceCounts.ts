@@ -109,6 +109,9 @@ async function countOnce(queryClient: QueryClient, workspaceId: string, ids: rea
   const queryKey = queryKeys.space(workspaceId)
   const find = () => queryClient.getQueryCache().find<Space>({ queryKey, exact: true })
   const query = find()
+  // A read on the wire may have left before the change, so it is let finish and counted after. Starting it over, as an
+  // invalidation would, asked for the whole Space once more for every notice that came meanwhile.
+  if (query?.state.data !== undefined && query.state.fetchStatus === 'fetching') await query.fetch().catch(() => undefined)
   const whole = () => {
     void readAgain(queryClient, queryKey)
     return false

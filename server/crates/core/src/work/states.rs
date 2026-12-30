@@ -81,7 +81,8 @@ pub async fn workflow(
     project_id: Uuid,
     actor_id: Uuid,
 ) -> Result<(i64, Vec<WorkflowState>), CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let _ = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let version: i64 =
         sqlx::query_scalar("SELECT version FROM penfii.workflows WHERE project_id=$1")

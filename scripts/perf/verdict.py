@@ -136,6 +136,26 @@ def delivery(resources, steady, idle):
                                          f'{late[-1]:.0f} waiting {"5 min after" if idle[1] - idle[0] >= 300 else "at the end after"} the load')
 
 
+def waits(resources):
+    """What core-api counted itself: told, never judged."""
+    def last(name):
+        return (resources.get(f'api.{name}') or [(0, 0)])[-1][1]
+
+    def most(name):
+        return max((value for _, value in resources.get(f'api.{name}', [])), default=0)
+
+    probes = last('db_pool_probe_seconds_count')
+    if not probes:
+        return 'SKIP', 'no sample of /metrics'
+    slow = probes - last('db_pool_probe_seconds_bucket.0.1')
+    due = {name.rsplit('.', 1)[1]: most(name.removeprefix('api.'))
+           for name in resources if name.startswith('api.deliveries_due.')}
+    behind = ', '.join(f'{name} {value:.0f}' for name, value in sorted(due.items(), key=lambda row: -row[1]) if value)
+    return 'INFO', (f'{slow:.0f} of {probes:.0f} connection probes over 0.1 s, on average '
+                    f'{last("db_pool_probe_seconds_sum") / probes * 1000:.1f} ms; at most {most("db_lock_waiting"):.0f} '
+                    f'connections waiting for a lock; most deliveries due: {behind or "none"}')
+
+
 def cache(resources, fault_windows):
     parts, dead = [], []
     for name in ('postgres', 'opensearch'):
@@ -187,6 +207,7 @@ def judge(data):
         ('PostgreSQL and OpenSearch memory, OOM, restarts', *cache(resources, fault_windows)),
         ('database connections', *connections(resources, data['meta']['dbMaxConnections'])),
         ('delivery backlog', *delivery(resources, steady, idle)),
+        ('waits inside core-api', *waits(resources)),
         ('storage growth', *storage(resources, rows, whole)),
         ('notification arrival', 'FAIL' if lost else 'INFO' if notify else 'SKIP',
          (f'n={len(notify)} p50 {logs.percentile(notify, .5):.0f} ms p95 {logs.percentile(notify, .95):.0f} ms; '

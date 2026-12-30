@@ -20,6 +20,7 @@ import { placeLabel } from '../conversations/messagePlace'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { FOLDER_NAME_MAX } from '../../ui/fieldLimits'
 import { QueryError, lostRead } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Where a saved shortcut leads. A kind this build does not know leads nowhere (no guessed link). */
 export function savedLink(workspaceId: string, ref: SavedRef): string | null {
@@ -126,8 +127,8 @@ export function Favorites({ workspaceId }: { workspaceId: string }) {
     try {
       const saved = await api.orderFavorites(workspaceId, next.map((entry) => ({ kind: entry.kind, targetId: entry.targetId })), 'LISTED')
       queryClient.setQueryData(queryKeys.favorites(workspaceId), saved)
-    } catch {
-      await failed(t('saved.order.error'))
+    } catch (error) {
+      await failed(t(noAnswer(error) ? 'lost.done' : 'saved.order.error'))
     }
   }
   async function create() {
@@ -138,7 +139,7 @@ export function Favorites({ workspaceId }: { workspaceId: string }) {
     } catch (error) {
       if (isApiError(error) && error.code === 'folder_name_taken') setNotice(t('saved.folders.taken'))
       else if (isApiError(error) && error.code === 'folder_limit') setNotice(t('saved.folders.limit'))
-      else setNotice(t('saved.folders.badName'))
+      else setNotice(t(noAnswer(error) ? 'lost.done' : 'saved.folders.badName'))
     }
     await refresh()
   }
@@ -149,7 +150,7 @@ export function Favorites({ workspaceId }: { workspaceId: string }) {
     try {
       await api.renameFavoriteFolder(folder.id, next)
     } catch (error) {
-      setNotice(isApiError(error) && error.code === 'folder_name_taken' ? t('saved.folders.taken') : t('saved.folders.badName'))
+      setNotice(isApiError(error) && error.code === 'folder_name_taken' ? t('saved.folders.taken') : t(noAnswer(error) ? 'lost.done' : 'saved.folders.badName'))
     }
     await refresh()
   }
@@ -158,16 +159,16 @@ export function Favorites({ workspaceId }: { workspaceId: string }) {
       const result = await api.deleteFavoriteFolder(folder.id)
       setNotice(t('saved.folders.deleteDone', { count: result.movedToTopLevel }))
       await refresh()
-    } catch {
-      await failed(t('saved.folders.deleteError'))
+    } catch (error) {
+      await failed(t(noAnswer(error) ? 'lost.done' : 'saved.folders.deleteError'))
     }
   }
   async function moveTo(item: FavoriteItem, folderId: string) {
     try {
       await api.moveFavorite(workspaceId, item.kind, item.targetId, folderId === '' ? null : folderId)
       await refresh()
-    } catch {
-      await failed(t('saved.folders.moveError'))
+    } catch (error) {
+      await failed(t(noAnswer(error) ? 'lost.done' : 'saved.folders.moveError'))
     }
   }
 

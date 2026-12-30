@@ -38,6 +38,22 @@ describe('Chat entry point', () => {
     expect(screen.getByRole('link', { name: /# general/ }).getAttribute('href')).toBe('/w/w/c/conv-g')
   })
 
+  it('lists archived channels last and marks them, those of an archived Project too', async () => {
+    const answer = space([
+      channel({ id: 'o', conversationId: 'conv-o', name: 'old', archivedAt: '2026-12-01T00:00:00Z' }),
+      channel({ id: 'z', conversationId: 'conv-z', name: 'closed', projectId: 'p2' }),
+      channel({ id: 'a', conversationId: 'conv-a', name: 'Alpha', projectId: 'p1' }),
+      channel({ id: 'g', conversationId: 'conv-g', name: 'general' }),
+    ])
+    answer.projects.push({ id: 'p2', workspaceId: 'w', name: 'Beta', ticketPrefix: 'BET', archivedAt: '2026-12-01T00:00:00Z' } as unknown as Space['projects'][number])
+    api.getSpace.mockResolvedValue(answer)
+    mount()
+    await screen.findByRole('link', { name: /# general/ })
+    const rows = screen.getAllByRole('link')
+    expect(rows.map((row) => row.getAttribute('href'))).toEqual(['/w/w/c/conv-g', '/w/w/c/conv-a', '/w/w/c/conv-o', '/w/w/c/conv-z'])
+    expect(rows.map((row) => row.textContent?.includes('보관됨'))).toEqual([false, false, true, true])
+  })
+
   it('does not show the empty state when only a Project has channels', async () => {
     api.getSpace.mockResolvedValue(space([channel({ id: 'a', conversationId: 'conv-a', name: 'Alpha', projectId: 'p1' })]))
     mount()

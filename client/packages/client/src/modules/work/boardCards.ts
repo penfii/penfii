@@ -3,7 +3,8 @@ import type { BoardCards, ProjectBoard } from '@penfii/contracts'
 import { api } from '../../api'
 import { queryKeys } from '../../data/queryKeys'
 import { readAgain } from '../../data/readAgain'
-import { boardHeld, type TicketChange } from './refresh'
+import { markOwnRefresh } from '../../data/ownWrites'
+import { boardHeld, refreshTicketChanges, type TicketChange } from './refresh'
 
 /**
  * A teammate's change of a few Tickets is brought into the Board this tab holds by reading their cards, not the Board
@@ -117,4 +118,17 @@ async function applyOnce(queryClient: QueryClient, projectId: string, ids: reado
     return whole()
   }
   return true
+}
+
+/**
+ * After this tab's own write of one Ticket's fields or place was answered (PFI-325): everything `refreshTicket` reads, but of
+ * the Board only the cards, with the same fall back to the whole Board as for a teammate's change. A change of
+ * dependencies, Mirrors, the Project or a decomposition uses `refreshTicket`.
+ */
+export function refreshTicketCard(queryClient: QueryClient, ticketId: string, projectId: string): Promise<unknown> {
+  const rest = refreshTicketChanges(queryClient, projectId, [{ ticketId }], undefined, { board: false, onlyListed: true })
+  // The Board is read from now on: the feed's echo of this write leaves it alone (ownWrites.ts).
+  markOwnRefresh(queryClient, [queryKeys.projectBoard(projectId)])
+  applyBoardChanges(queryClient, projectId, [ticketId])
+  return rest
 }

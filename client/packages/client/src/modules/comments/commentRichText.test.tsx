@@ -289,10 +289,13 @@ describe('editing a Doc comment keeps its Markdown references', () => {
     const source = '**first try**'
     fireEvent.change(box, { target: { value: source } })
     fireEvent.keyDown(box, { key: 'Enter', keyCode: 13, ctrlKey: true })
-    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect((await screen.findByRole('alert')).textContent).toMatch(/we do not know whether it was done/)
     expect(box.value).toBe(source)
     fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
     await waitFor(() => expect(api.createDocComment).toHaveBeenCalledTimes(2))
+    // The same key, so that a comment that was posted after all is not posted twice.
+    expect(typeof api.createDocComment.mock.calls[0]![3]).toBe('string')
+    expect(api.createDocComment.mock.calls[1]![3]).toBe(api.createDocComment.mock.calls[0]![3])
     expect(api.createDocComment.mock.calls[1]![1]).toBe(source)
   })
 })

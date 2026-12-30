@@ -89,7 +89,7 @@ export const layoutPageKo = {
   'view.display.moveLater': '{column} 열을 뒤로',
   'view.display.fields': '표시 항목',
   'view.sortGroup': '정렬 · 그룹',
-  'view.display.density': '표 밀도',
+  'view.display.density': '표 모양',
   'view.display.density.basic': '기본 — 열로 비교',
   'view.display.density.compact': '간결 — 행마다 키·제목·상태',
   'view.display.density.phone': '좁은 화면에서는 항상 간결하게 보입니다.',

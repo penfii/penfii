@@ -396,6 +396,22 @@ async fn queue_occurrence(
     Ok(queued)
 }
 
+/// A person queued a run and waits for it. The signal is kept when the worker is busy, so the pass after this one takes it.
+static ASKED_FOR: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// To be called after the commit that queued a run somebody waits for (a manual run, a retry).
+pub(super) fn run_soon() {
+    ASKED_FOR.notify_one();
+}
+
+/// What the worker waits for between two passes with nothing to do: the next round, a run somebody asked for, or the stop.
+pub async fn next_round() {
+    tokio::select! {
+        () = crate::lifecycle::pause(std::time::Duration::from_secs(10)) => {}
+        () = ASKED_FOR.notified() => {}
+    }
+}
+
 /// `changes`: the broadcast the runs' writes are announced on (see `runner::run_pending`).
 pub fn spawn(
     pool: PgPool,
@@ -420,7 +436,7 @@ pub fn spawn(
                 super::runner::run_pending(&pool, None, changes.as_ref()).await
             };
             match crate::lifecycle::guarded("automation scheduler", pass).await {
-                Ok(0) | Err(_) => crate::lifecycle::pause(std::time::Duration::from_secs(10)).await,
+                Ok(0) | Err(_) => next_round().await,
                 Ok(_) => {}
             }
         }

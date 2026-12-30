@@ -883,3 +883,61 @@ async fn a_dm_message_already_read_is_not_pushed(pool: sqlx::PgPool) {
     attention_with_push(ws, world, &service).await;
     assert_eq!(recorder.sent().len(), 1, "an unread one is pushed");
 }
+
+/// PFI-358: a push made after the person chose a language is written in it; without a choice, in the server's.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_push_is_in_the_language_the_person_chose(pool: sqlx::PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("push-lang-{}", Uuid::new_v4())).await;
+    let (chose_id, chose) = member(world, ws, "c").await;
+    let (unchosen_id, unchosen) = member(world, ws, "u").await;
+    let (project_id, _) = new_project(world, ws, "Push language").await;
+    let (app, recorder, service) = push_world(world);
+    for (id, cookie, device) in [
+        (chose_id, &chose, "chose"),
+        (unchosen_id, &unchosen, "unchosen"),
+    ] {
+        grant_user(world, &project_id, id, "VIEWER").await;
+        call(
+            &app,
+            "POST",
+            "/v1/me/push-subscriptions",
+            Some(cookie),
+            None,
+            Some(body(&format!("https://push.example.com/{device}"))),
+        )
+        .await;
+    }
+    let (s, saved, _) = call(
+        &app,
+        "PUT",
+        "/v1/me/locale",
+        Some(&chose),
+        None,
+        Some(json!({"locale": "en-US"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{saved}");
+
+    for (key, assignee) in [("lang-c", chose_id), ("lang-u", unchosen_id)] {
+        make_ticket(
+            world,
+            &project_id,
+            key,
+            json!({"title": key, "assigneeId": assignee}),
+        )
+        .await;
+    }
+    attention_with_push(ws, world, &service).await;
+    let sent = recorder.sent();
+    let title_to = |device: &str| {
+        let (_, message) = sent
+            .iter()
+            .find(|(endpoint, _)| endpoint.ends_with(&format!("/{device}")))
+            .unwrap_or_else(|| panic!("no push to {device}: {sent:?}"));
+        format!("{} {}", message["title"], message["body"])
+    };
+    let korean = |text: &str| text.chars().any(|c| ('가'..='힣').contains(&c));
+    assert!(!korean(&title_to("chose")), "{}", title_to("chose"));
+    assert!(korean(&title_to("unchosen")), "{}", title_to("unchosen"));
+}

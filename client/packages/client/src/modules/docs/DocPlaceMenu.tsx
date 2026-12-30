@@ -7,6 +7,7 @@ import { DeleteDocDialog } from './DeleteDocDialog'
 import { MoveDocDialog } from './MoveDocDialog'
 import { ruleCode, useDocTree } from './useDocs'
 import { useMoveDoc } from './useMoveDoc'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** A dialog asked for from the page's menu; the menu closes when an entry is chosen, so the dialogs live beside it. */
 export type PlaceAction = { kind: 'move' } | { kind: 'delete' } | { kind: 'copyFailed'; link: string } | null
@@ -85,7 +86,7 @@ export function DocPlaceDialogs({ workspaceId, page, scopeProjectId, action, onD
           onDone()
           void move(withPage, id, request.parentId, request.projectId, { rescope: request.rescope === true, announce: true }).catch((error: unknown) => {
             const code = ruleCode(error)
-            notify({ kind: 'error', message: code === 'doc_cycle' ? t('docs.tree.cycle') : code === 'doc_parent_invalid' ? t('docs.tree.parentInvalid') : t('docs.move.failed') })
+            notify({ kind: 'error', message: code === 'doc_cycle' ? t('docs.tree.cycle') : code === 'doc_parent_invalid' ? t('docs.tree.parentInvalid') : t(noAnswer(error) ? 'lost.done' : 'docs.move.failed') })
           })
         }}
       />

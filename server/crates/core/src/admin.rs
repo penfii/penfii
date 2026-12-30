@@ -214,9 +214,10 @@ pub async fn change_member_role(
     let actor = session.user.id;
     let role = crate::membership::validate_role(role)?;
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor),
     )
     .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor).await?;
@@ -321,9 +322,10 @@ pub async fn operator_set_member_role(
     let role = crate::membership::validate_role(role)?;
     let (_, email_key) = crate::identity::normalize_email(email)?;
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
+        None,
     )
     .await?;
     let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM penfii.workspaces WHERE id = $1")
@@ -436,9 +438,10 @@ pub async fn remove_member(
     target: Uuid,
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor),
     )
     .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor).await?;

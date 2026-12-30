@@ -8,6 +8,7 @@ import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../data/queryKeys'
 import { deleteScope, scopeKey, type DeleteScope } from './treeModel'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** How many deleted subpages are listed before "and N more". */
 const LISTED = 10
@@ -17,7 +18,7 @@ type Phase =
   | { kind: 'ready'; scope: DeleteScope; changed: boolean }
   | { kind: 'checkFailed'; forbidden: boolean }
   | { kind: 'deleting'; scope: DeleteScope }
-  | { kind: 'failed'; scope: DeleteScope; forbidden: boolean }
+  | { kind: 'failed'; scope: DeleteScope; forbidden: boolean; lost: boolean }
 
 export type Deleted = { removedIds: ReadonlySet<string> }
 
@@ -116,7 +117,7 @@ export function DeleteDocDialog({
     } catch (error) {
       if (mine !== round.current) return
       if (isApiError(error) && error.status === 404) gone()
-      else setPhase({ kind: 'failed', scope: known, forbidden: isApiError(error) && error.status === 403 })
+      else setPhase({ kind: 'failed', scope: known, forbidden: isApiError(error) && error.status === 403, lost: noAnswer(error) })
     }
   }
 
@@ -147,13 +148,11 @@ export function DeleteDocDialog({
           </p>
         ) : null}
         {scope ? <Scope scope={scope} changed={phase.kind === 'ready' && phase.changed} open={listOpen} onToggle={() => setListOpen((current) => !current)} /> : null}
-        {phase.kind === 'failed' ? (
-          <p role="alert" className="form-error">{phase.forbidden ? t('docs.del.forbidden') : t('docs.del.failed')}</p>
-        ) : null}
         {deleting ? <p role="status">{t('docs.del.deleting')}</p> : null}
         <p className="hint">{t('docs.del.inTrash')}</p>
       </div>
       <div className="dialog-actions">
+        {phase.kind === 'failed' ? <p role="alert" className="form-error">{phase.forbidden ? t('docs.del.forbidden') : t(phase.lost ? 'lost.done' : 'docs.del.failed')}</p> : null}
         <Button variant="secondary" data-autofocus disabled={deleting} onClick={onClose}>{t('docs.cancel')}</Button>
         {phase.kind === 'checkFailed' && !phase.forbidden ? (
           <Button variant="secondary" onClick={() => void check()}>{t('docs.del.recheck')}</Button>

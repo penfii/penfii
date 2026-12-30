@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 import { NoticeHost, SUCCESS_MS, UNDO_MS, announceToggle, dismissNotice, notify, noticeDuration } from './notices'
 import { renderWithProviders } from '../test/renderWithProviders'
 
@@ -114,7 +115,7 @@ describe('result notices', () => {
 })
 
 describe('announceToggle', () => {
-  const messages = { on: 'On', off: 'Off', error: 'Failed', undo: 'Undo' }
+  const messages = { on: 'On', off: 'Off', error: 'Failed', lost: 'Not known', undo: 'Undo' }
 
   it('says a plain result when turned on', async () => {
     renderWithProviders(<NoticeHost />)
@@ -135,10 +136,10 @@ describe('announceToggle', () => {
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
-  it('keeps a failure on screen', async () => {
+  it.each([['a refusal', new ApiError(403, 'forbidden', 'x'), 'Failed'], ['a lost answer', new TypeError('Failed to fetch'), 'Not known']])('keeps %s on screen', async (_why, cause, text) => {
     renderWithProviders(<NoticeHost />)
-    await act(async () => { await announceToggle(true, vi.fn().mockRejectedValue(new Error('no')), messages) })
+    await act(async () => { await announceToggle(true, vi.fn().mockRejectedValue(cause), messages) })
     wait(60_000)
-    expect(screen.getByText('Failed')).toBeTruthy()
+    expect(screen.getByText(text)).toBeTruthy()
   })
 })

@@ -25,6 +25,7 @@ import { CountedInput } from '../../ui/countedInput'
 import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
 import { shortLength } from '../../ui/shortCount'
 import { QueryError, lostRead } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * Shortcuts to the starred pages of this tree, in the person's Saved order. Only pages this very tree
@@ -157,6 +158,9 @@ function TreeHelp({ empty }: { empty: boolean }) {
     </div>
   )
 }
+
+/** A title that can take more than two lines is held to two; a short one is not wrapped, a list of pages is long (PFI-353). */
+const twoLines = (title: string, content: ReactNode) => (title.length > 24 ? <span className="doc-tree-name">{content}</span> : content)
 
 export function DocTree({
   workspaceId,
@@ -300,15 +304,15 @@ export function DocTree({
     const code = ruleCode(error)
     if (code === 'doc_cycle') setMessage(t('docs.tree.cycle'))
     else if (code === 'doc_parent_invalid') setMessage(t('docs.tree.parentInvalid'))
-    else setMessage(t('docs.tree.error'))
+    else setMessage(t(noAnswer(error) ? 'lost.done' : 'docs.tree.error'))
   }
 
-  async function addPage(title: string, scope: ShareScope, placeProjectId: string | null) {
+  async function addPage(title: string, scope: ShareScope, placeProjectId: string | null, key: string) {
     if (!creating) return
     const { parentId } = creating
     setMessage(null)
     try {
-      const page = await commands.create.mutateAsync({ title, parentId, projectId: parentId ? null : placeProjectId, visibility: scope.visibility, scopeProjectId: scope.projectId, scopeTeamId: scope.teamId })
+      const page = await commands.create.mutateAsync({ key, title, parentId, projectId: parentId ? null : placeProjectId, visibility: scope.visibility, scopeProjectId: scope.projectId, scopeTeamId: scope.teamId })
       if (parentId) setExpanded((current) => new Set(current).add(parentId))
       setCreating(null)
       onSelect(page.id, { edit: true })
@@ -501,9 +505,11 @@ export function DocTree({
               setRenameText(node.title)
             }}
           >
-            {node.visibility === 'RESTRICTED' ? <span aria-label={t('docs.restricted')} role="img">🔒 </span> : null}
-            {node.visibility === 'PROJECT' ? <span aria-label={t('docs.scope.project')} role="img">👥 </span> : null}
-            {node.title || t('docs.untitled')}
+            {twoLines(node.title, <>
+              {node.visibility === 'RESTRICTED' ? <span aria-label={t('docs.restricted')} role="img">🔒 </span> : null}
+              {node.visibility === 'PROJECT' ? <span aria-label={t('docs.scope.project')} role="img">👥 </span> : null}
+              {node.title || t('docs.untitled')}
+            </>)}
           </a>
         )}
         <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={node.id} label={node.title || t('docs.untitled')} className="doc-tree-favorite" />
@@ -597,7 +603,9 @@ export function DocTree({
       <ul className="doc-tree" onKeyDown={onKeyDown}>
         {groups ? groups.map((group) => {
           const project = group.projectId ? space.data?.projects.find((item) => item.id === group.projectId) : undefined
-          const name = group.projectId ? (project?.name ?? group.projectId) : t('docs.group.none')
+          // Never the raw id: a Project in the trash is in no list, and one the person has no part in is not named to them.
+          const trashedProject = nodes.find((node) => node.projectId === group.projectId && node.trashedProject)?.trashedProject
+          const name = group.projectId ? (project?.name ?? trashedProject?.name ?? t(trashedProject ? 'docs.group.trashed' : 'docs.scope.project')) : t('docs.group.none')
           const openGroup = searching || !collapsedGroups.has(group.key)
           const listId = `doc-group-list-${group.key}`
           // A closed group still shows the page being looked at, so it is not lost from the list.

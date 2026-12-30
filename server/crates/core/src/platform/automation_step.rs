@@ -64,11 +64,7 @@ pub async fn step_gate(conn: &mut sqlx::PgConnection) -> Result<(), crate::CoreE
     let started = std::time::Instant::now();
     let mut pause = std::time::Duration::from_millis(2);
     loop {
-        let held: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(penfii.permission_gate_key($1))")
-                .bind(workspace)
-                .fetch_one(&mut *conn)
-                .await?;
+        let held = crate::locks::try_gate(&mut *conn, workspace).await?;
         if held {
             // Inside the gate: the approver still acts as a person. An account that was disabled, or a membership that
             // ended, before this point is refused here; one that changes later waits for this step's commit.

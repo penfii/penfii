@@ -76,12 +76,20 @@ describe('the new Project dialog', () => {
     expect(api.createProject).toHaveBeenCalledTimes(1)
   })
 
+  it('says what failed when the server refused it', async () => {
+    const { submit } = await openFilled()
+    api.createProject.mockRejectedValueOnce(new ApiError(403, 'forbidden', 'Not yours'))
+    fireEvent.click(submit)
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Not yours/)
+  })
+
   it('keeps the typed name and the chosen teams when the request fails (network), says so, and sends again on the next press', async () => {
     const { name, submit } = await openFilled()
     fireEvent.click(within(screen.getByRole('listbox', { name: /Teams/ })).getByRole('option', { name: /Platform/ }))
     api.createProject.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     fireEvent.click(submit)
-    expect(await screen.findByRole('alert')).toBeTruthy()
+    // A Project has no key: a second press may make a second one, so the list comes first.
+    expect((await screen.findByRole('alert')).textContent).toMatch(/we do not know whether it was made\. Look in the list first/)
     expect(name.value).toBe('Operations')
     expect([...document.querySelectorAll('.multi-select-chips li span')].map((chip) => chip.textContent)).toEqual(['Platform'])
     expect((submit as HTMLButtonElement).disabled).toBe(false)

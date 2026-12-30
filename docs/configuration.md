@@ -220,6 +220,7 @@ Set `PENFII_MCP_ENABLED=1` together with a valid `PENFII_PUBLIC_URL` (`https://`
 | `PENFII_MCP_LOG_RETENTION_DAYS`, `PENFII_MCP_AUDIT_LOG_RETENTION_DAYS`, `PENFII_MCP_GRANT_RETENTION_DAYS` | 30, 365, 365 | Retention of MCP call logs (reads, changes) and revoked grants |
 | `PENFII_AUTOMATION_RUN_RETENTION_DAYS` | 365 | Days a finished Automation run (with its steps) stays in the run history; queued and running runs are never removed. `0` or unset is the default |
 | `PENFII_EVENT_RECORD_RETENTION_DAYS`, `PENFII_SESSION_RETENTION_DAYS` | 30, 30 | Days the delivery records of a delivered event, and sessions that ran out or were revoked, are kept (see [Operations](operations.md#records-that-are-removed-by-themselves)). `0` or unset is the default |
+| `PENFII_DOC_RECORD_RETENTION_DAYS` | 90 | Days an automatic Doc record is kept after its state was replaced (see [Operations](operations.md#automatic-doc-records)). Unlike the settings above, `0` keeps records for ever; unset or empty is 90; a negative number or a non-number stops the server from starting. The Compose file does not pass it: add it under `core-api` → `environment` |
 | `PENFII_IDEMPOTENCY_RETENTION_DAYS` | 7 | Days an `Idempotency-Key` is remembered. A smaller number than 7 is taken as 7. It does not lengthen the records of incoming webhook deliveries, which are always kept 7 days |
 | `PENFII_RETENTION_BATCH` | 5000 | Most rows one delete statement of the record clean-up removes |
 
@@ -241,6 +242,10 @@ checks still apply, and the normal HTTP upload paths retain their upload
 memory budget.
 
 Clients are public: they authenticate at the token endpoint with `none` and PKCE, never with a secret. A client identified by a Client ID Metadata Document (an `https://` `client_id`) is accepted when its `token_endpoint_auth_methods_supported`, or the singular `token_endpoint_auth_method` when the list is absent, includes `none`; other methods may be listed beside it (ChatGPT lists `private_key_jwt`). A document without either is taken as `none`. A token request that authenticates the client anyway is answered `401 invalid_client`. When a client is refused, the person sees "This application could not be identified" and core-api logs the reason (`WARN oauth client refused`).
+
+#### Refresh tokens
+
+Every refresh gives an app a new access token and a new refresh token, and ends the ones before. A refresh token that was already used means that somebody may have a copy of it, so presenting one ends the connection and the person has to approve the app again. One case is not taken for a copy: the same app sends the refresh token it has just used **within 30 seconds**, because it sent two refreshes at once or the answer got lost. It gets the same answer again. With other scopes than the first time it is not the same request, and the connection ends. It also ends when the new refresh token was already used too, and **after three refreshes in a row that were repeated, the next repeat ends the connection**: that is what a copy in use looks like. An app that sends every refresh twice therefore loses its connection at the fourth; it has to refresh one at a time. The 30 seconds are not a setting. The answer is kept for that time in the memory of core-api and nowhere else, so after a restart of core-api a refresh token sent twice ends the connection.
 
 ### Web Push
 

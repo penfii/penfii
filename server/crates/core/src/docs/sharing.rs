@@ -1,5 +1,6 @@
 use super::{
-    check_visibility, emit_doc, load_page, lock_readable, manager_count, page_json, rights_of,
+    check_visibility, emit_doc, load_page, lock_readable, manager_count, page_json,
+    readable_rights, rights_of,
 };
 use crate::error::CoreError;
 use crate::events;
@@ -132,13 +133,24 @@ async fn change_sharing(
         None => None,
     };
 
+    crate::platform::permission_admin_lock(
+        conn,
+        crate::platform::ChangeOf::Doc(page_id),
+        Some(actor),
+    )
+    .await?;
+    // PFI-334: the rights before the row, which a long deletion may hold, and again under its lock.
+    let refusal = if share.is_some() {
+        "you cannot change who can see this page"
+    } else {
+        "you cannot change the participants"
+    };
+    if !readable_rights(conn, actor, page_id, false).await?.1.manage {
+        return Err(CoreError::forbidden(refusal));
+    }
     let (workspace, rights) = lock_readable(conn, actor, page_id).await?;
     if !rights.manage {
-        return Err(CoreError::forbidden(if share.is_some() {
-            "you cannot change who can see this page"
-        } else {
-            "you cannot change the participants"
-        }));
+        return Err(CoreError::forbidden(refusal));
     }
     let row = sqlx::query(
         "SELECT visibility, scope_project_id, scope_team_id, created_by FROM penfii.doc_pages WHERE id=$1",

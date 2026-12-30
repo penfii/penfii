@@ -6,10 +6,10 @@ const api = vi.hoisted(() => ({ getProjectBoard: vi.fn(), getProjectBoardCards: 
 vi.mock('../../api', () => ({ api }))
 
 import { queryKeys } from '../../data/queryKeys'
-import { applyBoardChanges, changedCards, withBoardCards } from './boardCards'
+import { applyBoardChanges, changedCards, refreshTicketCard, withBoardCards } from './boardCards'
 import { noteWriteSent, noteWriteSettled, refreshOwn } from '../../data/ownWrites'
 import { BATCH_MS, handleProjectFrame, newSyncState } from './projectSync'
-import { holdBoardRefresh, refreshProject, refreshTicket } from './refresh'
+import { holdBoardRefresh, refreshProject, refreshTicket, refreshTicketChanges } from './refresh'
 import { createQueryClient } from '../../data/queryClient'
 
 // PFI-221: a Board that takes single cards ends as a read of the whole Board would, in whatever order the answers come.
@@ -267,4 +267,44 @@ it('reads the whole Board when the cards cannot be read', async () => {
   await settle()
   await drain()
   expect(held()).toEqual(server)
+})
+
+describe('this tab\'s own write (PFI-325)', () => {
+  it('reads the one card and not the Board, ends as a read of the Board would, and leaves the echo alone', async () => {
+    watch(start)
+    server = boardOf(card('b', 'todo'), card('c', 'doing'), card('a', 'doing'))
+    noteWriteSent('mine')
+    noteWriteSettled('mine')
+    void refreshTicketCard(client, 'a', 'p')
+    handleProjectFrame(client, 'p', newSyncState(), { type: 'project.ticket.change', projectId: 'p', ticketId: 'a', changeSeq: 2, changeKind: 'ticket.status_changed', writeId: 'mine' })
+    await vi.advanceTimersByTimeAsync(BATCH_MS)
+    expect(kinds()).toEqual(['cards'])
+    await drain()
+    expect(held()).toEqual(server)
+    expect(api.getProjectBoard).not.toHaveBeenCalled()
+  })
+
+  it('reads the whole Board when a read was held back while a card moved, so that change is not lost', () => {
+    watch(start)
+    const release = holdBoardRefresh(client, 'p')
+    void refreshProject(client, 'p')
+    expect(release(false)).toBe(true)
+    expect(holdBoardRefresh(client, 'p')(false)).toBe(false)
+  })
+})
+
+describe('a Ticket that comes back, and the personal lists (PFI-325)', () => {
+  it('reads them for a shelf change and for one without a kind, but not for this tab\'s own card write', async () => {
+    client.setQueryData(queryKeys.favorites('w'), [])
+    client.setQueryData(queryKeys.later('w', 'ACTIVE'), [])
+    const invalidated = () => [queryKeys.favorites('w'), queryKeys.later('w', 'ACTIVE')].filter((queryKey) => client.getQueryState(queryKey)!.isInvalidated).length
+    void refreshTicketCard(client, 'a', 'p')
+    expect(invalidated()).toBe(0)
+    for (const kind of ['ticket.unarchived', 'ticket.restored_from_trash', undefined]) {
+      client.setQueryData(queryKeys.favorites('w'), [])
+      client.setQueryData(queryKeys.later('w', 'ACTIVE'), [])
+      void refreshTicketChanges(client, 'p', [{ ticketId: 'a', kind }])
+      expect(invalidated(), String(kind)).toBe(2)
+    }
+  })
 })

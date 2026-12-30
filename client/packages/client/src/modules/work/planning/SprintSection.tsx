@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import type { ProjectPlanning, Sprint, SprintOutcome, SprintResult } from '@penfii/contracts'
 import { api } from '../../../api'
-import { Badge, Button, Dialog } from '../../../design/ui'
+import { Badge, Button } from '../../../design/ui'
 import { useI18n } from '../../../i18n/I18nProvider'
 import { queryKeys } from '../../../data/queryKeys'
 import { queries } from '../../../data/queries'
@@ -21,10 +21,12 @@ import { keptEditBase } from '../../../app/keptEdit'
 import { planningScope } from '../../../app/unsent'
 import { QueryError, lostRead } from '../../../ui/QueryError'
 import { SHORT_TEXT_MAX, type Run, useShortWrite, useProjectRows, useRowStateChange, StateRefusals, labelSet } from './shared'
-import { SprintCreateDialog, SprintStartDialog, CloseDialog } from './SprintDialogs'
+import { SprintCancelDialog, SprintCreateDialog, SprintStartDialog, CloseDialog } from './SprintDialogs'
 import { PlanningDeleteDialog } from './DeleteDialog'
+import type { Command } from './command'
+import { noAnswer } from '../../../ui/lostAnswer'
 
-export function SprintSection({ projectId, workspaceId, planning, run, detail }: { projectId: string; workspaceId: string; planning: ProjectPlanning; run: Run; detail: Sprint | null }) {
+export function SprintSection({ projectId, workspaceId, planning, run, command, detail }: { projectId: string; workspaceId: string; planning: ProjectPlanning; run: Run; command: Command; detail: Sprint | null }) {
   const { t } = useI18n()
   const manage = planning.canManage
   const mobile = useIsMobile()
@@ -36,6 +38,8 @@ export function SprintSection({ projectId, workspaceId, planning, run, detail }:
   const [canceling, setCanceling] = useState<Sprint | null>(null)
   const [starting, setStarting] = useState<Sprint | null>(null)
   const [removing, setRemoving] = useState<Sprint | null>(null)
+  // A dialog works on the Sprint as the plan holds it now, not as it was when the dialog was opened; undefined when it is gone.
+  const now = (opened: Sprint) => planning.sprints.find((sprint) => sprint.id === opened.id)
   const activeSprint = planning.sprints.find((sprint) => sprint.state === 'ACTIVE') ?? null
   // The next Sprint begins the day after the latest one ends.
   const lastEnd = planning.sprints.reduce<string>((latest, sprint) => (sprint.endsOn > latest ? sprint.endsOn : latest), '')
@@ -59,21 +63,11 @@ export function SprintSection({ projectId, workspaceId, planning, run, detail }:
       ]}
       {detail ? null : <small className="field-hint">{t('planning.sprint.hint')}</small>}
       {manage && !detail ? <Button type="button" onClick={() => setCreating(true)}>{t('planning.sprint.new')}</Button> : null}
-      {creating ? <SprintCreateDialog projectId={projectId} startsAfter={lastEnd} run={run} onDone={() => setCreating(false)} /> : null}
-      {starting ? <SprintStartDialog sprint={starting} workspaceId={workspaceId} run={run} onDone={() => setStarting(null)} /> : null}
-      {closing ? <CloseDialog sprint={closing} run={run} onDone={() => setClosing(null)} /> : null}
-      {removing ? <PlanningDeleteDialog kind="sprints" item={removing} targets={removing.state === 'PLANNED' ? planning.sprints.filter((item) => item.id !== removing.id && (item.state === 'PLANNED' || item.state === 'ACTIVE')) : []} run={run} onDone={() => setRemoving(null)} /> : null}
-      <Dialog open={canceling !== null} title={t('planning.cancel.title')} onClose={() => setCanceling(null)}>
-        {canceling ? (
-          <div className="view-form">
-            <p>{t('planning.cancel.body', { name: canceling.name })}</p>
-            <div className="dialog-actions">
-              <Button type="button" variant="secondary" data-autofocus onClick={() => setCanceling(null)}>{t('goBack')}</Button>
-              <Button type="button" variant="danger" onClick={() => void run(() => api.sprintCommand(canceling.id, 'cancel', canceling.version, newIdempotencyKey())).then(() => setCanceling(null))}>{t('planning.sprint.cancel')}</Button>
-            </div>
-          </div>
-        ) : null}
-      </Dialog>
+      {creating ? <SprintCreateDialog projectId={projectId} planning={planning} startsAfter={lastEnd} command={command} onDone={() => setCreating(false)} /> : null}
+      {starting ? <SprintStartDialog opened={starting} sprint={now(starting)} manage={manage} workspaceId={workspaceId} command={command} onDone={() => setStarting(null)} /> : null}
+      {closing ? <CloseDialog opened={closing} sprint={now(closing)} manage={manage} command={command} onDone={() => setClosing(null)} /> : null}
+      {removing ? <PlanningDeleteDialog kind="sprints" item={now(removing) ?? removing} gone={!now(removing)} manage={manage} targets={(now(removing) ?? removing).state === 'PLANNED' ? planning.sprints.filter((item) => item.id !== removing.id && (item.state === 'PLANNED' || item.state === 'ACTIVE')) : []} command={command} onDone={() => setRemoving(null)} /> : null}
+      {canceling ? <SprintCancelDialog opened={canceling} sprint={now(canceling)} manage={manage} command={command} onDone={() => setCanceling(null)} /> : null}
     </div>
   )
 }
@@ -101,7 +95,8 @@ function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint,
               : (expanded ? t('planning.sprint.hideReport') : t('planning.sprint.showReport'))}
           </button>
         )}
-        <Link className="btn btn-ghost" to={`/w/${workspaceId}/projects/${projectId}/work?sprint=${sprint.id}&layout=board`}>{t('planning.sprint.board')}</Link>
+        {/* The Tickets of an ended Sprint are in its report: the Board of current assignments would be empty. */}
+        {isOpen ? <Link className="btn btn-ghost" to={`/w/${workspaceId}/projects/${projectId}/work?sprint=${sprint.id}&layout=board`}>{t('planning.sprint.board')}</Link> : null}
       </div>
       <ShortMarkdownEdit
         value={sprint.goal}
@@ -115,7 +110,7 @@ function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint,
         reread={async () => { const latest = (await writes.planning()).sprints.find((item) => item.id === sprint.id)!; return { value: latest.goal, version: latest.version } }}
         kept={{ base: keptBase, part: 'goal' }}
         unsent={{ scope: planningScope(projectId, sprint.id), part: 'body' }}
-        errorText={() => t('planning.sprint.goalFailed')}
+        errorText={(cause) => t(noAnswer(cause) ? 'lost.save' : 'planning.sprint.goalFailed')}
       />
       {sprint.state === 'ACTIVE' ? <SprintSummaryStrip sprint={sprint} /> : null}
       {manage && isOpen ? (
@@ -194,7 +189,7 @@ function ClosedSprintResults({ sprint }: { sprint: Sprint }) {
   const { open } = useTicketPanel()
   const results = useQuery(queries.sprintResults(sprint.id))
   if (results.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (lostRead(results) || !results.data) return <QueryError query={results} message={t('planning.error.generic')} compact />
+  if (lostRead(results) || !results.data) return <QueryError query={results} message={t('draft.readFailed')} compact />
   const rows = results.data.results
   const count = (outcome: SprintOutcome) => rows.filter((row) => row.outcome === outcome).length
   return (
@@ -244,7 +239,7 @@ function SprintArchiveNote({ sprint, manage }: { sprint: Sprint; manage: boolean
   const [editing, setEditing] = useState(false)
   const [local, setLocal] = useState('')
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'lost.done' | 'planning.archive.error'>(false)
   const zone = schedule.data?.timeZone ?? sprint.timeZone ?? browserZone()
   const now = useNow()
   const data = schedule.data
@@ -259,8 +254,8 @@ function SprintArchiveNote({ sprint, manage }: { sprint: Sprint; manage: boolean
       await action()
       setEditing(false)
       await queryClient.invalidateQueries({ queryKey: queryKeys.sprintArchiveSchedule(sprint.id) })
-    } catch {
-      setFailed(true)
+    } catch (cause) {
+      setFailed(noAnswer(cause) ? 'lost.done' : 'planning.archive.error')
     } finally {
       setBusy(false)
     }
@@ -285,7 +280,7 @@ function SprintArchiveNote({ sprint, manage }: { sprint: Sprint; manage: boolean
           </>
         )
       ) : null}
-      {failed ? <small className="form-error" role="alert">{t('planning.archive.error')}</small> : null}
+      {failed ? <small className="form-error" role="alert">{t(failed)}</small> : null}
     </div>
   )
 }

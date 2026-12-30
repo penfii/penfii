@@ -4,6 +4,13 @@ import type { MessageKey } from '../../i18n/messages'
 import { queries } from '../../data/queries'
 import { QueryError } from '../../ui/QueryError'
 import { formatSize } from '../files/formatSize'
+import { formatStamp } from '../../format'
+
+/** A size of the card: a decimal only from GB up, so that a limit reads "100 MB". */
+function cardSize(bytes: number): string {
+  if (bytes >= 1024 ** 3 || bytes < 1024) return formatSize(bytes)
+  return bytes < 1024 ** 2 ? `${String(Math.round(bytes / 1024))} KB` : `${String(Math.round(bytes / 1024 ** 2))} MB`
+}
 
 /** What the Workspace's files take and the limits that bound it (PFI-266). Shown, not managed: nothing is deleted here. */
 export function StorageCard({ workspaceId }: { workspaceId: string }) {
@@ -11,7 +18,7 @@ export function StorageCard({ workspaceId }: { workspaceId: string }) {
   const storage = useQuery(queries.workspaceStorage(workspaceId))
   const data = storage.data
   const off = t('admin.storage.off')
-  const size = (bytes: number | null) => (bytes === null ? off : formatSize(bytes))
+  const size = (bytes: number | null) => (bytes === null ? off : cardSize(bytes))
   const count = (files: number) => t(files === 1 ? 'admin.storage.file' : 'admin.storage.files', { count: files.toLocaleString(locale) })
   const days = (value: number | null) => (value === null ? off : t('admin.storage.days', { days: String(value) }))
   return (
@@ -19,17 +26,24 @@ export function StorageCard({ workspaceId }: { workspaceId: string }) {
       <h2 id="storage-title">{t('admin.storage.title')}</h2>
       {storage.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
       {storage.isError ? <QueryError query={storage} compact /> : null}
-      {data ? (
+      {data && data.files.totalCount === 0 ? (
         <>
+          <p className="storage-figure"><strong>{cardSize(0)}</strong></p>
+          <p className="field-hint">{t('admin.storage.none')}</p>
+        </>
+      ) : null}
+      {data && data.files.totalCount > 0 ? (
+        <>
+          <p className="field-hint">{t('admin.storage.lead')}</p>
           <dl className="storage-list">
             <div className="storage-total">
-              <dt>{t('admin.storage.total')}</dt>
-              <dd>{formatSize(data.files.totalBytes)} · {count(data.files.totalCount)}</dd>
+              <dt className="visually-hidden">{t('admin.storage.total')}</dt>
+              <dd className="storage-figure"><strong>{cardSize(data.files.totalBytes)}</strong> <span>{count(data.files.totalCount)}</span></dd>
             </div>
             {data.files.byUse.map((use) => (
               <div key={use.use}>
                 <dt>{t(`admin.storage.use.${use.use}` as MessageKey)}</dt>
-                <dd>{formatSize(use.bytes)} · {count(use.count)}</dd>
+                <dd>{cardSize(use.bytes)} · {count(use.count)}</dd>
               </div>
             ))}
           </dl>
@@ -37,8 +51,10 @@ export function StorageCard({ workspaceId }: { workspaceId: string }) {
           <dl className="storage-list">
             {([
               ['fileMax', size(data.limits.fileMaxBytes)],
-              ['messageFileCount', data.limits.messageFileMaxCount === null ? off : count(data.limits.messageFileMaxCount)],
-              ['messageFileBytes', size(data.limits.messageFileMaxBytes)],
+              ['messageFiles', [
+                data.limits.messageFileMaxCount === null ? null : t('admin.storage.messageFilesCount', { count: data.limits.messageFileMaxCount.toLocaleString(locale) }),
+                data.limits.messageFileMaxBytes === null ? null : t('admin.storage.messageFilesTotal', { size: cardSize(data.limits.messageFileMaxBytes) }),
+              ].filter((part) => part !== null).join(', ') || off],
               ['ticketTrash', days(data.limits.ticketTrashDays)],
               ['spaceCleanup', days(data.limits.spaceCleanupDays)],
             ] as const).map(([name, value]) => (
@@ -48,7 +64,7 @@ export function StorageCard({ workspaceId }: { workspaceId: string }) {
               </div>
             ))}
           </dl>
-          <p className="field-hint">{t('admin.storage.measuredAt', { time: new Date(data.measuredAt).toLocaleString(locale) })}</p>
+          <p className="field-hint">{t('admin.storage.measuredAt', { time: formatStamp(data.measuredAt, locale) })} · {t('admin.storage.operatorSets')}</p>
         </>
       ) : null}
     </section>

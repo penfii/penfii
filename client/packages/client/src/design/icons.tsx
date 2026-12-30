@@ -9,6 +9,10 @@ function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
   )
 }
 
+export const InfoIcon = () => <Icon><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 8h.01" /></Icon>
+export const PersonIcon = () => <Icon><circle cx="12" cy="8" r="3.5" /><path d="M5 20a7 7 0 0 1 14 0" /></Icon>
+export const HashIcon = () => <Icon><path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16" /></Icon>
+export const TaskIcon = () => <Icon><path d="M5 4h14v16H5zM9 12l2 2 4-5" /></Icon>
 export const PaperclipIcon = () => <Icon><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.6 8.6a2 2 0 0 1-3-3L14 7" /></Icon>
 export const DownloadIcon = () => <Icon><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" /></Icon>
 export const PlugIcon = () => <Icon><path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zm6 9v4" /></Icon>
@@ -40,6 +44,7 @@ export const PlayIcon = () => <Icon><path d="M8 5.5v13l11-6.5z" /></Icon>
 export const ExpandIcon = () => <Icon><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></Icon>
 
 export const CheckIcon = () => <Icon size={18}><path d="m5 12.5 4.5 4.5L19 7.5" /></Icon>
+export const AlertIcon = () => <Icon size={18}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V13M12 16.2v.01" /></Icon>
 export const DotIcon = () => <Icon size={18}><circle cx="12" cy="12" r="4.5" fill="currentColor" /></Icon>
 export const ClockIcon = () => <Icon size={18}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></Icon>
 export const SunriseIcon = () => <Icon size={18}><path d="M4 18h16M7 18a5 5 0 0 1 10 0M12 6v3M5.6 9.6l1.7 1.7M18.4 9.6l-1.7 1.7" /></Icon>

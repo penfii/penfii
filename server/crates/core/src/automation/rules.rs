@@ -64,10 +64,7 @@ pub(crate) async fn ensure_actor(
     conn: &mut PgConnection,
     workspace_id: Uuid,
 ) -> Result<Uuid, CoreError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("automation-actor:{workspace_id}"))
-        .execute(&mut *conn)
-        .await?;
+    crate::locks::automation_actor(&mut *conn, workspace_id).await?;
     if let Some(id) = sqlx::query_scalar::<_, Uuid>(
         "SELECT user_id FROM penfii.automation_actors WHERE workspace_id=$1",
     )
@@ -985,7 +982,8 @@ pub async fn owner_candidates(
     project_id: Option<Uuid>,
     query: Option<&str>,
 ) -> Result<Vec<penfii_contracts::AutomationOwnerCandidate>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let scope_kind = if project_id.is_some() {
         "PROJECT"
     } else {
@@ -1410,7 +1408,8 @@ pub async fn reapproval_preview(
     actor: Uuid,
     rule_id: Uuid,
 ) -> Result<AutomationValidation, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let rule = load_rule(&mut tx, rule_id, false).await?;
     require_manage(
         &mut tx,

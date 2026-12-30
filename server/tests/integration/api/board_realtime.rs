@@ -26,9 +26,14 @@ pub(super) struct Live {
     server: tokio::task::JoinHandle<()>,
 }
 
+/// The period of [`Live::start`], in seconds: longer than any test.
+pub(super) const NO_HEARTBEAT_SEC: u64 = 3600;
+
 impl Live {
+    /// Sockets without a heartbeat: at each one a socket also sends what it was not told of, so a test that takes longer
+    /// than the interval would get frames of what it wrote quietly. `beating` is for the tests of the heartbeat.
     pub(super) async fn start(world: &World, capacity: usize) -> Live {
-        Live::serve(world, capacity, Duration::from_secs(15)).await
+        Live::serve(world, capacity, Duration::from_secs(NO_HEARTBEAT_SEC)).await
     }
 
     /// Sockets that check their session, and send their heartbeat, every `every`.
@@ -73,7 +78,7 @@ pub(super) async fn connect(live: &Live, cookie: &str, path: &str) -> Ws {
     ws
 }
 
-async fn open_board(live: &Live, cookie: &str, project_id: &str) -> Ws {
+pub(super) async fn open_board(live: &Live, cookie: &str, project_id: &str) -> Ws {
     let mut ws = connect(live, cookie, &format!("/v1/ws/projects/{project_id}")).await;
     ws.send(WsMessage::Text(
         json!({"v": 1, "type": "hello", "afterChangeSeq": 0})
@@ -88,7 +93,7 @@ async fn open_board(live: &Live, cookie: &str, project_id: &str) -> Ws {
 }
 
 /// Opens the board socket with a position (what the client saw last): every frame before `project.ready`, then that frame.
-async fn open_board_after(
+pub(super) async fn open_board_after(
     live: &Live,
     cookie: &str,
     project_id: &str,
@@ -142,7 +147,7 @@ pub(super) async fn next_frame(ws: &mut Ws) -> Option<Value> {
 }
 
 /// The close code of the socket's end (frames before it are skipped); `None` when it ended without one or not in time.
-async fn next_close_code(ws: &mut Ws) -> Option<u16> {
+pub(super) async fn next_close_code(ws: &mut Ws) -> Option<u16> {
     loop {
         match timeout(Duration::from_secs(10), ws.next()).await.ok()?? {
             Ok(WsMessage::Close(Some(frame))) => return Some(frame.code.into()),
@@ -163,14 +168,20 @@ async fn next_change(ws: &mut Ws) -> (String, String) {
     )
 }
 
-async fn act(live: &Live, cookie: &str, path: &str, key: &str, body: Value) -> (StatusCode, Value) {
+pub(super) async fn act(
+    live: &Live,
+    cookie: &str,
+    path: &str,
+    key: &str,
+    body: Value,
+) -> (StatusCode, Value) {
     let (status, value, _) =
         call(&live.app, "POST", path, Some(cookie), Some(key), Some(body)).await;
     (status, value)
 }
 
 /// A command through the world's own router: it publishes to nobody, so setup leaves no frames behind.
-async fn quiet(
+pub(super) async fn quiet(
     world: &World,
     cookie: &str,
     path: &str,
@@ -190,7 +201,7 @@ async fn quiet(
 }
 
 /// Frames until a `project.resync_required` comes (other frames of the same command may come first).
-async fn until_resync(ws: &mut Ws) -> Value {
+pub(super) async fn until_resync(ws: &mut Ws) -> Value {
     for _ in 0..10 {
         let frame = next_frame(ws).await.expect("a frame");
         if frame["type"] == "project.resync_required" {
@@ -200,23 +211,23 @@ async fn until_resync(ws: &mut Ws) -> Value {
     panic!("no project.resync_required");
 }
 
-async fn ticket(world: &World, project: &str, key: &str, body: Value) -> String {
+pub(super) async fn ticket(world: &World, project: &str, key: &str, body: Value) -> String {
     let (status, value) = make_ticket(world, project, key, body).await;
     assert_eq!(status, StatusCode::CREATED, "{value}");
     value["id"].as_str().unwrap().to_owned()
 }
 
-struct Setup {
-    project: String,
+pub(super) struct Setup {
+    pub(super) project: String,
     workflow: Value,
-    viewer: String,
-    open: String,
-    hidden: String,
+    pub(super) viewer: String,
+    pub(super) open: String,
+    pub(super) hidden: String,
 }
 
 /// A Project with a person who only reads it, an ordinary ticket and a ticket in a private channel that
 /// person is not in.
-async fn setup(world: &World, name: &str) -> Setup {
+pub(super) async fn setup(world: &World, name: &str) -> Setup {
     let (project, workflow) = new_project(world, world.workspace_id, name).await;
     let email = format!("{name}-viewer@penfii.test");
     let viewer = viewer_cookie(world, world.workspace_id, &email).await;
@@ -517,6 +528,7 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
             ticket_revision_no: 1,
             change_kind: "ticket.updated".into(),
             write_id: None,
+            shown_in: Default::default(),
         })
         .unwrap();
     live.changes
@@ -527,6 +539,7 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
             ticket_revision_no: 1,
             change_kind: "ticket.updated".into(),
             write_id: None,
+            shown_in: Default::default(),
         })
         .unwrap();
     assert_eq!(
@@ -549,6 +562,7 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
             ticket_revision_no: 1,
             change_kind: "ticket.updated".into(),
             write_id: None,
+            shown_in: Default::default(),
         })
         .unwrap();
     assert_eq!(
@@ -584,6 +598,7 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
                 ticket_revision_no: 1,
                 change_kind: "ticket.updated".into(),
                 write_id: None,
+                shown_in: Default::default(),
             })
             .unwrap();
     }
@@ -1249,9 +1264,10 @@ async fn losing_the_project_tells_someone_who_held_no_channel_membership(pool: P
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     // A notice the user socket would pass on if it were still open, published after the removal.
-    live.changes
-        .send(ChangeNotice::Inbox { user_id: viewer_id })
-        .unwrap();
+    // Sending fails when the socket was the last to listen and has closed already.
+    let _ = live
+        .changes
+        .send(ChangeNotice::Inbox { user_id: viewer_id });
     let user_frame = next_frame(&mut user).await;
     assert!(
         user_frame.is_none(),
@@ -1320,9 +1336,7 @@ async fn losing_the_project_through_its_team_tells_the_teams_people(pool: PgPool
     for (what, method, path, body) in losses {
         let mut user = open_user(&live, &cookie).await;
         run(method, path, body).await;
-        live.changes
-            .send(ChangeNotice::Inbox { user_id: member })
-            .unwrap();
+        let _ = live.changes.send(ChangeNotice::Inbox { user_id: member });
         let frame = next_frame(&mut user).await;
         assert!(frame.is_none(), "{what}: the user socket closes: {frame:?}");
         // In again for the next way out.
@@ -1634,6 +1648,7 @@ async fn a_new_project_role_reaches_the_persons_open_board_and_user_socket(pool:
             ticket_revision_no: 1,
             change_kind: "ticket.updated".into(),
             write_id: None,
+            shown_in: Default::default(),
         })
         .unwrap();
     assert_eq!(

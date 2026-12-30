@@ -11,6 +11,7 @@ import { REPLY_FOCUS_STATE } from '../modules/conversations/messageHref'
 import { api } from '../api'
 import { useI18n } from '../i18n/I18nProvider'
 import { queryKeys } from '../data/queryKeys'
+import { applyCounts } from '../modules/attention/spaceCounts'
 import { ChannelReadOnlyBar } from '../modules/spaces/ArchivedBanner'
 import { canChangeChannel } from '../modules/spaces/capabilities'
 import { channelReadOnlyBy } from '../modules/spaces/lifecycle'
@@ -43,6 +44,7 @@ import type { DraftNotice } from '../modules/conversations/draftController'
 import { MentionSearchContext, useMentionSearch, type MentionScope } from '../modules/conversations/useMentionSearch'
 import { TARGET_MESSAGE_PARAM, targetMessageOf, withoutTargetMessage } from '../modules/conversations/messageHref'
 import { QueryError } from '../ui/QueryError'
+import { noAnswer } from '../ui/lostAnswer'
 
 export function ConversationPane({
   workspaceId,
@@ -54,6 +56,7 @@ export function ConversationPane({
   heading,
   threadBase,
   projectId,
+  onGone,
 }: {
   workspaceId: string
   conversationId: string
@@ -65,6 +68,8 @@ export function ConversationPane({
   threadBase: string
   /** The Project the conversation was opened from, for the way back when it cannot be opened. */
   projectId?: string
+  /** The conversation's read was refused: the pane now says that it cannot be opened. */
+  onGone?: () => void
 }) {
   const { t } = useI18n()
   const location = useLocation()
@@ -154,22 +159,22 @@ export function ConversationPane({
     ? <ChannelReadOnlyBar workspaceId={workspaceId} channel={{ id: channel.id, name: channel.name, archivedAt: channel.archivedAt, archivedBy: channel.archivedBy }} by={readOnlyBy} canChange={canChangeChannel(channel, workspaceRole, channelProject)} />
     : null
   const channelRole = channel?.role ?? null
-  const [joinFailed, setJoinFailed] = useState(false)
+  const [joinFailed, setJoinFailed] = useState<false | 'lost.done' | 'error.generic'>(false)
   async function join() {
     if (!channel) return
     setJoinFailed(false)
     try {
       await api.joinChannel(channel.id)
       await queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
-    } catch {
-      setJoinFailed(true)
+    } catch (caught) {
+      setJoinFailed(noAnswer(caught) ? 'lost.done' : 'error.generic')
     }
   }
   const joinBar = (
     <div className="join-bar">
       <p>{t('channel.joinPrompt')}</p>
       <Button type="button" onClick={() => void join()}>{t('channel.join')}</Button>
-      {joinFailed ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
+      {joinFailed ? <p className="form-error" role="alert">{t(joinFailed)}</p> : null}
     </div>
   )
   const [channelDoc, setChannelDoc] = useState('')
@@ -327,7 +332,8 @@ export function ConversationPane({
       // Sent: no longer unsent, even when this box is gone and cannot empty itself.
       settleUnsent(`conversation:${conversationId}`, which === 'channel' ? 'message' : 'reply', textAtSend)
       forgetSentUploads(extras.fileIds)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
+      // The side list's line of this conversation (its last text, its place among the DMs), without reading the whole Space.
+      applyCounts(queryClient, workspaceId, [conversationId])
       // The person has gone to another conversation or thread: its box, attachments and lists are not this message's.
       if (shown.current[which] !== target) return
       // Text typed ahead while the send was in flight stays; the sent part goes. At once (flushSync): a key typed before a
@@ -438,7 +444,7 @@ export function ConversationPane({
             attempt={channelOutbound.attempt}
             onRetry={() => void send('channel')}
             onMessages={delivered}
-            onNotFound={() => setNotFound(true)}
+            onNotFound={() => { setNotFound(true); onGone?.() }}
             targetMessageId={targetMessageId}
             onLeaveTarget={leaveTarget}
             watchMessageId={threadRootId}

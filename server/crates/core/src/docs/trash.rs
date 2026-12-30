@@ -129,24 +129,35 @@ pub(super) async fn write_refusal(
     }
 }
 
-/// Whether a Project the page is in (or is shared with) is archived or in the trash: a page there is not restored.
-async fn project_closed(conn: &mut PgConnection, row: &TrashRow) -> Result<bool, CoreError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM penfii.projects pr WHERE pr.id IN ($1, $2)
-                        AND (pr.archived_at IS NOT NULL OR pr.trashed_at IS NOT NULL))",
+/// Why a Project the page is in (or is shared with) keeps it from being restored or erased, when one does. In the trash
+/// is told before archived, as `require_project_open` does: a person sent to the archive would not find it there.
+async fn project_closed(
+    conn: &mut PgConnection,
+    row: &TrashRow,
+) -> Result<Option<&'static str>, CoreError> {
+    let trashed: Option<bool> = sqlx::query_scalar(
+        "SELECT bool_or(pr.trashed_at IS NOT NULL) FROM penfii.projects pr
+          WHERE pr.id IN ($1, $2) AND (pr.archived_at IS NOT NULL OR pr.trashed_at IS NOT NULL)",
     )
     .bind(row.project_id)
     .bind(row.scope_project_id)
     .fetch_one(&mut *conn)
-    .await?)
+    .await?;
+    Ok(trashed.map(|trashed| {
+        if trashed {
+            "project_trashed"
+        } else {
+            "project_archived"
+        }
+    }))
 }
 
 /// A page of an archived or trashed Project is neither restored nor erased: the Project is read-only until it is back.
 async fn require_open(conn: &mut PgConnection, row: &TrashRow) -> Result<(), CoreError> {
-    if project_closed(conn, row).await? {
-        return Err(CoreError::project_not_writable("project_archived"));
+    match project_closed(conn, row).await? {
+        Some(why) => Err(CoreError::project_not_writable(why)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether the person may put a page at the top of the tree (of its Project, for a page that belongs to one).
@@ -276,7 +287,7 @@ pub(super) async fn get_trashed(
     let page = super::load_page_in(conn, page_id, true).await?;
     let mut value = super::page_json_with(conn, actor, page, rights).await?;
     let closed = project_closed(conn, &row).await?;
-    let can_restore = rights.manage && !closed;
+    let can_restore = rights.manage && closed.is_none();
     let mut restore_to = Value::Null;
     let mut restorable = 0;
     if can_restore {
@@ -299,8 +310,8 @@ pub(super) async fn get_trashed(
         "trashedAt": row.deleted_at.map(time),
         "trashedBy": person(conn, row.trashed_by).await?,
         "canRestore": can_restore,
-        "canPurge": rights.manage && !closed,
-        "restoreBlocked": closed.then_some("project_archived"),
+        "canPurge": rights.manage && closed.is_none(),
+        "restoreBlocked": closed,
         "restorePages": restorable,
         "restoreTo": restore_to,
         "needsPlace": can_restore && restore_to.is_null(),
@@ -445,7 +456,8 @@ pub async fn restore_places(
     page_id: Uuid,
     query: Option<&str>,
 ) -> Result<Value, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let row = readable_trashed(&mut conn, actor, page_id, false).await?.0;
     if !visibility::trashed_doc_rights(&mut conn, actor, &[page_id])
         .await?
@@ -465,7 +477,7 @@ async fn places(
     row: &TrashRow,
     query: Option<&str>,
 ) -> Result<Value, CoreError> {
-    if project_closed(conn, row).await? {
+    if project_closed(conn, row).await?.is_some() {
         return Ok(json!({"top": false, "items": [], "truncated": false}));
     }
     let top = top_allowed(conn, actor, row).await?;
@@ -569,7 +581,7 @@ fn no_place() -> CoreError {
 /// Restores a page from the trash, with the pages that went with it. One transaction; a refusal changes nothing.
 ///
 /// * Only a manager of the page restores it (`forbidden` for a reader who is not one).
-/// * A page of an archived or trashed Project stays (`project_archived`).
+/// * A page of an archived or trashed Project stays (`project_archived`, `project_trashed`).
 /// * `Place::Original`: the page goes back under the page it hung under, or to the top where it was, when that page is
 ///   live and the person may add pages under it. Otherwise nothing is written and the answer is
 ///   `restore_place_required` (choose a place; the answer does not say what became of the old one), or
@@ -592,10 +604,7 @@ pub async fn restore(
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(CoreError::NotFound)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
-        .bind(workspace)
-        .execute(&mut *tx)
-        .await?;
+    crate::locks::doc_tree(&mut tx, workspace).await?;
     let (row, rights) = readable_trashed(&mut tx, actor, page_id, true).await?;
     if !rights.manage {
         return Err(CoreError::forbidden(
@@ -699,7 +708,9 @@ async fn page_files(
 ) -> Result<(Vec<Uuid>, Vec<Uuid>), CoreError> {
     let on_page: Vec<Uuid> = sqlx::query_scalar(
         "SELECT file_id FROM penfii.doc_page_files WHERE page_id=$1
-         UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1",
+         UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1
+         UNION SELECT rf.file_id FROM penfii.doc_record_files rf
+               JOIN penfii.doc_records r ON r.id = rf.record_id WHERE r.page_id=$1",
     )
     .bind(page_id)
     .fetch_all(&mut *conn)
@@ -727,6 +738,8 @@ async fn held_elsewhere(
     let rows: Vec<Uuid> = sqlx::query_scalar(
         "SELECT file_id FROM penfii.doc_page_files WHERE file_id = ANY($1) AND page_id <> $2
          UNION SELECT file_id FROM penfii.doc_version_files WHERE file_id = ANY($1) AND page_id <> $2
+         UNION SELECT rf.file_id FROM penfii.doc_record_files rf
+               JOIN penfii.doc_records r ON r.id = rf.record_id WHERE rf.file_id = ANY($1) AND r.page_id <> $2
          UNION SELECT file_id FROM penfii.message_attachments WHERE file_id = ANY($1)
          UNION SELECT file_id FROM penfii.ticket_attachments WHERE file_id = ANY($1)
          UNION SELECT file_id FROM penfii.message_version_files WHERE file_id = ANY($1)
@@ -745,7 +758,8 @@ async fn held_elsewhere(
 /// its files go and how many stay because something else names them, and the pages below it that stay in the trash.
 /// Pages below it the person may not read are not counted; they are reported as `hiddenBelow`.
 pub async fn purge_preview(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let (row, rights) = readable_trashed(&mut conn, actor, page_id, false).await?;
     if !rights.manage {
         return Err(CoreError::forbidden(
@@ -807,10 +821,7 @@ pub async fn purge(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, C
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(CoreError::NotFound)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
-        .bind(workspace)
-        .execute(&mut *tx)
-        .await?;
+    crate::locks::doc_tree(&mut tx, workspace).await?;
     let (row, rights) = readable_trashed(&mut tx, actor, page_id, true).await?;
     if !rights.manage {
         return Err(CoreError::forbidden(
@@ -867,6 +878,8 @@ async fn purge_in_tx(
         "DELETE FROM penfii.doc_comments WHERE page_id = $1",
         "DELETE FROM penfii.doc_version_files WHERE page_id = $1",
         "DELETE FROM penfii.doc_versions WHERE page_id = $1",
+        // The files of the records go with them (ON DELETE CASCADE).
+        "DELETE FROM penfii.doc_records WHERE page_id = $1",
         "DELETE FROM penfii.doc_page_files WHERE page_id = $1",
         "DELETE FROM penfii.doc_page_participants WHERE page_id = $1",
         "DELETE FROM penfii.doc_page_targets WHERE page_id = $1 OR (target_kind = 'DOC' AND target_id = $1)",
@@ -981,10 +994,7 @@ pub(crate) async fn erase_restored(
     workspace_id: Uuid,
     page_id: Uuid,
 ) -> Result<Reapplied, CoreError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
-        .bind(workspace_id)
-        .execute(&mut *tx)
-        .await?;
+    crate::locks::doc_tree(tx, workspace_id).await?;
     let row = load_row(tx, page_id, true).await?;
     let Some(row) = row.filter(|row| row.workspace_id == workspace_id) else {
         return Ok(Reapplied::NotFound);

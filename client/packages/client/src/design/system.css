@@ -177,7 +177,7 @@ select:where(:not([multiple]):not([size])) {
   align-items: center;
   border-radius: 999px;
   padding: 0.05rem 0.45rem;
-  font-size: 0.75rem;
+  font-size: max(0.75rem, 10px);
   background: var(--bg-muted);
   color: var(--text-secondary);
 }
@@ -208,7 +208,7 @@ select:where(:not([multiple]):not([size])) {
 .tab.active .tab-count { background: var(--accent-soft); color: var(--accent-strong); }
 
 /* One circle everywhere (PFI-272): 20 px unless the place gives it another size. */
-.avatar { display: inline-grid; place-items: center; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--bg-sunken); color: var(--text-secondary); font-size: .6rem; font-weight: 650; flex: none; overflow: hidden; }
+.avatar { display: inline-grid; place-items: center; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--bg-sunken); color: var(--text-secondary); font-size: max(.6rem, 9.6px); font-weight: 650; flex: none; overflow: hidden; }
 .avatar[data-initials]::before { content: attr(data-initials); }
 
 .avatar.has-photo { padding: 0; background: var(--bg-sunken); }
@@ -298,6 +298,12 @@ select:where(:not([multiple]):not([size])) {
 
 .gate-locale { display: flex; justify-content: flex-end; }
 .gate-locale .btn { border: 0; border-radius: 18px; background: var(--bg); color: var(--text-secondary); font-size: 0.8rem; font-weight: 500; padding: 0.55rem 1.1rem; }
+/* A finger gets 44px; what is drawn stays as it was. */
+@media (pointer: coarse) {
+  .gate-locale .btn { position: relative; }
+  .gate-locale .btn::after { content: ''; position: absolute; inset: -4px 0; }
+  .gate-panel .card > a { padding-block: 12px; margin-block: -12px; }
+}
 
 .gate-panel .card {
   display: grid;
@@ -362,7 +368,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; box-shado
 .dialog-head .icon-button { flex: none; margin-left: var(--space-2); }
 
 .menu-list { display: grid; gap: 2px; min-width: 11rem; }
-.menu-list button { border: 0; border-radius: var(--radius-sm); padding: 0.4rem 0.6rem; background: transparent; text-align: left; }
+.menu-list button { border: 0; border-radius: var(--radius-sm); padding: calc(0.4rem + var(--row-d)) 0.6rem; background: transparent; text-align: left; }
 .menu-list button:hover { background: var(--bg-muted); }
 .conflict-actions { display: flex; gap: var(--space-2); justify-content: flex-end; margin-top: var(--space-2); }
 
@@ -376,7 +382,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; box-shado
 .gate-panel .card label.login-check { display: flex; align-items: flex-start; gap: 0.6rem; color: var(--text-secondary); font-weight: 400; }
 .gate-panel .card label.login-check input { flex: none; width: 1rem; height: 1rem; min-height: 0; margin: 0.15rem 0 0; padding: 0; }
 .login-check .hint { word-break: keep-all; display: block; margin-top: 0.15rem; font-weight: 400; }
-.last-used { margin-left: 0.5rem; padding: 0.05rem 0.45rem; border-radius: var(--radius-sm); background: var(--bg-muted); color: var(--text-secondary); font-size: 0.7rem; font-weight: 500; }
+.last-used { margin-left: 0.5rem; padding: 0.05rem 0.45rem; border-radius: var(--radius-sm); background: var(--bg-muted); color: var(--text-secondary); font-size: max(0.7rem, 10px); font-weight: 500; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A skip link (X2-03: to the page's work; QA1-E2E-005: to a conversation's message box): the first Tab stop of its region,
    out of sight until the keyboard is on it, then at the region's top left over everything. */
@@ -386,7 +392,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; box-shado
 .chosen-select-note { font-size: 0.85rem; color: var(--text-muted); margin-inline-start: var(--space-2); }
 .chosen-select-note:empty { margin: 0; }
 
-button.secondary { min-height: 28px; padding: 0 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 0.75rem; }
+button.secondary { min-height: 28px; padding: 0 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); font-size: max(0.75rem, 10px); }
 button.secondary:hover { background: var(--bg); }
 button.secondary.danger-outline { min-height: 36px; color: var(--danger); font-size: 0.8rem; }
 .provider-buttons button.secondary { min-height: 44px; padding: 0 1rem; border-radius: var(--radius-md); border-color: var(--border-strong); color: var(--text); font-size: inherit; font-weight: 500; }
@@ -411,13 +417,15 @@ button.secondary.danger-outline { min-height: 36px; color: var(--danger); font-s
 
 /* The button row that closes an inline form or dialog, and a bordered note inside it. */
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
+/* Why the button did not work stands in its row, above it: a phone pins the row, and a text above the row would lie behind it. */
+.dialog-actions > :is(.form-error, .board-error) { flex: 1 0 100%; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .callout { border: 1px solid var(--border); border-radius: var(--radius-md, 10px); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; overflow-wrap: anywhere; }
 .doc-comments .comment-list { margin-bottom: var(--space-3); }
 
 /* Row actions menu (ActionMenu): the overflow button, its menu on a desktop, and the destructive row. */
 .action-menu { position: relative; display: inline-flex; }
 .action-menu-panel { position: absolute; right: 0; top: calc(100% + 4px); /* placed `fixed` by ActionMenu once measured */ z-index: 20; min-width: 12rem; display: grid; padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-md); }
-.action-menu-item { display: block; width: 100%; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); white-space: nowrap; }
+.action-menu-item { display: block; width: 100%; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; padding: calc(var(--space-2) + var(--row-d)) var(--space-3); border-radius: var(--radius-sm); white-space: nowrap; }
 .action-menu-item:hover:not(:disabled), .action-menu-item:focus-visible { background: var(--bg-muted); }
 .action-menu-item.danger { color: var(--danger); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius-sm) var(--radius-sm); margin-top: var(--space-1); padding-top: var(--space-2); }
 .action-menu-item.danger:first-child { border-top: 0; margin-top: 0; border-radius: var(--radius-sm); }
@@ -490,7 +498,7 @@ button.secondary.danger-outline { min-height: 36px; color: var(--danger); font-s
 [data-linked] { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 
 /* The AI app something was done through: the name is the app's own text, so it is cut to one line. */
-.via-chip { display: inline-block; max-width: min(18em, calc(100% - .5rem)); margin-left: .5rem; padding: 0 .4rem; overflow: hidden; border: 1px solid var(--border); border-radius: 999px; vertical-align: bottom; font-size: .75rem; color: var(--text-muted); white-space: nowrap; text-overflow: ellipsis; }
+.via-chip { display: inline-block; max-width: 100%; padding: 0 .4rem; overflow: hidden; border: 1px solid var(--border); border-radius: 999px; vertical-align: bottom; font-size: max(.75rem, 10px); color: var(--text-muted); white-space: nowrap; text-overflow: ellipsis; }
 
 /* What a browser draws when no rule says otherwise: a groove round a group, bright in the dark theme (UI-1 C-11). */
 fieldset { border: 1px solid var(--border); border-radius: var(--radius-md); }
@@ -501,3 +509,8 @@ fieldset { border: 1px solid var(--border); border-radius: var(--radius-md); }
 .team-roster tbody select { min-width: 11rem; }
 /* A text read under its heading, and the button that edits it: apart (UI-2). */
 .short-markdown-edit > .short-markdown-view + button { margin-top: var(--space-2); }
+/* A text button or link standing alone is never under 24px for a mouse (PFI-353). No specificity: any larger rule wins. */
+:where(.link-button, .standalone-link, .icon-add, .tree-heading-link, .home-section-head a) { min-block-size: 24px; }
+@media (pointer: coarse) { .tab { min-block-size: max(44px, 2.75rem); } }
+/* In the dark the raised surface is darker than the track, so the chosen part of a switch takes the strongest one (PFI-353). */
+:root[data-theme="dark"] :is(.segment:has(input:checked), .hview-segment button[aria-pressed="true"], .view-layout.on) { background: var(--border-strong); }

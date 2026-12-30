@@ -1,4 +1,5 @@
 import { clearOwnDraft, discardOffered, findDraft, ownDraft, settleOwnDraft, takeDraft, writeOwnDraft } from '../../app/tabDrafts'
+import { dropExpiredDrafts } from './draftExpiry'
 
 type EditDraft = {
   v: 2
@@ -19,7 +20,7 @@ type EditDraft = {
 /** One draft per person, page and tab (M52): a save in one tab never removes another tab's unsaved text. */
 /** Every edit draft of a Doc starts with this (the sign-out counts them, see `keptDrafts`). */
 export const EDIT_DRAFT_PREFIX = 'penfii.doc.editDraft.v2'
-const editDraftBase = (userId: string, docId: string) => `${EDIT_DRAFT_PREFIX}:${userId}:${docId}`
+export const editDraftBase = (userId: string, docId: string) => `${EDIT_DRAFT_PREFIX}:${userId}:${docId}`
 
 function parse(raw: string): EditDraft | null {
   try {
@@ -51,6 +52,7 @@ export type FoundEditDraft = {
 }
 
 export async function findEditDraft(userId: string, docId: string): Promise<FoundEditDraft> {
+  await dropExpiredDrafts(editDraftBase(userId, docId))
   const found = await findDraft(editDraftBase(userId, docId), (raw) => parse(raw)?.savedAt ?? 0)
   const draft = found.raw === null ? null : parse(found.raw)
   return { draft, tab: draft ? found.tab : null, raw: draft ? found.raw : null, others: found.others, elsewhere: found.elsewhere }

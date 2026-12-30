@@ -82,6 +82,14 @@ describe('a page in the trash', () => {
     expect(within(closed).queryByRole('button', { name: '복원' })).toBeNull()
     expect(within(closed).getByRole('button', { name: '영구 삭제…' })).toBeTruthy()
   })
+
+  it('says that the Project is in the trash when that is why the page cannot come back', async () => {
+    api.getDoc.mockResolvedValue(trashed({}, { canRestore: false, canPurge: false, restoreBlocked: 'project_trashed', restoreTo: null }))
+    mount()
+    const box = (await banner()).closest('[role="status"]') as HTMLElement
+    expect(within(box).getByText('프로젝트가 휴지통에 있어 복원하거나 영구 삭제할 수 없습니다.')).toBeTruthy()
+    expect(within(box).queryByText('복원은 문서 관리자만 할 수 있습니다.')).toBeNull()
+  })
 })
 
 // UI-3-S-2: trashed while somebody was writing: their text is kept, and the page says so.
@@ -198,7 +206,8 @@ describe('restoring', () => {
     [404, 'not_found', '이 문서는 영구 삭제되어 찾을 수 없습니다.'],
     [403, 'forbidden', '복원은 문서 관리자만 할 수 있습니다.'],
     [409, 'project_archived', '프로젝트가 보관되어 있어 복원하거나 영구 삭제할 수 없습니다.'],
-    [500, 'internal', '복원하지 못했습니다. 문서는 휴지통에 그대로 있습니다.'],
+    [409, 'other', '복원하지 못했습니다. 문서는 휴지통에 그대로 있습니다.'],
+    [500, 'internal', '답을 받지 못해 처리되었는지 알 수 없습니다. 지금 상태를 확인한 뒤 필요하면 다시 시도해 주세요.'],
   ])('answers a refusal (%i %s) in words and leaves the page as it was', async (status, code, message) => {
     api.restoreDoc.mockRejectedValue(refusal(status, code))
     mount()
@@ -241,7 +250,7 @@ describe('erasing for good', () => {
 
   it('does nothing when the password step is cancelled, and says that nothing was erased when the call fails', async () => {
     api.getDocPurgePreview.mockResolvedValue({ id: 'p1', title: '회의록', versions: 0, comments: 0, filesErased: 0, filesKept: 0, trashedBelow: 0, hiddenBelow: false })
-    api.purgeDoc.mockRejectedValueOnce(new ApiError(403, 'reauth_required', 'reauth', { methods: ['password'] })).mockRejectedValueOnce(refusal(500, 'internal'))
+    api.purgeDoc.mockRejectedValueOnce(new ApiError(403, 'reauth_required', 'reauth', { methods: ['password'] })).mockRejectedValueOnce(refusal(409, 'other'))
     mount()
     await banner()
     fireEvent.click(screen.getByRole('button', { name: '영구 삭제…' }))

@@ -87,9 +87,10 @@ fn schema_channel_update() -> Value {
     object_schema(
         json!({
             "channelId": channel_id(),
+            "name": {"type": "string", "description": "New name, at most 200 characters. A name another channel of the same Project (or of the Workspace-wide channels) already has is refused (channel_name_taken)."},
             "description": short_markdown_input("The channel description, at most 2000 characters. null clears it.", true),
             "allowMemberInvites": {"type": "boolean", "description": "Whether ordinary members may add people."},
-            "expected": super::expected_property(json!({"description": {"type": ["string", "null"]}}))
+            "expected": super::expected_property(json!({"name": {"type": "string"}, "description": {"type": ["string", "null"]}}))
         }),
         &["channelId"],
     )
@@ -115,6 +116,7 @@ async fn channel_update(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Do
         pool,
         user,
         id,
+        string_arg(args, "name"),
         None,
         description.as_deref(),
         allow,
@@ -145,7 +147,8 @@ async fn channel_set_visibility(
     let visibility =
         string_arg(args, "visibility").ok_or_else(|| Failure::invalid("visibility is required"))?;
     let (channel, notices) =
-        conversation::update_channel(pool, user, id, Some(visibility), None, None, None).await?;
+        conversation::update_channel(pool, user, id, None, Some(visibility), None, None, None)
+            .await?;
     announce(ctx, notices);
     Ok(Done::about(to_value(&channel)?, "channel", id))
 }
@@ -797,7 +800,7 @@ pub static OPS: &[Operation] = &[
         "channel.create",
         "channel_create",
         "Create a channel",
-        "Create a channel (PUBLIC or PRIVATE), optionally linked to a Project the person may use (and narrowed to one of its Teams). The creator becomes its manager. Names are not unique: a channel is known by its id, and another call with the same name creates another channel. To retry safely send idempotencyKey: the same key with the same request returns the first channel, the same key with a different request is refused (idempotency_conflict).",
+        "Create a channel (PUBLIC or PRIVATE), optionally linked to a Project the person may use (and narrowed to one of its Teams). The creator becomes its manager. A name another channel of the same Project (or of the Workspace-wide channels) already has is refused (channel_name_taken). To retry safely send idempotencyKey: the same key with the same request returns the first channel, the same key with a different request is refused (idempotency_conflict).",
         &["conversation:write"],
         RiskClass::Write,
         WorkspaceResolver::Argument,
@@ -809,7 +812,7 @@ pub static OPS: &[Operation] = &[
         "channel.update",
         "channel_update",
         "Change channel settings",
-        "Change a channel's description and whether members may invite others (channel managers only). Changing PUBLIC/PRIVATE is channel_set_visibility. Send `expected.description` with the text you read, so that another person's change is not overwritten (version_conflict).",
+        "Change a channel's name, its description and whether members may invite others (channel managers only). Changing PUBLIC/PRIVATE is channel_set_visibility. Send `expected.name` / `expected.description` with what you read, so that another person's change is not overwritten (version_conflict).",
         &["conversation:write"],
         RiskClass::Write,
         CHANNEL,
@@ -1002,7 +1005,7 @@ pub static OPS: &[Operation] = &[
     .dedupe(Dedupe::CoreKey),
 ];
 
-fn optional_seq(args: &Value, name: &str) -> Result<Option<i64>, Failure> {
+pub(super) fn optional_seq(args: &Value, name: &str) -> Result<Option<i64>, Failure> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => int_arg(args, name).map(Some),

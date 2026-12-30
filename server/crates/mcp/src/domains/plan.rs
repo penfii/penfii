@@ -268,31 +268,19 @@ async fn board_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done, F
             .as_u64()
             .filter(|n| (1..=50).contains(n))
             .ok_or_else(|| Failure::invalid("perColumnLimit must be between 1 and 50"))?
-            as usize,
+            as i64,
     };
     let state_filter = args.get("stateId").and_then(parse_uuid);
-    let board = work::full_board(pool, project_id, user).await?;
+    let board = work::board_top(pool, project_id, user, per_column, state_filter).await?;
     let mut value = to_value(&board)?;
     if let Some(columns) = value["columns"].as_array_mut() {
-        if let Some(state) = state_filter {
-            let needle = json!(state);
-            columns.retain(|c| {
-                c["stateId"] == needle
-                    || c["stateIds"]
-                        .as_array()
-                        .is_some_and(|ids| ids.contains(&needle))
-            });
-        }
         for column in columns.iter_mut() {
-            let Some(tickets) = column["tickets"].as_array_mut() else {
+            let Some(returned) = column["tickets"].as_array().map(Vec::len) else {
                 continue;
             };
-            let cut = tickets.len() > per_column;
-            tickets.truncate(per_column);
-            let returned = tickets.len();
             crate::tools::markdown_items(&mut column["tickets"], "descriptionMd", "description");
             column["ticketsReturned"] = json!(returned);
-            if cut {
+            if column["ticketCount"].as_u64() > Some(returned as u64) {
                 column["ticketsTruncated"] = json!(true);
             }
         }
@@ -1063,7 +1051,7 @@ pub static OPS: &[Operation] = &[
         "work.list",
         "work_list",
         "Work across Projects",
-        "Tickets across the Projects the person can read in a Workspace or Team (the My Work / team work dataset), by lens ALL, ASSIGNED, CREATED or WATCHING, paged with `cursor` (limit up to 50). `datasetTruncated` is true when the server's own cap cut the dataset. Read-only; does not change anyone's read state.",
+        "Tickets across the Projects the person can read in a Workspace or Team (the My Work / team work dataset), by lens ALL, ASSIGNED, CREATED or WATCHING, paged with `cursor` (limit up to 50; Tickets moved between pages can repeat or be missed). `datasetTruncated` is true when the server's own cap cut the dataset. Read-only; does not change anyone's read state.",
         PLAN_R,
         RiskClass::Read,
         NO_ARG,
@@ -1512,23 +1500,22 @@ async fn work_list(ctx: &McpContext, principal: &Principal, args: &Value) -> Res
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(Failure::invalid("projectIds must be a list")),
     };
-    let limit = limit_arg(args, 20)? as usize;
-    let offset = clamp_cursor_offset(args)?;
-    let dataset = scope::scope_dataset(&ctx.pool, principal.user_id, target, lens, &only).await?;
-    let total = dataset.tickets.len();
-    let page: Vec<_> = dataset
-        .tickets
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .collect();
-    let next = (offset + page.len() < total).then(|| (offset + page.len()).to_string());
+    let page = scope::scope_page(
+        &ctx.pool,
+        principal.user_id,
+        target,
+        lens,
+        &only,
+        limit_arg(args, 20)?,
+        string_arg(args, "cursor"),
+    )
+    .await?;
     Ok(done(json!({
-        "projects": to_value(&dataset.projects)?,
-        "tickets": to_value(&page)?,
-        "total": total,
-        "datasetTruncated": dataset.truncated,
-        "nextCursor": next,
+        "projects": to_value(&page.projects)?,
+        "tickets": to_value(&page.tickets)?,
+        "total": page.total,
+        "datasetTruncated": page.truncated,
+        "nextCursor": page.next_cursor,
     })))
 }
 

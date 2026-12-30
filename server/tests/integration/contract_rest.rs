@@ -33,6 +33,13 @@ async fn the_answers_about_ones_own_settings_are_as_described(pool: PgPool) {
         Some(json!({"displayName": "Owner"})),
     )
     .await;
+    ask(
+        &env,
+        "PUT",
+        "/v1/me/locale",
+        Some(json!({"locale": "en-US"})),
+    )
+    .await;
 
     let project = new_project(&env, "Watched").await;
     let subscription = format!("/v1/projects/{project}/subscription");

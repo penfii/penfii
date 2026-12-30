@@ -3,7 +3,7 @@ import { selectedText } from './BulkBar'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { BulkResultView } from './BulkBar'
-import type { ArchivePlan, LifecycleAction } from './bulkLifecycle'
+import { answerLost, type ArchivePlan, type LifecycleAction } from './bulkLifecycle'
 import { ArchiveExcluded } from './archiveFeedback'
 
 /**
@@ -56,7 +56,7 @@ export function BulkLifecycleBar({
       {running ? <p className="hint" role="status">{t('bulk.lifecycle.running', { done: running.done, total: running.total })}</p> : null}
       {result ? (
         <p className={failed ? 'board-error' : 'hint'} role={failed ? 'alert' : 'status'}>
-          {failed
+          {answerLost(result) ? t('lost.done') : failed
             ? t(last === 'TRASH' ? 'bulk.lifecycle.trashPartial' : last === 'ARCHIVE' ? 'bulk.lifecycle.archivePartial' : 'bulk.lifecycle.partial', { total: result.total, ok: result.succeeded, failed: result.failed })
             : t(last === 'TRASH' ? 'bulk.lifecycle.trashDone' : last === 'ARCHIVE' ? 'bulk.lifecycle.archiveDone' : 'bulk.lifecycle.allDone', { total: result.total })}
         </p>

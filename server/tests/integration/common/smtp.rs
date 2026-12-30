@@ -46,6 +46,11 @@ impl Received {
                 .decode(joined)
                 .expect("base64 body");
             String::from_utf8(bytes).unwrap().replace("\r\n", "\n")
+        } else if head
+            .to_ascii_lowercase()
+            .contains("content-transfer-encoding: quoted-printable")
+        {
+            unquote(body)
         } else {
             body.to_string()
         }
@@ -217,4 +222,29 @@ async fn serve(
         }
     }
     Ok(())
+}
+
+/// Quoted-printable: an English mail has lines long enough to be folded, a link among them.
+fn unquote(body: &str) -> String {
+    let joined = body.replace("\r\n", "\n").replace("=\n", "");
+    let mut bytes = Vec::with_capacity(joined.len());
+    let mut rest = joined.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let escaped = (first == b'=')
+            .then(|| tail.get(..2))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                bytes.push(byte);
+                rest = &tail[2..];
+            }
+            None => {
+                bytes.push(first);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8(bytes).expect("utf-8 mail body")
 }

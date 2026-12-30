@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
@@ -404,10 +404,10 @@ describe('Project permissions', () => {
     await waitFor(() => expect(api.linkProjectTeam).toHaveBeenCalledWith('p', 'z'))
     expect(api.setProjectTeamRole).not.toHaveBeenCalled()
     fireEvent.change(screen.getByLabelText('Linked: Team role'), { target: { value: 'VIEWER' } })
-    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 'q', 'VIEWER'))
+    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 'q', 'VIEWER', null))
     fireEvent.change(screen.getByLabelText('Builders: Team role'), { target: { value: '' } })
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove access' }))
-    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 't', null))
+    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 't', null, 'EDITOR'))
     fireEvent.click(screen.getByRole('button', { name: 'Unlink Builders' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove access' }))
     await waitFor(() => expect(api.unlinkProjectTeam).toHaveBeenCalledWith('p', 't'))
@@ -450,7 +450,7 @@ describe('Project permissions', () => {
     expect(api.setProjectTeamRole).not.toHaveBeenCalled()
     // Giving a Team another role keeps its people in: nothing to confirm.
     fireEvent.change(role, { target: { value: 'VIEWER' } })
-    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 't', 'VIEWER'))
+    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 't', 'VIEWER', 'EDITOR'))
   })
 
   it('invites a whole team as team access, or picked members as direct roles', async () => {
@@ -465,7 +465,7 @@ describe('Project permissions', () => {
     fireEvent.change(await screen.findByLabelText('Team'), { target: { value: 'z' } })
     fireEvent.change(screen.getByLabelText('Invite role'), { target: { value: 'EDITOR' } })
     fireEvent.click(screen.getByRole('button', { name: 'Invite the whole team' }))
-    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 'z', 'EDITOR'))
+    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 'z', 'EDITOR', null))
     expect(api.linkProjectTeam).toHaveBeenCalledWith('p', 'z')
     expect(api.setProjectGrant).not.toHaveBeenCalled()
     // Picked members: only linked teams are offered, those who already have a direct role are not, and each pick is a direct grant.
@@ -477,18 +477,138 @@ describe('Project permissions', () => {
     expect(screen.queryByLabelText('Vic')).toBeNull()
     fireEvent.click(screen.getByLabelText('Mina'))
     fireEvent.click(screen.getByRole('button', { name: 'Add the people picked' }))
-    await waitFor(() => expect(api.setProjectGrant).toHaveBeenCalledWith('p', 'm1', 'EDITOR'))
+    await waitFor(() => expect(api.setProjectGrant).toHaveBeenCalledWith('p', 'm1', 'EDITOR', null))
     expect(api.setProjectTeamRole).toHaveBeenCalledTimes(1)
   })
 
-  it('says so when a designation fails', async () => {
+  // PFI-308: a person somebody else gave a role meanwhile keeps it, and does not stop the people after them.
+  it('adds the others past a person who got a role meanwhile, and changes that one only over the role shown', async () => {
+    const refused = () => Promise.reject(new ApiError(409, 'version_conflict', 'conflict'))
+    const bea = (role: string) => ({ ...permissions, members: [...permissions.members, { ...permissions.members[0], userId: 'b', displayName: 'Bea', role }] })
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
+    api.getProjectPermissions.mockResolvedValue(permissions)
+    api.getSpace.mockResolvedValue({ teams: [{ id: 't', name: 'Builders' }], projects: [], channels: [], dms: [] })
+    api.searchDirectory.mockResolvedValue({ results: [] })
+    api.getProjectTeamMembers.mockResolvedValue([{ userId: 'a1', displayName: 'Ana' }, { userId: 'b', displayName: 'Bea' }, { userId: 'c', displayName: 'Cy' }])
+    api.setProjectGrant.mockImplementation((_project: string, userId: string) => {
+      if (userId !== 'b') return Promise.resolve()
+      api.getProjectPermissions.mockResolvedValue(bea('ADMIN'))
+      return refused()
+    })
+    mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    fireEvent.click(await screen.findByLabelText('Pick people from a team'))
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: 't' } })
+    for (const name of ['Ana', 'Bea', 'Cy']) fireEvent.click(await screen.findByLabelText(name))
+    fireEvent.click(screen.getByRole('button', { name: 'Add the people picked' }))
+    expect(await screen.findByText('Added 2.')).toBeTruthy()
+    expect(api.setProjectGrant.mock.calls.map((call) => [call[1], call[3]])).toEqual([['a1', null], ['b', null], ['c', null]])
+    expect(screen.getByText('Already has a direct role; not changed (now: Admin)')).toBeTruthy()
+    // Changed again just before the press: refused, and the row shows the newer role.
+    api.setProjectGrant.mockImplementation(() => {
+      api.getProjectPermissions.mockResolvedValue(bea('EDITOR'))
+      return refused()
+    })
+    const use = () => screen.getByRole('button', { name: 'Change to the chosen role: Bea' }) as HTMLButtonElement
+    await waitFor(() => expect(use().disabled).toBe(false))
+    fireEvent.click(use())
+    expect(await screen.findByText('Already has a direct role; not changed (now: Editor)')).toBeTruthy()
+    expect(api.setProjectGrant).toHaveBeenLastCalledWith('p', 'b', 'VIEWER', 'ADMIN')
+    api.setProjectGrant.mockResolvedValue(undefined)
+    await waitFor(() => expect(use().disabled).toBe(false))
+    fireEvent.click(use())
+    expect(await screen.findByText('Role changed')).toBeTruthy()
+    expect(api.setProjectGrant).toHaveBeenLastCalledWith('p', 'b', 'VIEWER', 'EDITOR')
+    // The list goes when the Team changes.
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: '' } })
+    expect(screen.queryByText('Added 2.')).toBeNull()
+  })
+
+  it('lists a picked person who got a direct role before the press, and keeps the row when changing it fails', async () => {
+    const withBea = { ...permissions, members: [...permissions.members, { ...permissions.members[0], userId: 'b', displayName: 'Bea', role: 'ADMIN' }] }
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
+    api.getProjectPermissions.mockResolvedValue(permissions)
+    api.getSpace.mockResolvedValue({ teams: [{ id: 't', name: 'Builders' }], projects: [], channels: [], dms: [] })
+    api.searchDirectory.mockResolvedValue({ results: [] })
+    api.getProjectTeamMembers.mockResolvedValue([{ userId: 'a1', displayName: 'Ana' }, { userId: 'b', displayName: 'Bea' }])
+    api.setProjectGrant.mockResolvedValue(undefined)
+    // Another change on the page reads the permissions again, and Bea has a role by then.
+    api.setProjectTeamRole.mockImplementation(() => {
+      api.getProjectPermissions.mockResolvedValue(withBea)
+      return Promise.resolve()
+    })
+    mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    fireEvent.click(await screen.findByLabelText('Pick people from a team'))
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: 't' } })
+    for (const name of ['Ana', 'Bea']) fireEvent.click(await screen.findByLabelText(name))
+    fireEvent.change(screen.getByLabelText('Linked: Team role'), { target: { value: 'VIEWER' } })
+    await screen.findByLabelText('Bea: Role')
+    fireEvent.click(screen.getByRole('button', { name: 'Add the people picked' }))
+    expect(await screen.findByText('Added 1.')).toBeTruthy()
+    expect(screen.getByText('Already has a direct role; not changed (now: Admin)')).toBeTruthy()
+    expect(api.setProjectGrant.mock.calls.map((call) => call[1])).toEqual(['a1'])
+    api.setProjectGrant.mockRejectedValue(new ApiError(409, 'last_project_admin', 'last admin'))
+    const use = () => screen.getByRole('button', { name: 'Change to the chosen role: Bea' }) as HTMLButtonElement
+    await waitFor(() => expect(use().disabled).toBe(false))
+    fireEvent.click(use())
+    expect(await screen.findByText('The role could not be changed')).toBeTruthy()
+    expect(screen.getByText('Already has a direct role; not changed (now: Admin)')).toBeTruthy()
+    expect(screen.queryByText('Could not be added')).toBeNull()
+    expect(use()).toBeTruthy()
+  })
+
+  it('sends nobody who is no longer shown, and offers no button without a Team', async () => {
+    let linked = true
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
+    api.getProjectPermissions.mockImplementation(() => Promise.resolve(linked ? permissions : { ...permissions, teams: [] }))
+    api.getSpace.mockResolvedValue({ teams: [{ id: 't', name: 'Builders' }], projects: [], channels: [], dms: [] })
+    api.searchDirectory.mockResolvedValue({ results: [] })
+    api.getProjectTeamMembers.mockResolvedValue([{ userId: 'a1', displayName: 'Ana' }, { userId: 'b', displayName: 'Bea' }])
+    api.setProjectGrant.mockResolvedValue(undefined)
+    const { client: queryClient } = mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    fireEvent.click(await screen.findByLabelText('Pick people from a team'))
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: 't' } })
+    for (const name of ['Ana', 'Bea']) fireEvent.click(await screen.findByLabelText(name))
+    // Bea leaves the Team, and the roster is read again.
+    api.getProjectTeamMembers.mockResolvedValue([{ userId: 'a1', displayName: 'Ana' }])
+    await act(() => queryClient.invalidateQueries())
+    await waitFor(() => expect(screen.queryByLabelText('Bea')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Add the people picked' }))
+    expect(await screen.findByText('Added 1.')).toBeTruthy()
+    expect(screen.getByText('Could not be added')).toBeTruthy()
+    expect(api.setProjectGrant.mock.calls.map((call) => call[1])).toEqual(['a1'])
+    // The Team is unlinked while somebody is picked.
+    fireEvent.click(await screen.findByLabelText('Ana'))
+    linked = false
+    await act(() => queryClient.invalidateQueries())
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Add the people picked' }) as HTMLButtonElement).disabled).toBe(true))
+  })
+
+  it('keeps the role another admin gave a whole Team meanwhile, and says so', async () => {
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
+    api.getProjectPermissions.mockResolvedValue(permissions)
+    api.getSpace.mockResolvedValue({ teams: [{ id: 'z', name: 'Free' }], projects: [], channels: [], dms: [] })
+    api.searchDirectory.mockResolvedValue({ results: [] })
+    api.linkProjectTeam.mockResolvedValue(undefined)
+    api.setProjectTeamRole.mockRejectedValue(new ApiError(409, 'version_conflict', 'conflict'))
+    mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    fireEvent.change(await screen.findByLabelText('Team'), { target: { value: 'z' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Invite the whole team' }))
+    expect(await screen.findByText('Someone else changed this first. The latest values are loaded. Try again.')).toBeTruthy()
+    expect(api.setProjectTeamRole).toHaveBeenCalledTimes(1)
+    expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 'z', 'VIEWER', null)
+  })
+
+  it.each([
+    ['is refused', new ApiError(409, 'other', 'x'), 'Could not change permissions'],
+    ['has no answer', new ApiError(502, 'error', 'HTTP 502'), /we do not know whether it was done/],
+  ])('says what is known when a designation %s', async (_why, cause, text) => {
     api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
     api.getProjectPermissions.mockResolvedValue(permissions)
     api.getProjectPins.mockResolvedValue({ pins: [], canManage: true })
-    api.setDesignation.mockRejectedValue(new ApiError(500, 'internal', 'boom'))
+    api.setDesignation.mockRejectedValue(cause)
     mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Edie: Waive dependencies' }))
-    expect(await screen.findByText('Could not change permissions')).toBeTruthy()
+    expect(await screen.findByText(text)).toBeTruthy()
   })
 
   it('keeps the settings of an archived Project for its admin, although the Board answers that nothing can be changed (PFI-156)', async () => {

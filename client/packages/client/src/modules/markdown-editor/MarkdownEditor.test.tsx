@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DISPLAY_DEFAULT, saveDisplay } from '../../design/display'
 import { LOCALE_STORAGE_KEY } from '../../i18n/messages'
 import { renderWithProviders } from '../../test/renderWithProviders'
 import { ShortcutHelpProvider } from '../help/ShortcutHelp'
@@ -1549,5 +1550,19 @@ describe('the heading button (CC-26)', () => {
   it('says which heading it makes and how to make the others', () => {
     renderWithProviders(<Host />)
     expect(screen.getByRole('button', { name: 'Heading' }).getAttribute('title')).toBe('Heading (H2) · other sizes: /h1, /h3')
+  })
+})
+
+describe('a growing box and the text size of Settings (PFI-352)', () => {
+  it('takes its new height when the size changes, without a key being pressed', async () => {
+    let height = 100
+    const scroll = vi.spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get').mockImplementation(() => height)
+    renderWithProviders(<Host initial="text" grow />)
+    await waitFor(() => expect(box().style.height).toBe('100px'))
+    height = 180
+    act(() => saveDisplay({ ui: 'xlarge' }))
+    expect(box().style.height).toBe('180px')
+    act(() => saveDisplay(DISPLAY_DEFAULT))
+    scroll.mockRestore()
   })
 })

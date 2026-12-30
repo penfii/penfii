@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import type { Message } from '@penfii/contracts'
 import { Link, useParams } from 'react-router'
@@ -40,8 +40,45 @@ import { useActionMenu } from './useActionMenu'
 import { MessageLinkDialog } from './MessageLinkDialog'
 import { useChatDensity } from './chatPreferences'
 import { PersonAvatar } from '../people/faces'
+import { noAnswer } from '../../ui/lostAnswer'
 
-export function MessageRow({
+/**
+ * One message of a list, drawn again only when what it shows changed (a long thread beside a long channel is hundreds of rows,
+ * and one reply sent renders both lists more than once). The lists make their callbacks anew each time, so the row is given
+ * ones that stay the same and call the latest.
+ */
+export function MessageRow(props: ComponentProps<typeof RowView>) {
+  const latest = useRef(props)
+  latest.current = props
+  const calls = useMemo(
+    () => ({
+      onVisible: (seq: number, shown: boolean) => latest.current.onVisible(seq, shown),
+      onMessage: (message: Message) => latest.current.onMessage(message),
+      onNotFound: () => latest.current.onNotFound(),
+      onManualUnread: (fromSeq: number) => latest.current.onManualUnread(fromSeq),
+      onReply: () => latest.current.onReply?.(),
+      onShowComments: () => latest.current.onShowComments?.(),
+      onOpenReference: (messageId: string) => latest.current.onOpenReference?.(messageId),
+      onComment: () => latest.current.onComment?.(),
+      onFocusRow: () => latest.current.onFocusRow?.(),
+    }),
+    [],
+  )
+  // A callback that was not given stays not given: the row offers its action by it.
+  return (
+    <Row
+      {...props}
+      {...calls}
+      onReply={props.onReply && calls.onReply}
+      onShowComments={props.onShowComments && calls.onShowComments}
+      onOpenReference={props.onOpenReference && calls.onOpenReference}
+      onComment={props.onComment && calls.onComment}
+      onFocusRow={props.onFocusRow && calls.onFocusRow}
+    />
+  )
+}
+
+function RowView({
   message,
   currentUserId,
   channelRole,
@@ -113,7 +150,6 @@ export function MessageRow({
   // On a phone a long press opens the message's actions as a bottom sheet (the hover toolbar needs a mouse).
   const [sheet, setSheet] = useState(false)
   const mobile = useIsMobile()
-  const press = useLongPress(() => setSheet(true), mobile)
   const menu = useActionMenu()
   const { setMore, toggleRef } = menu
   const closeMenu = () => { setMore(false); setSheet(false) }
@@ -127,8 +163,8 @@ export function MessageRow({
       await queryClient.invalidateQueries({ queryKey: queryKeys.all.later })
       setLaterNote(t('saved.later.addedMessage'))
       window.setTimeout(() => setLaterNote(''), 2500)
-    } catch {
-      setLaterNote(t('error.generic'))
+    } catch (caught) {
+      setLaterNote(t(noAnswer(caught) ? 'lost.done' : 'error.generic'))
     }
   }
   const clipboard = useClipboardCopy()
@@ -136,6 +172,8 @@ export function MessageRow({
   const editable = mine && !message.deleted && Boolean(message.bodyMd)
   const edit = useMessageEdit(message, currentUserId, { element: ref, actionsButton: () => moreButton.current ?? toggleRef.current, confirm, onMessage, onNotFound, setError, writeError })
   const { editing } = edit
+  // While the message is being edited there is no way into its actions, as on a wide screen: deleting it would leave the box behind (PFI-299).
+  const press = useLongPress(() => setSheet(true), mobile && !editing)
 
   async function remove() {
     if (!(await confirm({ title: t('message.delete'), body: t(message.attachments?.length ? 'message.deleteFilesConfirm' : 'message.deleteConfirm'), confirmLabel: t('message.delete') }))) return
@@ -147,7 +185,7 @@ export function MessageRow({
       requestAnimationFrame(() => { if (document.activeElement === document.body) ref.current?.focus({ preventScroll: true }) })
     } catch (caught) {
       if (isNotFound(caught)) onNotFound()
-      else setError(writeError(caught))
+      else setError(noAnswer(caught) ? t('lost.done') : writeError(caught))
     }
   }
 
@@ -315,7 +353,7 @@ export function MessageRow({
         </button>
       ) : null}
       {!message.deleted ? <ReactionPills message={message} currentUserId={currentUserId} readOnly={readOnly} onToggle={(emoji) => void toggleReaction(emoji)} /> : null}
-      {mobile && !message.deleted ? (
+      {mobile && !message.deleted && !editing ? (
         // There is no hover on a phone: this is the visible way to the actions (a long press does the same).
         <button ref={moreButton} type="button" className="message-more" aria-haspopup="dialog" aria-label={t('message.more')} onClick={() => setSheet(true)}>
           <MoreIcon />
@@ -332,3 +370,5 @@ export function MessageRow({
     </article>
   )
 }
+
+const Row = memo(RowView)

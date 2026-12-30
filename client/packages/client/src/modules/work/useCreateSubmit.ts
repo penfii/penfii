@@ -10,6 +10,7 @@ import type { useDocDerived } from './DocSourceBar'
 import { forgetDocSource } from './fromDoc'
 import type { CreateContext } from './panelParam'
 import { normalizeEstimateText } from './planValues'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** The create request: one at a time, with a key a retry reuses, and what is said when it is refused. */
 export function useCreateSubmit({ projectId, context, form, facts, ready, title, files, docDerived, setBusy, onStart, onMade }: {
@@ -84,7 +85,7 @@ export function useCreateSubmit({ projectId, context, form, facts, ready, title,
         // The Doc can no longer be read: its link is refused as a reference, or the source as unreadable.
         docDerived.refuse('gone')
         setError(t('work.create.fromDoc.refused'))
-      } else setError(t('work.create.error'))
+      } else setError(t(noAnswer(failure) ? 'lost.again' : 'work.create.error'))
     } finally {
       submitting.current = false
       setBusy(false)

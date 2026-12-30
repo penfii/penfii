@@ -1,0 +1,6 @@
+/* PFI-362: a search hit in the quick jump names itself on one line and says its kind and place on the next. */
+.palette-list .palette-hit { display: flex; align-items: center; gap: var(--space-3); }
+.palette-hit > .icon { flex: none; }
+.palette-hit > span { display: grid; min-width: 0; }
+.palette-hit strong, .palette-hit small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-error { margin: var(--space-1) 0; border-radius: var(--radius-md); background: var(--warning-soft); overflow-wrap: anywhere; }

@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 import type { TicketComment } from '@penfii/contracts'
@@ -27,6 +28,7 @@ beforeAll(async () => {
 })
 
 import { CommentComposer, CommentList } from './CommentsTab'
+import { claimTab } from '../../app/tabDrafts'
 import { renderWithProviders } from '../../test/renderWithProviders'
 import { RouterProvider, createMemoryRouter } from 'react-router'
 
@@ -191,6 +193,7 @@ describe('Ticket comment list when long', () => {
 })
 
 describe('Leaving a changed comment edit through the history (PFI-049)', () => {
+  beforeEach(() => claimTab())
   it('asks on Back as Escape does; Keep editing keeps the panel and the text, Discard goes back', async () => {
     api.getTicketComments.mockResolvedValue([comment('c1', 'before', { canEdit: true })])
     const panel = '/w/w1/projects/p/work?panel=ticket%3At1'
@@ -208,6 +211,9 @@ describe('Leaving a changed comment edit through the history (PFI-049)', () => {
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Leave the comment edit?' })).getByRole('button', { name: 'Discard' }))
     await waitFor(() => expect(router.state.location.search).toBe(''))
     expect(api.editTicketComment).not.toHaveBeenCalled()
+    // PFI-307: what was discarded is gone from this browser too, and the edit with it (an open one would write it again).
+    expect(Object.keys(localStorage).filter((key) => key.startsWith('penfii.keptEdit.'))).toEqual([])
+    expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull()
   })
 })
 
@@ -245,7 +251,7 @@ describe('Ticket comment into an archived Project (PFI-178)', () => {
     expect(screen.getByRole('alert').textContent).toMatch(archivedLine)
     api.createTicketComment.mockRejectedValueOnce(new ApiError(500, 'internal', 'boom'))
     fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Could not post the comment/))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/we do not know whether it was done/))
   })
 })
 
@@ -306,5 +312,175 @@ describe('a link to one comment (a mention\'s Inbox row or push)', () => {
     const first = await screen.findByText('number 0')
     await waitFor(() => expect(document.activeElement).toBe(first.closest('li')))
     await waitFor(() => expect(router.state.location.search).toBe('?panel=ticket%3At1'))
+  })
+})
+
+describe('after a comment is posted (PFI-362)', () => {
+  it('brings the new comment into view and keeps the focus in the box', async () => {
+    const seen: string[] = []
+    const scroll = vi.fn(function (this: Element) { seen.push(this.getAttribute('data-comment-id') ?? '') })
+    Element.prototype.scrollIntoView = scroll
+    api.getTicketComments.mockResolvedValueOnce([]).mockResolvedValue([comment('new', 'hello')])
+    api.createTicketComment.mockResolvedValue(comment('new', 'hello'))
+    view()
+    const box = await screen.findByRole('textbox')
+    fireEvent.change(box, { target: { value: 'hello' } })
+    const button = screen.getByRole('button', { name: 'Comment' })
+    button.focus()
+    fireEvent.click(button)
+    await waitFor(() => expect(seen).toContain('new'))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')))
+  })
+})
+
+describe('a posted comment the list draws late (PFI-362)', () => {
+  /** The list is mounted on demand, so that the box has done its part before the new row is there. */
+  function LateList() {
+    const [drawn, setDrawn] = useState(false)
+    return (
+      <>
+        <button type="button" onClick={() => setDrawn(true)}>draw the list</button>
+        {drawn ? <CommentList ticketId="t1" workspaceId="w1" /> : null}
+        <CommentComposer ticketId="t1" workspaceId="w1" />
+      </>
+    )
+  }
+
+  async function postBeforeTheRow() {
+    const seen: string[] = []
+    Element.prototype.scrollIntoView = vi.fn(function (this: Element) { seen.push(this.getAttribute('data-comment-id') ?? '') })
+    api.getTicketComments.mockResolvedValue([comment('new', 'hello')])
+    api.createTicketComment.mockResolvedValue(comment('new', 'hello'))
+    renderWithProviders(<LateList />)
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'hello' } })
+    const button = screen.getByRole('button', { name: 'Comment' })
+    button.focus()
+    fireEvent.click(button)
+    // The focus back in the box says that the box has done its part.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')))
+    expect(seen).toEqual([])
+    return seen
+  }
+
+  async function draw() {
+    fireEvent.click(screen.getByRole('button', { name: 'draw the list' }))
+    await screen.findByText('hello', { selector: 'li p' })
+  }
+
+  it('is brought into view when it appears', async () => {
+    const seen = await postBeforeTheRow()
+    await draw()
+    await waitFor(() => expect(seen).toContain('new'))
+  })
+
+  it('leaves the page alone when the person acted meanwhile', async () => {
+    const seen = await postBeforeTheRow()
+    fireEvent.wheel(window)
+    await draw()
+    expect(seen).not.toContain('new')
+  })
+
+  it('stops waiting when the box goes away', async () => {
+    const gone = vi.spyOn(MutationObserver.prototype, 'disconnect')
+    await postBeforeTheRow()
+    const before = gone.mock.calls.length
+    cleanup()
+    expect(gone.mock.calls.length).toBeGreaterThan(before)
+    gone.mockRestore()
+  })
+})
+
+describe('the posted comment while sizes change (PFI-362)', () => {
+  let resized: () => void = () => undefined
+  let observing = false
+  beforeEach(() => {
+    observing = false
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = () => { if (observing) callback() } }
+      observe() { observing = true }
+      unobserve() {}
+      disconnect() { observing = false }
+    })
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  async function post() {
+    const blocks: unknown[] = []
+    Element.prototype.scrollIntoView = vi.fn(function (this: Element, to?: boolean | ScrollIntoViewOptions) {
+      if (this.getAttribute('data-comment-id') === 'new') blocks.push((to as ScrollIntoViewOptions).block)
+    })
+    api.getTicketComments.mockResolvedValueOnce([]).mockResolvedValue([comment('new', 'hello')])
+    api.createTicketComment.mockResolvedValue(comment('new', 'hello'))
+    view()
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    await waitFor(() => expect(blocks.length).toBeGreaterThan(0))
+    return blocks
+  }
+
+  it('brings it into view again until the person does something', async () => {
+    const blocks = await post()
+    const before = blocks.length
+    resized()
+    expect(blocks.length).toBe(before + 1)
+    fireEvent.wheel(window)
+    resized()
+    expect(blocks.length).toBe(before + 1)
+  })
+
+  it('starts it below the section tabs that stay on top, and a wheel turn stops the scroll that is on its way', async () => {
+    const stopped = vi.fn()
+    Element.prototype.scrollTo = stopped as never
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(46)
+    const margins: string[] = []
+    Element.prototype.scrollIntoView = vi.fn(function (this: HTMLElement) { margins.push(this.style.scrollMarginTop) })
+    api.getTicketComments.mockResolvedValueOnce([]).mockResolvedValue([comment('new', 'hello')])
+    api.createTicketComment.mockResolvedValue(comment('new', 'hello'))
+    renderWithProviders(
+      <div data-testid="panel" style={{ overflowY: 'auto' }}>
+        <section className="ticket-section">
+          <div className="tabs" style={{ position: 'sticky' }} />
+          <CommentsTab ticketId="t1" workspaceId="w1" />
+        </section>
+      </div>,
+    )
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    await waitFor(() => expect(margins.at(-1)).toBe('46px'))
+    expect(stopped).not.toHaveBeenCalled()
+    fireEvent.wheel(window)
+    expect(stopped.mock.contexts).toEqual([screen.getByTestId('panel')])
+    expect(stopped.mock.calls[0]![0]).toMatchObject({ behavior: 'instant' })
+    fireEvent.wheel(window)
+    expect(stopped).toHaveBeenCalledTimes(1)
+    height.mockRestore()
+    Reflect.deleteProperty(Element.prototype, 'scrollTo')
+  })
+
+  it('shows the start of a comment taller than the panel', async () => {
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ height: 5000 } as DOMRect)
+    const blocks = await post()
+    expect(blocks.at(-1)).toBe('start')
+    rect.mockRestore()
+  })
+})
+
+describe('a slow send, and a person who went on meanwhile (PFI-362)', () => {
+  it('leaves the focus and the page where they are', async () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    let arrive: (value: TicketComment) => void = () => undefined
+    api.getTicketComments.mockResolvedValueOnce([]).mockResolvedValue([comment('new', 'hello')])
+    api.createTicketComment.mockReturnValue(new Promise<TicketComment>((resolve) => { arrive = resolve }))
+    renderWithProviders(<><input aria-label="elsewhere" /><CommentsTab ticketId="t1" workspaceId="w1" /></>)
+    fireEvent.change(await screen.findByRole('textbox', { name: /comment/i }), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    const other = screen.getByRole('textbox', { name: 'elsewhere' })
+    other.focus()
+    arrive(comment('new', 'hello'))
+    await screen.findByText('hello', { selector: 'li p' })
+    await waitFor(() => expect((screen.getByRole('textbox', { name: /comment/i }) as HTMLTextAreaElement).value ?? '').toBe(''))
+    expect(document.activeElement).toBe(other)
+    expect(scroll).not.toHaveBeenCalled()
   })
 })

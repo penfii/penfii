@@ -184,6 +184,8 @@ pub struct Settings {
     pub mcp_records: crate::oauth::retention::Retention,
     pub automation_run_days: i64,
     pub unbound_upload_grace_seconds: i64,
+    /// Days an automatic record of a Doc is kept; 0 for ever.
+    pub doc_record_days: i64,
 }
 
 impl Settings {
@@ -201,6 +203,7 @@ impl Settings {
             automation_run_days: crate::automation::retention::days_from(lookup)?,
             records: crate::retention::Settings::from_lookup(lookup)?,
             unbound_upload_grace_seconds,
+            doc_record_days: crate::docs::records::retention_from(lookup)?,
         };
         user_concurrency(lookup)?;
         for name in [

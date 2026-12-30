@@ -13,7 +13,7 @@
 //! Roles are `ADMIN` > `EDITOR` > `VIEWER`. A direct grant may still be stored as the legacy `OWNER`, which
 //! means `ADMIN`: [`normalize`] and [`rank_sql`] are the only places that say so.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
@@ -177,21 +177,51 @@ pub(crate) async fn channel_allowed(
     let Some(channel_id) = channel_id else {
         return Ok(true);
     };
-    let allowed: Option<bool> = sqlx::query_scalar(&format!(
-        "SELECT COALESCE({}, false)
-            AND EXISTS(SELECT 1 FROM penfii.workspace_members wm
-                       WHERE wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE')
+    Ok(channels_allowed(conn, &[channel_id], user_id)
+        .await?
+        .contains(&channel_id))
+}
+
+/// Those of `channel_ids` that [`channel_allowed`] lets the person in, in one query.
+pub(crate) async fn channels_allowed(
+    conn: &mut PgConnection,
+    channel_ids: &[Uuid],
+    user_id: Uuid,
+) -> Result<HashSet<Uuid>, CoreError> {
+    let allowed: Vec<Uuid> = sqlx::query_scalar(&allowed_channels("ch.id = ANY($1)"))
+        .bind(channel_ids)
+        .bind(user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(allowed.into_iter().collect())
+}
+
+/// Every channel of the Workspace that [`channel_allowed`] lets the person in. Asked by Workspace, not by a list of
+/// its channels: with old statistics the list form is planned in time that grows with the square of the channels.
+pub(crate) async fn workspace_channels_allowed(
+    conn: &mut PgConnection,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<Uuid>, CoreError> {
+    Ok(sqlx::query_scalar(&allowed_channels("c.workspace_id = $1"))
+        .bind(workspace_id)
+        .bind(user_id)
+        .fetch_all(&mut *conn)
+        .await?)
+}
+
+/// The one statement of the gate; `which` chooses the channels asked about with `$1`, `$2` is the person.
+fn allowed_channels(which: &str) -> String {
+    format!(
+        "SELECT ch.id
          FROM penfii.channels ch
          JOIN penfii.conversations c ON c.id = ch.id
          LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
-         WHERE ch.id = $1 AND c.kind = 'CHANNEL'",
+         WHERE {which} AND c.kind = 'CHANNEL' AND {}
+           AND EXISTS(SELECT 1 FROM penfii.workspace_members wm
+                      WHERE wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE')",
         crate::access::CHANNEL_ACCESS
-    ))
-    .bind(channel_id)
-    .bind(user_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    Ok(allowed.unwrap_or(false))
+    )
 }
 
 /// What a Project role may do. `Collaborate` is the everyday work (create and edit Tickets, comment,

@@ -85,12 +85,12 @@ export function MessageEditBox({ edit, message, names, editable, readOnly }: {
             maxBytes={typeof maxBytes === 'number' ? maxBytes : null}
             conflict={edit.stale !== null ? { onReapply: edit.reapply, onDiscard: edit.discardMine } : null}
             send={(
-              <>
+              <span className="edit-actions">
                 <Button type="button" variant="secondary" disabled={edit.saving} onClick={edit.end}>{t('edit.cancel')}</Button>
                 <Button type="button" disabled={edit.saving || edit.stale !== null || (typeof maxBytes === 'number' && edit.text !== null && markdownBytes(edit.text) > maxBytes)} onClick={() => void edit.save()}>
                   {t('message.save')}
                 </Button>
-              </>
+              </span>
             )}
           />
         </div>

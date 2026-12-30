@@ -35,6 +35,14 @@ pub struct User {
     pub avatar_revision: i64,
 }
 
+/// What `PUT /v1/me/locale` returns: the choice that was saved and the language it makes e-mail and push use.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeLocale {
+    pub locale: String,
+    pub notification_locale: String,
+}
+
 /// What `GET /v1/me` returns: the person, and the version of their access (PFI-137). The client keeps the version and
 /// compares it with the one `user.ready` carries; equal means nothing that decides what they may read changed between.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +52,8 @@ pub struct Me {
     pub user: User,
     /// Opaque; compare for equality only.
     pub access_version: String,
+    /// The language e-mail and push are written in: `locale`, or the server's default when the person chose none.
+    pub notification_locale: String,
     /// The web session that asks. Only a session cookie has one; a sign-out that could not reach the server names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<uuid::Uuid>,
@@ -635,6 +645,9 @@ pub struct TicketMirror {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectBoard {
     pub project_id: Uuid,
+    /// The newest number of the Project's Ticket changes, read in one snapshot with the cards.
+    #[serde(default)]
+    pub change_seq: i64,
     pub workflow_version: i64,
     /// The Project's estimate unit (`NONE`, `POINTS` or `HOURS`); Task estimates are written in it.
     #[serde(default)]
@@ -698,6 +711,86 @@ pub struct RevisionDetail {
     pub changes_from_previous: Vec<FieldChange>,
     pub changes_to_current: Vec<FieldChange>,
     pub restorable: Vec<RestorableField>,
+    /// Name of the MCP client that made this revision for the person, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// The Ticket as this revision stored it, when asked for (`include=snapshot`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<RevisionSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NamedRef {
+    /// Absent for a state, type or label of a Project this person may not read: the name is all they are told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
+    pub name: Option<String>,
+}
+
+/// A parent the person cannot read is told as `hidden`, with neither its id nor its key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotParent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+/// The stored fields of one revision, with the names of that time. Comments, attachments, dependencies, Sprints and
+/// Milestones are not part of a revision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionSnapshot {
+    pub title: String,
+    /// As this person may read it.
+    pub description_md: String,
+    pub status: Option<NamedRef>,
+    #[serde(rename = "type")]
+    pub ticket_type: Option<NamedRef>,
+    pub priority: Option<String>,
+    pub assignee: Option<NamedRef>,
+    /// Left out of revisions from before the requester was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester: Option<NamedRef>,
+    pub due_on: Option<String>,
+    pub labels: Vec<NamedRef>,
+    pub parent: Option<SnapshotParent>,
+    pub estimate: Option<TicketEstimate>,
+    pub schedule: Option<SnapshotSchedule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotSchedule {
+    pub planned_start_at: Option<DateTime<Utc>>,
+    pub duration_minutes: Option<i64>,
+    pub is_schedule_milestone: bool,
+}
+
+/// What a restore did with the fields that were asked for.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RestoreOutcome {
+    pub applied: Vec<String>,
+    pub skipped: Vec<SkippedField>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkippedField {
+    pub field: String,
+    pub reason: String,
+}
+
+/// The Ticket after a restore, and what the restore did. The `restore` part is absent only from the replay of a
+/// request answered by an earlier release.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoredTicket {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreOutcome>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1243,6 +1336,8 @@ pub struct CreateChannelRequest {
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct UpdateChannelRequest {
+    #[serde(default)]
+    pub name: Option<String>,
     pub visibility: Option<String>,
     pub description: Option<String>,
     pub allow_member_invites: Option<bool>,
@@ -1256,6 +1351,8 @@ pub struct UpdateChannelRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExpectedChannel {
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     pub description: Option<Option<String>>,
 }
@@ -1393,7 +1490,7 @@ pub struct SearchQuery {
     pub types: Option<String>,
     #[serde(default)]
     pub limit: Option<i64>,
-    /// Result tab: all, message, ticket, file, space, view or person. Absent means the directory
+    /// Result tab: all, message, ticket, doc, file, space, view or person. Absent means the directory
     /// lookup that the mention picker and organization pages use.
     #[serde(default)]
     pub kind: Option<String>,
@@ -2688,6 +2785,9 @@ pub struct CreateFromTemplateRequest {
     pub owner_user_id: Option<Uuid>,
     #[serde(default)]
     pub inputs: serde_json::Map<String, serde_json::Value>,
+    /// The language of the texts the rule writes: `ko-KR` or `en-US`. Without it they are English.
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------

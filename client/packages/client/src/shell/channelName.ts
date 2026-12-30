@@ -15,12 +15,13 @@ export function descriptionProblem(value: string): boolean {
  * What a failed `createChannel` tells the person. `offline` means the request never left the browser;
  * `uncertain` means it may have reached the server (network error, 5xx, timeout), so a channel may exist.
  */
-export type CreateFailure = 'name' | 'offline' | 'forbidden' | 'teamArchived' | 'notFound' | 'uncertain' | 'rejected'
+export type CreateFailure = 'name' | 'nameTaken' | 'offline' | 'forbidden' | 'teamArchived' | 'notFound' | 'uncertain' | 'rejected'
 
 export function classifyCreateFailure(caught: unknown): CreateFailure {
   if (!isApiError(caught)) return 'uncertain'
   if (caught.code === 'offline' && caught.status === 0) return 'offline'
   if (caught.code === 'team_archived') return 'teamArchived'
+  if (caught.code === 'channel_name_taken') return 'nameTaken'
   // The form checks everything else the server validates (description, visibility, team) before sending, so a refusal is the name's.
   if (caught.status === 400 && caught.code === 'validation') return 'name'
   if (caught.status === 403) return 'forbidden'

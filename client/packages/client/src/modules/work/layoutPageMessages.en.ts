@@ -90,7 +90,7 @@ export const layoutPageEn: Record<keyof typeof layoutPageKo, string> = {
   'view.display.moveLater': 'Move {column} later',
   'view.display.fields': 'Fields shown',
   'view.sortGroup': 'Sort and group',
-  'view.display.density': 'Table density',
+  'view.display.density': 'Table layout',
   'view.display.density.basic': 'Basic: compare in columns',
   'view.display.density.compact': 'Compact: key, title and State on each row',
   'view.display.density.phone': 'A narrow screen always shows the compact rows.',

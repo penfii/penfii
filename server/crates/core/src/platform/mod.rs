@@ -7,14 +7,20 @@ use uuid::Uuid;
 mod automation_step;
 mod permission_gate;
 mod receipts;
+mod shown_in;
 pub use automation_step::{
     STEP_GATE_WAIT, StepGuard, guarded, in_automation_step, in_step, step_gate, step_guard,
 };
+pub(crate) use permission_gate::permission_admin_gate_of_account;
 pub use permission_gate::{
-    ChangeOf, access_changed, access_version, permission_change_gate, permission_change_lock,
+    ChangeOf, access_changed, access_version, permission_admin_gate, permission_admin_lock,
+    permission_change_gate, permission_change_lock,
 };
 pub use receipts::{Claim, actor_key, canonical_json, claim, complete, fingerprint, replay_error};
-pub(crate) use receipts::{completed_result, finish, replay, replay_outcome};
+pub(crate) use receipts::{
+    Companion, completed_result, finish, replay, replay_outcome, with_companion, write_companion,
+};
+pub use shown_in::{ShownIn, send_changes};
 
 #[derive(Debug, Clone)]
 pub enum ChangeNotice {
@@ -78,6 +84,8 @@ pub enum ChangeNotice {
         change_kind: String,
         /// As for `Project`.
         write_id: Option<WriteId>,
+        /// The other Projects whose Boards show this Ticket; [`send_changes`] fills it.
+        shown_in: ShownIn,
     },
 }
 

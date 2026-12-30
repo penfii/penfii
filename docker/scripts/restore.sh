@@ -15,16 +15,21 @@
 #                  for a move in which nothing was written after the backup. A backup that pins a release without
 #                  `admin-cli end-sessions` keeps them in any case, and the script says so at the end.
 #
+# Change numbers and revisions always go on from new, random numbers (`admin-cli after-restore`), so that an open tab, an
+# unsaved edit or an AI app that still holds one from before the restore reads again instead of overwriting. If that fails
+# the service is not started. A backup that pins a release without the command is restored without it, and the script says so.
+#
 # The install directory must have no .env and its Compose project no container and no volume. The backup's
 # source.env becomes .env. Images are this directory's: the release of the backup or a newer one.
 # RESTORE_PROJECT (penfii) is the Compose project; RESTORE_COMPOSE_FILES (none) names further Compose files, ":"
-# separated. Exit 0: restored and verified. 2: restored from a best-effort backup. 1: refused or failed.
+# separated. Exit 0: restored and verified. 2: restored from a best-effort backup.
+# Anything else: refused, failed or interrupted, and a restore that had begun says that it is incomplete.
 set -euo pipefail
 # The backup, report and verification steps are the rehearsal's.
 # shellcheck source=docker/scripts/restore-rehearsal.sh
 source "$(dirname "${BASH_SOURCE[0]}")/restore-rehearsal.sh"
 
-usage() { sed -n '2,23p' "$0"; exit 1; }
+usage() { sed -n '2,26p' "$0"; exit 1; }
 stopped=0 url= erasures= no_erasures=0 keep_sessions=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -66,15 +71,18 @@ check_backup
 [ ! -e "$INSTALL/.env" ] || die "$INSTALL/.env exists: restore into a new install directory"
 filter="label=com.docker.compose.project=$REHEARSAL_PROJECT"
 existing="$(docker ps -aq --filter "$filter" && docker volume ls -q --filter "$filter" &&
-  docker volume ls -q --filter "name=^${REHEARSAL_PROJECT}_")"
+  docker volume ls -q --filter "name=^${REHEARSAL_PROJECT}_")" || die "could not list the containers and volumes of project $REHEARSAL_PROJECT"
 [ -z "$existing" ] || die "project $REHEARSAL_PROJECT already has containers or volumes: restore needs an empty one"
 
 state="$(mktemp -d)"
+complete=0
 finish() {
   local rc=$?
   rm -rf -- "$state"
-  if [ "$rc" = 1 ]; then
+  # Whatever stopped it: a failed command of any code, Ctrl-C, a killed container.
+  if [ "$complete" = 0 ]; then
     echo "Restore incomplete. To start over: docker compose -p $REHEARSAL_PROJECT down -v, and remove $INSTALL/.env" >&2
+    map_failure_status "$rc"
   fi
 }
 trap finish EXIT
@@ -118,9 +126,17 @@ hash_objects rh "$state/object-references.txt" "$state/object-hashes.txt" root
 say "applying migrations, before anybody can reach the service"
 rh run --rm --no-deps -T db-setup
 
+commands="$(rh run --rm --no-deps -T admin-cli --help)"
+counters_left=0
+if grep -qE '^ +after-restore( |$)' <<< "$commands"; then
+  say "moving change numbers and revisions on, so that none from before the restore is given again"
+  rh run --rm --no-deps -T admin-cli after-restore --apply
+else
+  counters_left=1
+fi
+
 sessions_left=0
 if [ "$keep_sessions" = 0 ]; then
-  commands="$(rh run --rm --no-deps -T admin-cli --help)"
   if grep -qE '^ +end-sessions( |$)' <<< "$commands"; then
     say "ending every session: everybody signs in again"
     rh run --rm --no-deps -T admin-cli end-sessions --apply
@@ -128,7 +144,15 @@ if [ "$keep_sessions" = 0 ]; then
     sessions_left=1
   fi
 fi
-sessions_note() {
+left_notes() {
+  [ "$counters_left" = 0 ] || cat >&2 <<NOTE
+CHANGE NUMBERS AND REVISIONS GO ON FROM THE BACKUP: its release has no 'admin-cli after-restore'. An open tab, an unsaved
+edit or a connected AI app from before the restore can miss changes or overwrite what somebody else wrote. Ask everyone
+to reload every open Penfii tab and to start their AI apps' work again. After an upgrade to 0.9.0 or later, in $INSTALL:
+docker compose -p $REHEARSAL_PROJECT stop core-api
+docker compose -p $REHEARSAL_PROJECT run --rm --no-deps admin-cli after-restore --apply
+docker compose -p $REHEARSAL_PROJECT up -d
+NOTE
   [ "$sessions_left" = 0 ] || cat >&2 <<NOTE
 SESSIONS WERE NOT ENDED: the release of this backup has no 'admin-cli end-sessions'. Ask everyone to reload every open
 Penfii tab. Sessions ended since the backup work again: have people sign out their other devices under Settings.
@@ -149,7 +173,7 @@ The service was not started. What is named above is still there. To resolve it, 
 5. docker compose -p $REHEARSAL_PROJECT run --rm -T admin-cli search-reindex   (this restore did not build the search index)
 6. Remove the PENFII_HTTP_BIND line and run docker compose -p $REHEARSAL_PROJECT up -d again.
 HELD
-    sessions_note
+    left_notes
     trap - EXIT
     rm -rf -- "$state"
     exit 1
@@ -170,5 +194,6 @@ with_s3 rh list > /dev/null
 verify_search
 rh run --rm --no-deps -T admin-cli events-dead
 say "restored $REHEARSAL_PROJECT"
-sessions_note
+left_notes
+complete=1
 [ "$backup_class" = consistent ] || { echo "BEST-EFFORT backup: point-in-time consistency is unproven" >&2; exit 2; }

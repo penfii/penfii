@@ -153,12 +153,7 @@ pub(crate) async fn lock_project_channels(
     conn: &mut PgConnection,
     project_id: Uuid,
 ) -> Result<(), CoreError> {
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('project-channels:' || $1::text, 0))",
-    )
-    .bind(project_id)
-    .execute(&mut *conn)
-    .await?;
+    crate::locks::project_channels(&mut *conn, project_id).await?;
     Ok(())
 }
 
@@ -425,11 +420,23 @@ pub async fn recover_manager(
     user_id: Uuid,
 ) -> Result<(ManagerRecovery, Vec<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Conversation(channel_id),
+        Some(actor),
     )
     .await?;
+    // PFI-334: the rights before the row, which a long deletion may hold, and again under its lock.
+    // Through `channels`, as below: the id of a DM answers as an unknown one.
+    let workspace: Uuid = sqlx::query_scalar(
+        "SELECT c.workspace_id FROM penfii.channels ch JOIN penfii.conversations c ON c.id = ch.id
+         WHERE ch.id = $1",
+    )
+    .bind(channel_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    crate::admin::require_manager(&mut tx, workspace, actor).await?;
     let channel: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
         "SELECT c.workspace_id, ch.visibility, ch.project_id, ch.team_id
          FROM penfii.channels ch JOIN penfii.conversations c ON c.id = ch.id

@@ -18,6 +18,7 @@ import { useCreateIfAvailable } from '../../shell/create'
 import { isWorkspaceManager } from '../spaces/capabilities'
 import { useWorkspaceRole } from '../spaces/useWorkspaceRole'
 import { docQueries } from './queries'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** A card of the doc home. Each one loads and fails on its own: one card failing never blanks the others. */
 function Card({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
@@ -43,16 +44,16 @@ function RecentCard({ workspaceId, projectId }: { workspaceId: string; projectId
     try {
       await api.clearDocViews(workspaceId)
       setNote(t('docs.home.recent.cleared'))
-    } catch {
-      setNote(t('docs.home.recent.clearFailed'))
+    } catch (error) {
+      setNote(t(noAnswer(error) ? 'lost.done' : 'docs.home.recent.clearFailed'))
     }
     await refresh()
   }
   async function forget(item: DocRecentItem) {
     try {
       await api.deleteDocView(item.docId)
-    } catch {
-      setNote(t('docs.home.recent.clearFailed'))
+    } catch (error) {
+      setNote(t(noAnswer(error) ? 'lost.done' : 'docs.home.recent.clearFailed'))
     }
     await refresh()
   }
@@ -145,7 +146,7 @@ export function FeedRow({ item }: { item: DocActivityItem }) {
   const search = item.kind === 'COMMENTED' && item.detail?.commentId ? `?doc=${item.docId}&comment=${item.detail.commentId}` : `?doc=${item.docId}`
   return (
     <li>
-      <span>{activityLine(item, t)}{item.via ? <span className="via-chip" title={item.via}>{t('docs.via', { client: item.via })}</span> : null}</span>
+      <span>{activityLine(item, t)}{item.via ? <> <span className="via-chip" title={item.via}>{t('docs.via', { client: item.via })}</span></> : null}</span>
       <Link to={{ search }}>{item.title || t('docs.untitled')}</Link>
       <small className="hint">
         {item.projectName ? `${item.projectName} · ` : ''}
@@ -240,7 +241,7 @@ function ConflictsCard({ workspaceId }: { workspaceId: string }) {
   const conflicts = useQuery(queries.docConflicts(workspaceId))
   const space = useQuery(queries.space(workspaceId))
   const { confirm, dialog } = useConfirm()
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'docs.move.failed' | 'lost.done'>(false)
   if (!conflicts.data || conflicts.data.length === 0) return null
   const projectName = (projectId: string | null) =>
     projectId ? (space.data?.projects.find((project) => project.id === projectId)?.name ?? t('docs.move.repair.someProject')) : t('docs.home.projects.none')
@@ -259,8 +260,8 @@ function ConflictsCard({ workspaceId }: { workspaceId: string }) {
     setFailed(false)
     try {
       await api.repairDocProjectConflict(id, { parentId, action })
-    } catch {
-      setFailed(true)
+    } catch (cause) {
+      setFailed(noAnswer(cause) ? 'lost.done' : 'docs.move.failed')
     }
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.docConflicts(workspaceId) }),
@@ -271,7 +272,7 @@ function ConflictsCard({ workspaceId }: { workspaceId: string }) {
   return (
     <Card title={t('docs.move.repair.title')}>
       <p className="hint">{t('docs.move.repair.lead')}</p>
-      {failed ? <p className="board-error" role="alert">{t('docs.move.failed')}</p> : null}
+      {failed ? <p className="board-error" role="alert">{t(failed)}</p> : null}
       <ul className="doc-home-list">
         {conflicts.data.map((item) => (
           <li key={item.id}>

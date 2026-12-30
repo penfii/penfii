@@ -142,6 +142,7 @@ pub async fn trash_ticket(
     )
     .await?;
     let notice = lifecycle_notice(&mut tx, &ticket, ticket_id, "ticket.trashed").await?;
+    crate::platform::write_companion(&mut tx).await?;
     tx.commit().await?;
     Ok(notice)
 }
@@ -337,6 +338,7 @@ pub async fn archive_ticket_checked(
     } else {
         None
     };
+    crate::platform::write_companion(&mut tx).await?;
     tx.commit().await?;
     Ok((outcome, notice))
 }

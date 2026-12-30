@@ -67,14 +67,16 @@ fn reauth_window_from(raw: Option<&str>) -> i64 {
 /// moved to `now + idle_seconds` but never past `absolute_expires_at`, which activity cannot move.
 /// An ordinary session keeps its fixed `expires_at`. Only a live session is touched, so an expired
 /// or revoked one is never brought back. Requests an authenticated person makes are activity; a
-/// socket's periodic check of its session is not (see `identity::session_is_live`).
+/// socket's periodic check of its session is not (see `identity::session_is_live`). The update asks again whether the
+/// last record is old: of the requests that all read it as old, only the first writes.
 pub(crate) async fn touch_session(pool: &PgPool, session_id: Uuid) -> Result<(), CoreError> {
     sqlx::query(
         "UPDATE penfii.sessions
          SET last_seen_at = now(),
              expires_at = CASE WHEN absolute_expires_at IS NULL THEN expires_at
                                ELSE LEAST(absolute_expires_at, now() + make_interval(secs => idle_seconds)) END
-         WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()",
+         WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()
+           AND (last_seen_at IS NULL OR last_seen_at < now() - interval '60 seconds')",
     )
     .bind(session_id)
     .execute(pool)
@@ -368,6 +370,7 @@ pub async fn revoke_session(
     session_id: Uuid,
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
+    account_before_sessions(&mut tx, user_id).await?;
     let done = sqlx::query(
         "UPDATE penfii.sessions SET revoked_at = now()
          WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
@@ -397,6 +400,19 @@ pub async fn revoke_session(
     Ok(())
 }
 
+/// The order of everything that ends sessions: a password reset holds the account's row while it updates them. The audit
+/// entry of the action takes the row by its foreign key; after the sessions, the two could wait for each other.
+async fn account_before_sessions(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT 1 FROM penfii.users WHERE id = $1 FOR KEY SHARE")
+        .bind(user_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Ends the web sessions of the user, except `keep` when it is given, and returns how many; the Web Push
 /// subscriptions of every other browser of the person end with them (also those no session is known for).
 /// Run it in the transaction of the action. The one place
@@ -408,6 +424,7 @@ pub(crate) async fn end_sessions(
     user_id: Uuid,
     keep: Option<Uuid>,
 ) -> Result<u64, CoreError> {
+    account_before_sessions(&mut *conn, user_id).await?;
     let done = sqlx::query(
         "UPDATE penfii.sessions SET revoked_at = now()
          WHERE user_id = $1 AND revoked_at IS NULL AND ($2::uuid IS NULL OR id <> $2)",

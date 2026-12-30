@@ -785,3 +785,45 @@ async fn an_archived_project_keeps_its_places_in_the_list_marked_archived_and_th
         );
     }
 }
+
+/// Only a new row can push the list past its length: a revisit runs no DELETE (PFI-287).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_revisit_prunes_nothing(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let cookie = world.owner_cookie.clone();
+    let channel = channel(world, world.workspace_id, "rv-prune", "PUBLIC")
+        .await
+        .to_string();
+    sqlx::raw_sql(
+        "CREATE TABLE public.qa_prunes (at timestamptz DEFAULT now());
+         CREATE FUNCTION public.qa_prune() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO public.qa_prunes DEFAULT VALUES; RETURN NULL; END $$;
+         CREATE TRIGGER qa_prune AFTER DELETE ON penfii.recent_visits
+             FOR EACH STATEMENT EXECUTE FUNCTION public.qa_prune();",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let prunes = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.qa_prunes")
+            .fetch_one(&world.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        visit(world, &cookie, "CONVERSATION", &channel).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(prunes().await, 1, "a new row");
+    age(world, &channel, "2 minutes").await;
+    assert_eq!(
+        visit(world, &cookie, "CONVERSATION", &channel).await,
+        StatusCode::NO_CONTENT
+    );
+    let count: i32 = sqlx::query_scalar("SELECT visit_count FROM penfii.recent_visits")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 2, "the revisit was recorded");
+    assert_eq!(prunes().await, 1, "and pruned nothing");
+}

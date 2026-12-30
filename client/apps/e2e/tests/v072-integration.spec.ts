@@ -55,7 +55,8 @@ async function holdAnswer(page: Page, method: string, path: string) {
   await page.route((url) => url.pathname === path, async (route) => {
     if (held || route.request().method() !== method) return route.fallback()
     held = true
-    const response = await route.fetch()
+    // Asked for unpacked: Firefox accepts zstd, which `route.fetch` does not unpack, so the page could not read the answer handed on.
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'accept-encoding': 'identity' } })
     applied()
     await released
     await route.fulfill({ response })

@@ -532,3 +532,61 @@ async fn the_operators_change_of_an_address_ends_the_web_sessions_and_keeps_the_
     assert!(!revoked(&pool, app).await);
     assert!(signed_in(&env, &env.owner.cookie).await);
 }
+
+/// PFI-358: both mails of a change are in the language the person chose; without a choice, in the server's.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_mails_of_a_change_are_in_the_language_of_the_person(pool: PgPool) {
+    let (env, smtp) = with_mail(pool).await;
+    let cases = [
+        (
+            "qa-lina",
+            Some("en-US"),
+            "Open this link to confirm it",
+            "which was confirmed from that address",
+        ),
+        (
+            "qa-noor",
+            None,
+            "아래 링크를 열어 확인하세요",
+            "새 주소에서 확인이 완료되었으며",
+        ),
+    ];
+    for (name, chosen, asked_words, told_words) in cases {
+        let person = env.person(name, "MEMBER").await;
+        if let Some(locale) = chosen {
+            let saved = env
+                .call(
+                    &person,
+                    "PUT",
+                    "/v1/me/locale",
+                    Some(json!({"locale": locale})),
+                )
+                .await;
+            assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        }
+        let new_address = format!("{name}.new@penfii.test");
+        let asked = ask(&env, &person, &new_address).await;
+        assert!(asked.status.is_success(), "{}", asked.body);
+        // The old address already has the invitation mail, so a mail is picked by its words too.
+        let mail_to = async |address: &str, words: &str| {
+            for _ in 0..100 {
+                let found = smtp
+                    .received()
+                    .into_iter()
+                    .find(|mail| mail.to == address && mail.text().contains(words));
+                if let Some(mail) = found {
+                    return mail;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!(
+                "no mail to {address} saying {words:?}: {:?}",
+                smtp.received()
+            );
+        };
+        let confirmation = mail_to(&new_address, asked_words).await;
+        let done = confirm(&env, &token_of(&confirmation)).await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
+        mail_to(&person.email, told_words).await;
+    }
+}

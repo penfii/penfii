@@ -1,4 +1,4 @@
-import type { ChildCandidates, LabelGroup, TicketTemplate, CopyInclude, CopyTicketResult, TicketMirror, MoveTicketInput, MoveTicketResult, TicketFieldSettings, TicketWatchers, TrashPage, TrashSort, ArchivePage, ArchiveSort, SprintArchiveSchedule, EstimateInput, ScheduleInput, ArchivedSpace, ViewLayout, Milestone, MovePlacement, ProjectView, TicketDependencies, ViewDefinition, ProjectBoard, BoardCards, ActivityPage, HierarchyKind, ProjectMember, RevisionDetail, RevisionPage, Ticket, TicketLabel, TicketAttachment, TicketComment, TicketType, WorkflowState } from '@penfii/contracts'
+import type { ChildCandidates, LabelGroup, TicketTemplate, CopyInclude, CopyTicketResult, TicketMirror, MoveTicketInput, MoveTicketResult, TicketFieldSettings, TicketWatchers, TrashPage, TrashSort, ArchivePage, ArchiveSort, SprintArchiveSchedule, EstimateInput, ScheduleInput, ArchivedSpace, ViewLayout, Milestone, MovePlacement, ProjectView, TicketDependencies, ViewDefinition, ProjectBoard, BoardCards, ActivityPage, HierarchyKind, ProjectMember, RestoredTicket, RevisionDetail, RevisionPage, Ticket, TicketLabel, TicketAttachment, TicketComment, TicketType, WorkflowState } from '@penfii/contracts'
 import type { TransitionExtra, TicketTemplateBody } from '../types'
 import { isRecord, pageQuery, request } from '../transport'
 import { itemsOf } from '../normalize'
@@ -104,8 +104,9 @@ export const ticketsApi = {
     getTicketRevisions(ticketId: string, page: { limit?: number; before?: number | null } = {}): Promise<RevisionPage> {
       return request(`/v1/tickets/${ticketId}/revisions`, { query: pageQuery(page.limit, page.before) }) as Promise<RevisionPage>
     },
-    getTicketRevision(ticketId: string, revisionNo: number): Promise<RevisionDetail> {
-      return request(`/v1/tickets/${ticketId}/revisions/${String(revisionNo)}`) as Promise<RevisionDetail>
+    /** `snapshot`: also the fields and description as that revision stored them. */
+    getTicketRevision(ticketId: string, revisionNo: number, options: { snapshot?: boolean } = {}): Promise<RevisionDetail> {
+      return request(`/v1/tickets/${ticketId}/revisions/${String(revisionNo)}`, options.snapshot ? { query: { include: 'snapshot' } } : {}) as Promise<RevisionDetail>
     },
     getTicketActivity(ticketId: string, page: { limit?: number; before?: string | null } = {}): Promise<ActivityPage> {
       return request(`/v1/tickets/${ticketId}/activity`, { query: pageQuery(page.limit, page.before) }) as Promise<ActivityPage>
@@ -160,8 +161,8 @@ export const ticketsApi = {
       ticketId: string,
       body: { expectedRevision: number; sourceRevision: number; fields: string[] },
       idempotencyKey: string,
-    ): Promise<Ticket> {
-      return request(`/v1/tickets/${ticketId}/commands/restore`, { method: 'POST', body, idempotencyKey }) as Promise<Ticket>
+    ): Promise<RestoredTicket> {
+      return request(`/v1/tickets/${ticketId}/commands/restore`, { method: 'POST', body, idempotencyKey }) as Promise<RestoredTicket>
     },
     getProjectLabels(projectId: string): Promise<TicketLabel[]> {
       return request(`/v1/projects/${projectId}/labels`) as Promise<TicketLabel[]>

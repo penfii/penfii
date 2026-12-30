@@ -27,6 +27,7 @@ import { mergeUnits, useVersionedDraft, type Versioned } from '../../app/useVers
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
 import { automationQueries } from './queries'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const UNSAVED = { title: 'automation.unsaved.title', body: 'automation.unsaved.body', keep: 'automation.unsaved.keep', leave: 'automation.unsaved.leave', saveAndLeave: 'automation.unsaved.save' } as const
 
@@ -104,7 +105,7 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
     void queryClient.invalidateQueries({ queryKey: automationKeys.list(workspaceId) })
   }
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; description?: string }>({})
-  const failure = (caught: unknown) => {
+  const failure = (caught: unknown, lost: 'lost.save' | 'lost.done' | 'automation.error.generic' = 'lost.save') => {
     if (caught instanceof OverLimit) return
     const said = serverFieldError(caught)
     if (said) {
@@ -121,7 +122,7 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
       if (caught.code === 'version_conflict') return setError(t('automation.error.conflict'))
       if (caught.code === 'scope_changed') return setError(t('automation.error.scopeChanged'))
     }
-    setError(t('automation.error.generic'))
+    setError(t(noAnswer(caught) ? lost : 'automation.error.generic'))
   }
 
   const save = useMutation({
@@ -160,12 +161,13 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
       const first = result.problems[0]
       if (first && !result.problems.some((p) => stepOf(p.pointer) === step)) setStep(stepOf(first.pointer))
     },
-    onError: failure,
+    // Only a check: nothing was asked to change.
+    onError: (caught) => failure(caught, 'automation.error.generic'),
   })
   const activate = useMutation({
     mutationFn: (hash: string) => api.activateAutomationRule(ruleId, hash),
     onSuccess: (next) => { setConfirm(null); setError(null); setNotice(t('automation.activated')); refresh(next) },
-    onError: (caught) => { setConfirm(null); failure(caught) },
+    onError: (caught) => { setConfirm(null); failure(caught, 'lost.done') },
   })
   const toggle = useMutation({
     mutationFn: async () => {
@@ -175,7 +177,7 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
       return rule.state === 'SUSPENDED' ? api.reapproveAutomationRule(ruleId, check.scopeHash) : api.enableAutomationRule(ruleId, check.scopeHash)
     },
     onSuccess: (next) => { setError(null); refresh(next) },
-    onError: failure,
+    onError: (caught) => failure(caught, 'lost.done'),
   })
 
   // Saving first makes validation and activation judge what is on screen.
@@ -189,7 +191,7 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
       setConfirm(result)
     } catch (caught) {
       // A refused save has been said already.
-      if (!(isApiError(caught) && caught.code === 'version_conflict')) failure(caught)
+      if (!(isApiError(caught) && caught.code === 'version_conflict')) failure(caught, dirty ? 'lost.save' : 'automation.error.generic')
     }
   }
 

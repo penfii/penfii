@@ -1,4 +1,5 @@
-import type { DocNode, Dm, Channel, Project, ScopedTicket } from '@penfii/contracts'
+import type { DocNode, Dm, Channel, Project, RecentVisit, ScopedTicket } from '@penfii/contracts'
+import { isArchivedChannel } from '../modules/spaces/lifecycle'
 
 /** Tickets that still need doing. */
 export function isOpenTicket(ticket: ScopedTicket): boolean {
@@ -48,13 +49,12 @@ export function recentDocs(nodes: DocNode[], workspaceId: string, limit: number)
 }
 
 /**
- * Conversations by their last message. Direct messages carry that time; a Channel carries only an unread
- * count, so a Channel with unread messages follows the dated ones.
+ * Conversations lately in use: Direct messages by their last message, and Channels by when the person last opened them (the
+ * list of Channels carries no time of a message). Channels with unread messages that were not opened lately follow.
  */
-export function recentChats(dms: Dm[], channels: Channel[], workspaceId: string, limit: number): RecentItem[] {
+export function recentChats(dms: Dm[], channels: Channel[], projects: Project[], visits: RecentVisit[], workspaceId: string, limit: number): RecentItem[] {
   const dated = dms
     .filter((dm) => dm.lastMessageAt)
-    .sort((a, b) => (b.lastMessageAt ?? '').localeCompare(a.lastMessageAt ?? ''))
     .map((dm): RecentItem => ({
       id: dm.id,
       title: dm.peers.map((peer) => peer.displayName).join(', '),
@@ -62,15 +62,19 @@ export function recentChats(dms: Dm[], channels: Channel[], workspaceId: string,
       at: dm.lastMessageAt,
       hint: dm.lastMessagePreview ?? undefined,
     }))
-  const unread = channels
-    .filter((channel) => channel.unreadCount > 0)
-    .map((channel): RecentItem => ({
-      id: channel.id,
-      title: `# ${channel.name}`,
-      to: channel.projectId ? `/w/${workspaceId}/projects/${channel.projectId}/chat/${channel.conversationId}` : `/w/${workspaceId}/c/${channel.conversationId}`,
-      at: null,
-    }))
-  return [...dated, ...unread].slice(0, limit)
+  const row = (channel: Channel, at: string | null): RecentItem => ({
+    id: channel.id,
+    title: `# ${channel.name}`,
+    to: channel.projectId ? `/w/${workspaceId}/projects/${channel.projectId}/chat/${channel.conversationId}` : `/w/${workspaceId}/c/${channel.conversationId}`,
+    at,
+  })
+  const visitedAt = new Map(visits.map((visit) => [visit.targetId, visit.lastVisitedAt]))
+  const opened = channels.flatMap((channel) => {
+    const at = visitedAt.get(channel.conversationId)
+    return at && !isArchivedChannel(channel, projects) ? [row(channel, at)] : []
+  })
+  const unread = channels.filter((channel) => channel.unreadCount > 0 && !opened.some((item) => item.id === channel.id)).map((channel) => row(channel, null))
+  return [...[...dated, ...opened].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')), ...unread].slice(0, limit)
 }
 
 /**

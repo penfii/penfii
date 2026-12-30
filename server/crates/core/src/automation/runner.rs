@@ -217,6 +217,8 @@ async fn execute(
     run: Claimed,
     changes: Option<&broadcast::Sender<ChangeNotice>>,
 ) -> Result<(), CoreError> {
+    // Before anything can end the run: a change an interrupted attempt committed is recorded.
+    record_committed_steps(pool, &run).await?;
     // The rule must still be active at the version that queued the run, with an approval that still holds.
     let row = sqlx::query(
         "SELECT r.state, r.active_version_id, r.approval_id, v.definition, v.version_no, a.approver_user_id, a.approved_scope
@@ -684,11 +686,8 @@ async fn work(
                 done += 1;
             }
             Err(failure) if failure.retry && run.attempts < MAX_ATTEMPTS => {
-                sqlx::query("UPDATE penfii.automation_run_steps SET state='PENDING' WHERE run_id=$1 AND step_no=$2")
-                    .bind(run.id)
-                    .bind(step_no)
-                    .execute(pool)
-                    .await?;
+                // The step stays RUNNING: its change may have committed before the answer was lost, and a run that is
+                // ended while it waits must not say the step did not run. The next attempt asks `applied` first.
                 sqlx::query(
                     "UPDATE penfii.automation_runs SET state='QUEUED', lease_token=NULL, lease_until=NULL,
                          available_at=now() + make_interval(secs => $2) WHERE id=$1",
@@ -733,6 +732,37 @@ async fn work(
     }
     debug_assert_eq!(done, total);
     finish(pool, run, "SUCCEEDED", None).await
+}
+
+/// Records the steps left RUNNING whose change had committed (see [`super::actions::applied`]). The others stay
+/// RUNNING, also when the run then ends: their change may or may not have been applied, and the history says so.
+async fn record_committed_steps(pool: &PgPool, run: &Claimed) -> Result<(), CoreError> {
+    let steps = sqlx::query(
+        // The command is the approver's of that attempt: any approval of the rule, the step's key being its own.
+        "SELECT DISTINCT s.step_no, s.action_kind, s.idempotency_key, s.target_ticket_id, a.approver_user_id
+         FROM penfii.automation_run_steps s
+         JOIN penfii.automation_runs r ON r.id=s.run_id
+         JOIN penfii.automation_approvals a ON a.rule_id=r.rule_id
+         WHERE s.run_id=$1 AND s.state='RUNNING' ORDER BY s.step_no",
+    )
+    .bind(run.id)
+    .fetch_all(pool)
+    .await?;
+    for step in steps {
+        if let Some(refs) = super::actions::applied(
+            pool,
+            run.workspace_id,
+            step.try_get("approver_user_id")?,
+            step.try_get("target_ticket_id")?,
+            &step.try_get::<String, _>("action_kind")?,
+            &step.try_get::<String, _>("idempotency_key")?,
+        )
+        .await?
+        {
+            succeeded(pool, run.id, step.try_get("step_no")?, &refs).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn succeeded(pool: &PgPool, run: Uuid, step_no: i32, refs: &Value) -> Result<(), CoreError> {

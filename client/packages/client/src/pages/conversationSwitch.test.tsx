@@ -8,7 +8,7 @@ import { renderHook } from '@testing-library/react'
 import { ApiError } from '@penfii/api-client'
 import { useFileUploads } from '../modules/files/useFileUploads'
 
-const api = vi.hoisted(() => ({ getSpace: vi.fn(), serverInfo: vi.fn(), getDraft: vi.fn(), saveDraft: vi.fn(), deleteDraft: vi.fn(), closeDraft: vi.fn(), sendMessage: vi.fn(), listMessages: vi.fn(), listThread: vi.fn(), createFile: vi.fn(), deleteFile: vi.fn() }))
+const api = vi.hoisted(() => ({ getSpace: vi.fn(), serverInfo: vi.fn(), getDraft: vi.fn(), saveDraft: vi.fn(), deleteDraft: vi.fn(), closeDraft: vi.fn(), sendMessage: vi.fn(), listMessages: vi.fn(), listThread: vi.fn(), createFile: vi.fn(), deleteFile: vi.fn(), getConversationCounts: vi.fn() }))
 vi.mock('../modules/files/upload', () => ({ putFile: () => ({ done: Promise.resolve({ state: 'AVAILABLE', mime: 'text/plain' }), abort: () => undefined }), UploadHttpError: class extends Error {} }))
 vi.mock('../api', () => ({ api }))
 // What the conversation's list shows, put there by hand: the live event of a message.
@@ -68,6 +68,7 @@ beforeEach(() => {
   api.saveDraft.mockResolvedValue({ generation: 'g' })
   api.closeDraft.mockResolvedValue(undefined)
   api.sendMessage.mockRejectedValue(new Error('down'))
+  api.getConversationCounts.mockImplementation((_workspaceId: string, ids: string[]) => Promise.resolve({ items: ids.map((conversationId) => ({ conversationId, unreadCount: 0, lastMessageAt: null, lastMessagePreview: null })) }))
 })
 afterEach(() => {
   cleanup()
@@ -95,6 +96,21 @@ async function start(conversationId: string, threadRootId: string | null = null)
   await waitFor(() => expect(api.getDraft).toHaveBeenCalled())
   return view
 }
+
+describe('A message that was sent', () => {
+  it('has its conversation counted, and the Space is not read again', async () => {
+    await start('a')
+    await waitFor(() => expect(api.getSpace).toHaveBeenCalledTimes(1))
+    for (const text of ['one', 'two']) {
+      api.sendMessage.mockResolvedValueOnce({ id: text, streamSeq: 9 })
+      await failToSend(/write a message/i, text)
+      await waitFor(() => expect(box(/write a message/i).value).toBe(''))
+    }
+    expect(api.sendMessage).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(api.getConversationCounts.mock.calls).toEqual([['w', ['a']], ['w', ['a']]]))
+    expect(api.getSpace).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('Going to another conversation or thread', () => {
   it('keeps a failed send, its files and its key where it was written, and sends it again there', async () => {

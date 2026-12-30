@@ -420,3 +420,36 @@ describe('Preview with an example change', () => {
     await waitFor(() => expect(api.previewAutomationRule).toHaveBeenCalledWith('r1', 't1', null))
   })
 })
+
+describe('Steps of a run that has ended (PFI-309)', () => {
+  const step = (stepNo: number, state: string) => ({ stepNo, actionKind: stepNo === 1 ? 'change_status' : 'comment', state, errorCode: null, paramsResolved: null, resultRefs: {}, masked: false })
+  const open = async (state: string) => {
+    api.listWorkspaceAutomationRuns.mockResolvedValue({ runs: [run({ state })] })
+    api.getAutomationRun.mockResolvedValue({ run: run({ state }), steps: [step(1, 'RUNNING'), step(2, 'PENDING')], conditionResult: null, canRetry: false })
+    renderAt('/w/w/automation/runs')
+    fireEvent.click(await screen.findByRole('button', { name: 'Steps' }))
+    return await waitFor(() => {
+      const steps = [...document.querySelectorAll('.automation-run-steps li')]
+      expect(steps).toHaveLength(2)
+      return steps
+    })
+  }
+
+  it('says that a step left running has an unconfirmed result, and that the next one did not run', async () => {
+    const [first, second] = await open('BLOCKED_PERMISSION')
+    expect(first!.textContent).toContain('Result unconfirmed')
+    expect(first!.textContent).toContain("This step's change may have been applied. Check the target ticket's activity.")
+    expect(second!.textContent).toContain('Not run')
+    expect(screen.getByRole('link', { name: 'Open target ticket' }).getAttribute('href')).toBe('/w/w/tickets/PFI-1')
+    // The general "cannot retry" reasons would be wrong here.
+    expect(screen.queryByText(/It cannot be retried now/)).toBeNull()
+  })
+
+  it('leaves the steps of a run that is still going as they are', async () => {
+    const [first, second] = await open('RUNNING')
+    expect(first!.textContent).toContain('Running')
+    expect(second!.textContent).toContain('Pending')
+    expect(screen.queryByRole('link', { name: 'Open target ticket' })).toBeNull()
+    expect(screen.getByText(/It cannot be retried now/)).toBeTruthy()
+  })
+})

@@ -20,6 +20,7 @@ mod place;
 mod project;
 pub mod project_conflicts;
 mod read;
+pub mod records;
 pub mod recovery;
 mod references;
 mod sharing;
@@ -30,7 +31,7 @@ mod write;
 
 use crate::visibility::DocRights;
 pub use access::{any_readable, readable};
-use access::{check_visibility, lock_readable, rights_of};
+use access::{check_visibility, lock_readable, readable_rights, rights_of};
 pub use attachments::attach_file;
 pub use comments::{
     create_comment, delete_comment, edit_comment, edit_comment_versioned, list_comments,

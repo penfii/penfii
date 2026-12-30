@@ -445,14 +445,14 @@ async fn the_public_command_takes_a_request_and_check_system_rules_is_exported(p
     .unwrap();
     assert_eq!(moved.status_id, doing);
     let mut conn = world.pool.acquire().await.unwrap();
-    match check_system_rules(&mut conn, &moved, "DONE")
+    match check_system_rules(&mut conn, &moved, "DONE", false)
         .await
         .unwrap_err()
     {
         penfii_core::CoreError::Conflict { code, .. } => assert_eq!(code, "unfinished_subtasks"),
         other => panic!("{other:?}"),
     }
-    check_system_rules(&mut conn, &moved, "IN_PROGRESS")
+    check_system_rules(&mut conn, &moved, "IN_PROGRESS", false)
         .await
         .unwrap();
 }

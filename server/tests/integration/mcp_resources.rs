@@ -1642,3 +1642,68 @@ async fn a_stream_that_missed_notices_tells_everything_it_watches(pool: PgPool) 
     assert_eq!(told, expected);
     stream.silent(&ticks).await;
 }
+
+/// PFI-294: a Project deleted for good takes its Tickets' changes out of other Projects' feeds, which continue at a higher
+/// number. A stream of such a Project tells everything it watches there once, by the notice or by its own look at the feed.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_feed_that_moved_on_without_its_rows_makes_a_stream_tell_everything(pool: PgPool) {
+    let Rig { env, ticks, .. } = rig(pool).await;
+    let token = token_for(&env, &env.owner_cookie, SCOPES).await;
+    let (gone, board) = (
+        new_project(&env, "Gone").await,
+        new_project(&env, "Board").await,
+    );
+    let own = new_ticket(&env, &token, &board, "Own").await;
+    let shown = new_ticket(&env, &token, &gone, "Shown").await;
+    let workflow = format!("/v1/projects/{board}/workflow");
+    let workflow = rest(&env, "GET", &workflow, &env.owner_cookie, None, None).await;
+    let post = async |path: String, body: Option<Value>| {
+        let key = Uuid::new_v4().to_string();
+        let reply = rest(
+            &env,
+            "POST",
+            &path,
+            &env.owner_cookie,
+            Some(&key),
+            body.clone(),
+        )
+        .await;
+        assert!(reply.status.is_success(), "{path}: {:?}", reply.body);
+    };
+    post(
+        format!("/v1/tickets/{}/mirrors", shown["id"].as_str().unwrap()),
+        Some(json!({"projectId": board, "statusId": workflow.body["states"][0]["id"]})),
+    )
+    .await;
+    post(format!("/v1/projects/{gone}/commands/trash"), None).await;
+
+    let mut wanted = [ticket_uri(&own), list_uri(&board)];
+    wanted.sort();
+    let mut stream = listen(&env, &token, &[&wanted[0], &wanted[1]]).await;
+    assert_eq!(stream.acknowledged().await.len(), 2);
+    let mut both = async |tick: Option<Tick>| {
+        if let Some(tick) = tick {
+            ticks.send(tick);
+        }
+        let mut told = [stream.updated().await, stream.updated().await];
+        told.sort();
+        assert_eq!(told, wanted);
+        // Its own look finds nothing more.
+        ticks.send(Tick::Recheck);
+        stream.silent(&ticks).await;
+    };
+    post(
+        format!("/v1/projects/{gone}/purge"),
+        Some(json!({"confirmName": "Gone"})),
+    )
+    .await;
+    both(None).await;
+
+    // The same without a notice.
+    sqlx::query("UPDATE penfii.projects SET change_floor = change_floor + 1 WHERE id = $1::uuid")
+        .bind(&board)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    both(Some(Tick::Recheck)).await;
+}

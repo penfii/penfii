@@ -39,6 +39,7 @@ import { CloseIcon, ThreadIcon } from '../../design/icons'
 import { IntegrationAvatar } from '../people/AuthorCard'
 import { reactionCount } from './reactions'
 import { PersonAvatar } from '../people/faces'
+import { noAnswer } from '../../ui/lostAnswer'
 
 export type ThreadHandle = {
   upsert: (message: Message) => void
@@ -354,7 +355,7 @@ export function ThreadPanel({
       if (isNotFound(caught)) {
         setRead((current) => (current ? clearManualUnread(current) : current))
         onNotFound()
-      } else if (isApiError(caught)) setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      } else if (isApiError(caught)) setError(noAnswer(caught) ? t('lost.done') : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
     })
   }
 

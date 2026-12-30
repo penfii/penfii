@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { DirectoryPerson } from '@penfii/contracts'
 import { useLocation, useNavigate } from 'react-router'
 import { useQueries, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query'
 import { Dialog } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { resultHref } from '../search/resultHref'
+import { paletteRow } from '../search/resultMeta'
+import { searchErrorMessage, searchRetryable } from '../search/searchError'
+import { useStartDm } from '../../search/DirectoryResults'
+import { notify } from '../../design/notices'
+import { PaletteKindIcon } from './PaletteKindIcon'
+import './palette.css'
 import { queries } from '../../data/queries'
 import { isImeKey } from '../../ui/ime'
 import { useShortcutHelp } from '../help/ShortcutHelp'
@@ -13,7 +20,7 @@ import { useOpenSettings } from '../../shell/settings/useOpenSettings'
 import { paletteExtensions } from './paletteExtensions'
 import { isPaletteChord, OPEN_PALETTE_EVENT } from './paletteTrigger'
 
-type Entry = { id: string; label: string; hint?: string; /** Stays open: the entry opens a step of the palette itself. */ stay?: boolean; go: () => void }
+type Entry = { id: string; label: string; hint?: string; /** A search hit: its kind's mark, the hint on a line of its own. */ kind?: string; /** Stays open: the entry opens a step of the palette itself. */ stay?: boolean; go: () => void }
 type Group = { id: string; title?: string; note?: string; entries: Entry[] }
 
 /** How long a search may run before its place shows a skeleton (a quick answer never flashes one). */
@@ -28,11 +35,18 @@ const RECENT_SHOWN = 5
  * (it asks for what that one asks for and the server decides again); a command the person may not use is not listed.
  */
 export function CommandPalette({ workspaceId, startOpen = false }: { workspaceId: string; /** The chord or button that asked for the palette came before it was loaded: it opens at once. */ startOpen?: boolean }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const navigate = useNavigate()
   const location = useLocation()
   const openSettings = useOpenSettings(workspaceId)
   const shortcutHelp = useShortcutHelp()
+  const dm = useStartDm(workspaceId)
+  // The entries are kept between drawings: they call what knows who is signed in and which conversations exist by now.
+  const openDm = useRef(dm.open)
+  openDm.current = dm.open
+  useEffect(() => {
+    if (dm.error) notify({ message: t(dm.error) })
+  }, [dm.error, t])
   const [open, setOpen] = useState(startOpen)
   const [step, setStep] = useState<'root' | 'project'>('root')
   const [query, setQuery] = useState('')
@@ -171,14 +185,17 @@ export function CommandPalette({ workspaceId, startOpen = false }: { workspaceId
     } else {
       const found: Entry[] = (remote.data?.results ?? []).flatMap((result) => {
         const href = resultHref(workspaceId, result)
-        return href ? [{ id: `${result.kind}:${result.id}`, label: result.title, hint: result.subtitle ?? t(`search2.kind.${result.kind}`), go: () => void navigate(href) }] : []
+        const person = result.kind === 'person' ? (result.fields.person as DirectoryPerson | undefined) : undefined
+        // A person opens the conversation with them, as on the Search screen.
+        const go = person ? () => void openDm.current([person.id]) : href ? () => void navigate(href) : null
+        return go ? [{ id: `${result.kind}:${result.id}`, ...paletteRow(result, { t, locale }, projects), kind: result.kind, go }] : []
       })
       out.push({ id: 'results', title: t('palette.group.results'), entries: found })
       out.push({ id: 'all', entries: [{ id: 'search', label: t('palette.search', { query: trimmed }), go: () => void navigate(`${base}/search?q=${encodeURIComponent(trimmed)}`) }] })
     }
     return out.filter((group) => group.entries.length > 0 || group.id === 'results' || group.id === 'recent')
     // eslint-disable-next-line react-hooks/exhaustive-deps -- newTicketIn and focusInPanel only read what is listed
-  }, [workspaceId, trimmed, step, remote.data, recent.data, recording.data, ticket.data, ticketCommands, writable.length, projects, inProject, location.search, loaded, queryClient, navigate, openSettings, shortcutHelp, t])
+  }, [workspaceId, trimmed, step, locale, remote.data, recent.data, recording.data, ticket.data, ticketCommands, writable.length, projects, inProject, location.search, loaded, queryClient, navigate, openSettings, shortcutHelp, t])
 
   const entries = groups.flatMap((group) => group.entries).map((entry) => ({
     ...entry,
@@ -192,10 +209,13 @@ export function CommandPalette({ workspaceId, startOpen = false }: { workspaceId
   function results(group: Group): ReactNode {
     if (group.id !== 'results') return null
     if (remote.isError) {
-      return <li role="presentation" className="hint palette-state">{t('palette.searchError')} <button type="button" className="link-button" onClick={() => void remote.refetch()}>{t('palette.retry')}</button></li>
+      // Trying again helps with the network or the server; what was typed wrong gets the Search screen's reason (PFI-362).
+      if (searchRetryable(remote.error)) return <li role="presentation" className="hint palette-state">{t('palette.searchError')} <button type="button" className="link-button" onClick={() => void remote.refetch()}>{t('palette.retry')}</button></li>
+      return <li role="presentation" className="palette-state palette-error"><span role="alert">{searchErrorMessage(t, remote.error)}</span></li>
     }
     if (skeleton && group.entries.length === 0) return <li role="presentation" className="palette-skeleton" aria-hidden="true"><span /><span /></li>
-    if (!waiting && remote.isSuccess && group.entries.length === 0) return <li role="presentation" className="hint palette-state">{t('palette.noResults')}</li>
+    // An empty page with more behind it is not "nothing found": the whole search below has the rest.
+    if (!waiting && remote.isSuccess && group.entries.length === 0 && !remote.data.nextCursor) return <li role="presentation" className="hint palette-state">{t('palette.noResults')}</li>
     return null
   }
 
@@ -236,9 +256,18 @@ export function CommandPalette({ workspaceId, startOpen = false }: { workspaceId
                   const index = entries.findIndex((item) => item.id === entry.id)
                   return (
                     <li key={entry.id} id={`palette-${entry.id}`} role="option" aria-selected={index === active}>
-                      <button type="button" tabIndex={-1} aria-selected={index === active} onMouseEnter={() => setActive(index)} onClick={entries[index]?.go}>
-                        <strong>{entry.label}</strong>
-                        {entry.hint ? <small className="hint"> · {entry.hint}</small> : null}
+                      <button type="button" tabIndex={-1} className={entry.kind ? 'palette-hit' : undefined} aria-selected={index === active} onMouseEnter={() => setActive(index)} onClick={entries[index]?.go}>
+                        {entry.kind ? (
+                          <>
+                            <PaletteKindIcon kind={entry.kind} />
+                            <span><strong>{entry.label}</strong><small className="hint">{entry.hint}</small></span>
+                          </>
+                        ) : (
+                          <>
+                            <strong>{entry.label}</strong>
+                            {entry.hint ? <small className="hint"> · {entry.hint}</small> : null}
+                          </>
+                        )}
                       </button>
                     </li>
                   )

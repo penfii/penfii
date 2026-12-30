@@ -41,6 +41,7 @@ export function TicketTitle({
   onDraft,
   onSave,
   failed,
+  lost = false,
   onDismissFailure,
   offered = false,
   onChooseOffer,
@@ -55,6 +56,8 @@ export function TicketTitle({
   onSave: (value: string) => Promise<boolean>
   /** The last save of the panel failed (not a conflict): the title's own retry and cancel are offered. */
   failed: boolean
+  /** That save got no answer, so nobody knows whether it was done. */
+  lost?: boolean
   onDismissFailure: () => void
   /** A kept edit of the title is offered: the field is not typeable, and choosing it goes to the offer (UI-4 P-2). */
   offered?: boolean
@@ -120,12 +123,17 @@ export function TicketTitle({
     if (!element) return
     const fit = () => {
       const visible = window.visualViewport?.height ?? window.innerHeight
-      const line = parseFloat(getComputedStyle(element).lineHeight) || LINE
+      const style = getComputedStyle(element)
+      const line = parseFloat(style.lineHeight) || LINE
+      const top = parseFloat(style.paddingTop) || 0
       const max = titleVisibleLines(visible, line) * line
       element.style.height = 'auto'
       const natural = element.scrollHeight
-      element.style.height = `${String(Math.min(natural, max) + (element.offsetHeight - element.clientHeight))}px`
-      element.style.overflowY = natural > max ? 'auto' : 'hidden'
+      const more = !expanded && natural - top - (parseFloat(style.paddingBottom) || 0) > max + 1
+      // Cut after a whole line: with the lower padding kept, the top of the next line would show in it.
+      element.style.height = `${String((more ? max + top : natural) + (element.offsetHeight - element.clientHeight))}px`
+      element.style.overflowY = more ? 'auto' : 'hidden'
+      setClipped(more)
     }
     fit()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => fit())
@@ -137,7 +145,12 @@ export function TicketTitle({
       window.visualViewport?.removeEventListener('resize', fit)
       window.removeEventListener('resize', fit)
     }
-  }, [draft, canEdit])
+  }, [draft, canEdit, expanded])
+
+  // Left, a cut title shows its beginning again.
+  useEffect(() => {
+    if (!editing && field.current) field.current.scrollTop = 0
+  }, [editing])
 
   // A read-only title longer than six lines offers the rest behind a button.
   useLayoutEffect(() => {
@@ -221,7 +234,7 @@ export function TicketTitle({
     <div ref={area} className={['ticket-title-edit', editing ? 'is-editing' : '', showFailure ? 'is-failed' : '', over ? 'is-over' : ''].filter(Boolean).join(' ')} onFocus={() => { folding.current = false; setEditing(true) }} onBlur={onAreaBlur}>
       {showFailure ? (
         <div className="ticket-title-error" role="alert">
-          <p>{t('work.title.saveFailed')}</p>
+          <p>{t(lost ? 'lost.save' : 'work.title.saveFailed')}</p>
           <span className="ticket-title-error-actions">
             <button type="button" className="btn btn-secondary" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => { setTitleFailed(false); onDismissFailure(); commit() }}>{t('work.title.retry')}</button>
             <button type="button" className="btn btn-ghost" aria-label={t('work.title.cancelLabel')} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={cancel}>{t('work.title.cancel')}</button>
@@ -264,6 +277,12 @@ export function TicketTitle({
           }
         }}
       />
+      {/* The six lines are meant so; this says that there is more (the field itself scrolls while it is typed in). */}
+      {expanded || (clipped && !editing) ? (
+        <button type="button" className="link-button ticket-title-more" aria-expanded={expanded} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => setExpanded((open) => !open)}>
+          {expanded ? t('work.title.showLess') : t('work.title.showAll')}
+        </button>
+      ) : null}
       {(editing && !offered) || showFailure || over ? <div className="ticket-title-meta" id="ticket-title-meta">
         <span className="ticket-title-hint">{saving ? <span role="status">{t('work.title.saving')}</span> : <span className="keyboard-hint">{t('work.title.hint')}</span>}</span>
         {count === 'normal'

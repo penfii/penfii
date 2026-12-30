@@ -13,7 +13,7 @@ use erasure::{DRY_RUN_NOTE, run_erasures_apply, run_scrub_erased};
 use events::{events_dead, events_retry};
 use password::PasswordArgs;
 use penfii_core::{connect, require_current_schema};
-use search::{search_reindex, search_status};
+use search::{search_reindex, search_status, search_verify};
 use sqlx::PgPool;
 
 #[derive(Parser)]
@@ -174,6 +174,36 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Move every change number and every revision on by a random step, so that none from before the restore is given
+    /// again: whoever still holds one reads again, and an old edit is a conflict. For after a restore, also of a disk
+    /// or volume, with core-api stopped. Safe to repeat. Without --apply nothing is changed.
+    AfterRestore {
+        /// Make the changes.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Tell `doctor` about a backup that something other than scripts/backup-run.sh made. Keeps only the result,
+    /// whether it was verified and what became of the off-site copy. Keep the list of erasures too
+    /// (`erasures export`).
+    #[command(group(clap::ArgGroup::new("result").required(true).args(["ok", "failed"])))]
+    BackupRecord {
+        /// The backup finished.
+        #[arg(long)]
+        ok: bool,
+        /// The backup did not finish. The time of the last success is kept.
+        #[arg(long)]
+        failed: bool,
+        /// The finished backup was read back and checked. Without it `doctor` warns.
+        #[arg(long, conflicts_with = "failed")]
+        verified: bool,
+        /// The copy kept elsewhere.
+        #[arg(long, value_enum, default_value_t = OffsiteCopy::None)]
+        offsite: OffsiteCopy,
+    },
+    /// Count the automation runs that ended as succeeded or partly succeeded without all of their steps, which
+    /// releases up to 0.7.2 could leave after an interruption. Only runs still kept (365 days by default) can be
+    /// counted. Reads only; nothing is run again.
+    AutomationMissingSteps,
     /// Show the search index state per kind and any failed event deliveries.
     SearchStatus,
     /// Check the database, schema, services, disk, mail, scheduled work and settings, and say what to do
@@ -219,11 +249,28 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Compare the search index with PostgreSQL document by document, which finds what the count comparison cannot:
+    /// a missing document made up for by a left-over one, and old content. Prints ids and counts, never content.
+    /// Reads about as much as a reindex. Exit status: 0 they agree, 3 they differ, 1 the comparison did not finish.
+    SearchVerify {
+        #[arg(long)]
+        kind: Option<String>,
+        /// Index the differing documents again from PostgreSQL, or remove them.
+        #[arg(long)]
+        repair: bool,
+    },
     /// Build the search index again from PostgreSQL (all kinds, or one with --kind).
     SearchReindex {
         #[arg(long)]
         kind: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OffsiteCopy {
+    Ok,
+    Failed,
+    None,
 }
 
 #[derive(Subcommand)]
@@ -325,6 +372,13 @@ async fn main() {
             unreachable!("handled before the database is opened")
         }
         Command::EndSessions { apply } => accounts::end_sessions(&pool, apply).await,
+        Command::AfterRestore { apply } => database::after_restore(&pool, apply).await,
+        Command::AutomationMissingSteps => {
+            match penfii_core::automation::history::count_runs_missing_steps(&pool).await {
+                Ok(count) => println!("finished automation runs with missing steps: {count}"),
+                Err(error) => fail(format!("automation-missing-steps: {error:?}")),
+            }
+        }
         Command::StorageReport { json } => {
             if let Err(error) = storage_report::run(&pool, json).await {
                 fail(format!("storage-report: {error:?}"));
@@ -401,8 +455,31 @@ async fn main() {
         }
         Command::UserDisable { email } => accounts::user_disable(&pool, email).await,
         Command::UserEnable { email } => accounts::user_enable(&pool, email).await,
+        Command::BackupRecord {
+            ok,
+            failed: _,
+            verified,
+            offsite,
+        } => {
+            use penfii_core::doctor::{Offsite, record_backup};
+            let offsite = match offsite {
+                OffsiteCopy::Ok => Offsite::Ok,
+                OffsiteCopy::Failed => Offsite::Failed,
+                OffsiteCopy::None => Offsite::Off,
+            };
+            record_backup(&pool, ok, verified, offsite)
+                .await
+                .unwrap_or_else(|error| fail(format!("backup-record: {error}")));
+            println!("backup-record: recorded");
+        }
         Command::SearchStatus => search_status(&pool).await,
         Command::SearchReindex { kind } => search_reindex(&pool, kind).await,
+        Command::SearchVerify { kind, repair } => {
+            let code = search_verify(&pool, kind, repair).await;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
         Command::Erasures(Erasures::Export) => {
             let list = penfii_core::erasure::operator::export(&pool)
                 .await
@@ -642,5 +719,19 @@ mod tests {
                 "{command:?}"
             );
         }
+    }
+
+    #[test]
+    fn backup_record_takes_one_result_and_verifies_only_a_finished_backup() {
+        for bad in [
+            &["backup-record"][..],
+            &["backup-record", "--ok", "--failed"],
+            &["backup-record", "--failed", "--verified"],
+            &["backup-record", "--ok", "--offsite", "later"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse(&["backup-record", "--ok", "--verified", "--offsite", "none"]).is_ok());
+        assert!(parse(&["backup-record", "--failed"]).is_ok());
     }
 }

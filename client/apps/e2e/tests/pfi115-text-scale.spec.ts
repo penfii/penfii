@@ -9,7 +9,8 @@ import { expect, test } from '../support/test'
  * twice as large as at the default, and no control may clip its own text or be covered.
  *
  * Firefox runs with its real "default font size" preference at twice the default (32 px). Chromium and WebKit cannot be started with a text size,
- * so there the root font size is set to 200 % (a SUBSTITUTE for the preference; the page's rem units follow it the same way). In every engine the
+ * so there a stylesheet of the test's own sets the root font size to 200 % (a SUBSTITUTE for the preference; the page's rem units follow it the same
+ * way, and the app's own setting of `html`'s inline style (PFI-352) leaves it alone). In every engine the
  * reference is the same page at a root font size of 16 px, so "twice as large" is measured on the same element, not assumed.
  */
 test.use({ launchOptions: { firefoxUserPrefs: { 'font.size.variable.x-western': 32, 'font.minimum-size.x-western': 0 } } })
@@ -89,9 +90,11 @@ test('at 200 % text the main text of each screen is twice as large and no contro
   expect(sent.ok()).toBe(true)
   const doc = await request.post(`/v1/workspaces/${workspaceId}/docs`, { headers: { 'x-penfii-client': '1', 'content-type': 'application/json', 'idempotency-key': randomUUID() }, data: { title: `e2e-pfi115-scale-doc-${randomUUID().slice(0, 5)}`, visibility: 'WORKSPACE', contentMd: '# Heading\n\nA paragraph.\n\n- one\n- two\n' } })
   const docId = ((await doc.json()) as { id: string }).id
+  // A constructed sheet: the page's policy does not judge it, and the app does not own it.
   if (browserName !== 'firefox') await page.addInitScript(() => {
-    const apply = () => { if (!document.documentElement) return false; document.documentElement.style.fontSize = '200%'; return true }
-    if (!apply()) { const watch = new MutationObserver(() => { if (apply()) watch.disconnect() }); watch.observe(document, { childList: true }) }
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync('html { font-size: 200% }')
+    document.adoptedStyleSheets = [sheet]
   })
   await logIn(page, accountA.email)
   const w = `/w/${workspaceId}`
@@ -119,7 +122,7 @@ test('at 200 % text the main text of each screen is twice as large and no contro
   const lines: string[] = []
   const real = browserName === 'firefox'
   for (const [name, group, path] of screens) {
-    // Scaled: Firefox's real preference, or the substitute root size set before the page's own scripts run (so what the page computes from its text size, such as the row height of the Timeline, sees it).
+    // Scaled: Firefox's real preference, or the substitute root size in place before the page's own scripts run (so what the page computes from its text size, such as the row height of the Timeline, sees it).
     await page.goto(path)
     await expect(page.getByRole('main').first()).toBeVisible()
     await page.waitForLoadState('networkidle')
@@ -138,5 +141,5 @@ test('at 200 % text the main text of each screen is twice as large and no contro
       expect.soft(now, `${name}: ${selector} is at least twice the default size (${String(size)} px)`).toBeGreaterThanOrEqual(size * 2 - 0.01)
     }
   }
-  info.annotations.push({ type: 'text-size', description: `${real ? 'real Firefox 200 % default font size' : 'SUBSTITUTE: root font size 200 %'}: ${lines.join('; ')}` })
+  info.annotations.push({ type: 'text-size', description: `${real ? 'real Firefox 200 % default font size' : 'SUBSTITUTE: a stylesheet rule for html at 200 %'}: ${lines.join('; ')}` })
 })

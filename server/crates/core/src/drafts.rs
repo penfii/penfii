@@ -286,7 +286,9 @@ pub async fn load_draft(
     kind: &str,
     context_id: Uuid,
 ) -> Result<Option<Draft>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (workspace_id, _, _, kind) = context(&mut tx, actor_id, kind, context_id).await?;
     let row = sqlx::query(&format!(
         "SELECT {COLUMNS} FROM penfii.drafts WHERE user_id=$1 AND workspace_id=$2 AND context_kind=$3 AND context_id=$4 AND state='ACTIVE'"
@@ -325,7 +327,9 @@ pub async fn kept_text(
     } else {
         &["CHANNEL_COMPOSE", "DM_COMPOSE"]
     };
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let row = sqlx::query(
         "SELECT id, version, payload FROM penfii.drafts
          WHERE user_id=$1 AND context_kind = ANY($2) AND context_id=$3 AND state='ACTIVE'
@@ -375,7 +379,9 @@ pub async fn list_drafts(
     actor_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<DraftItem>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     access::require_member(&mut tx, workspace_id, actor_id).await?;
     let rows = sqlx::query(
         "SELECT id,context_kind,context_id,payload,version,updated_at FROM penfii.drafts

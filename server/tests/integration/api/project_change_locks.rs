@@ -99,7 +99,7 @@ enum Write {
 
 /// Waits (by polling a condition, not by a time limit) until `count` connections of this test's database wait for a
 /// lock, or until a request has finished (which the assertions then report).
-async fn waiting_for_locks(pool: &PgPool, count: i64, tasks: &[&AbortHandle]) {
+pub(super) async fn waiting_for_locks(pool: &PgPool, count: i64, tasks: &[&AbortHandle]) {
     loop {
         if tasks.iter().any(|task| task.is_finished()) {
             return;

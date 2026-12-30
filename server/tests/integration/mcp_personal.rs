@@ -836,3 +836,42 @@ async fn favorites_take_dms_and_docs_and_a_listed_order(pool: PgPool) {
     let left = call(&env, &owner, "favorite_list", json!({"workspaceId": ws})).await;
     assert_eq!(ok(&left)["items"].as_array().unwrap().len(), 2);
 }
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_refused_profile_change_leaves_the_language_too(pool: PgPool) {
+    let env = setup(pool).await;
+    let owner = token_for(&env, &env.owner_cookie, SCOPES).await;
+    let stored = || async {
+        sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT locale, job_title FROM penfii.users WHERE email = $1",
+        )
+        .bind(ok(&call(&env, &owner, "me_get", json!({})).await)["email"].as_str())
+        .fetch_one(&env.pool)
+        .await
+        .unwrap()
+    };
+    let before = stored().await;
+    // The first is refused by the argument schema, the second only when the profile is written.
+    for refused in [
+        json!({"locale": "en-US", "jobTitle": 7}),
+        json!({"locale": "en-US", "displayName": "x".repeat(500), "jobTitle": "Lead"}),
+    ] {
+        let reply = call(&env, &owner, "me_update_profile", refused).await;
+        assert_eq!(error_code(&reply), "invalid_arguments", "{:?}", reply.body);
+        assert_eq!(stored().await, before);
+    }
+    let changed = call(
+        &env,
+        &owner,
+        "me_update_profile",
+        json!({"locale": "en-US", "jobTitle": "Lead"}),
+    )
+    .await;
+    assert_eq!(ok(&changed)["jobTitle"], "Lead");
+    assert_eq!(
+        stored().await,
+        (Some("en-US".to_string()), Some("Lead".to_string()))
+    );
+    let me = call(&env, &owner, "me_get", json!({})).await;
+    assert_eq!(ok(&me)["notificationLocale"], "en-US");
+}

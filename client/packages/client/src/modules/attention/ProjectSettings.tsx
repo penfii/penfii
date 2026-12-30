@@ -25,6 +25,7 @@ import { WorkflowIcon } from '../work/workflowUi'
 import { LabelsCard } from '../work/LabelsCard'
 import { TicketTemplatesCard } from '../work/TicketTemplatesCard'
 import { QueryError, lostRead } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * Whether the person is a Project admin. The Board's `canManageWorkflow` is false for everyone while the Project is archived
@@ -172,13 +173,13 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
   const access = useMutation({
     mutationFn: (change: () => Promise<void>) => change(),
     onMutate: () => setError(''),
-    onError: (caught) => setError(t(isApiError(caught) && caught.code === 'version_conflict' ? 'conflict.reloaded' : 'permissions.accessError')),
+    onError: (caught) => setError(t(isApiError(caught) && caught.code === 'version_conflict' ? 'conflict.reloaded' : noAnswer(caught) ? 'lost.done' : 'permissions.accessError')),
     onSettled: changed,
   })
   const designation = useMutation({
     mutationFn: ({ member, next }: { member: PermissionMember; next: Designation }) => api.setDesignation(projectId, member.userId, next),
     onMutate: () => setError(''),
-    onError: () => setError(t('permissions.error')),
+    onError: (caught) => setError(t(noAnswer(caught) ? 'lost.done' : 'permissions.error')),
     onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.projectPermissions(projectId) })
       await queryClient.invalidateQueries({ queryKey: queryKeys.projectPins(projectId) })
@@ -286,8 +287,8 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
               disabled={access.isPending}
               onChoose={(next) => {
                 const role = next === '' ? null : (next as ProjectRole)
-                if (role === null && team.role !== null) void removeAccess(t('permissions.loseAccess.team', { name: team.name, count: team.memberCount }), () => api.setProjectTeamRole(projectId, team.teamId, null))
-                else access.mutate(() => api.setProjectTeamRole(projectId, team.teamId, role))
+                if (role === null && team.role !== null) void removeAccess(t('permissions.loseAccess.team', { name: team.name, count: team.memberCount }), () => api.setProjectTeamRole(projectId, team.teamId, null, team.role))
+                else access.mutate(() => api.setProjectTeamRole(projectId, team.teamId, role, team.role))
               }}
             >
               <option value="">{t('permissions.teamLinkedOnly')}</option>

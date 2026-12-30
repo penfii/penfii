@@ -64,6 +64,83 @@ describe('startDocLive', () => {
     expect(hoisted.close).toHaveBeenCalled()
   })
 
+  it('reads nothing while the tab is hidden, and once when it is seen (PFI-325)', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const done = await open()
+    hoisted.getDoc.mockClear()
+    for (let i = 0; i < 20; i += 1) hoisted.options?.onFrame(frame('doc.changed'))
+    await settle()
+    expect(hoisted.getDoc).not.toHaveBeenCalled()
+    expect(client.getQueryState(queryKeys.doc('d1'))?.isInvalidated).toBe(true)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    // Without the wait after the last notice: seeing the tab is not a burst.
+    expect(hoisted.getDoc).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(hoisted.getDoc).toHaveBeenCalledTimes(1)
+    visibility.mockRestore()
+    done()
+  })
+
+  for (const how of ['doc.gone', 'a refused socket'] as const) {
+    it(`reads a page that is gone at once, also in a hidden tab (${how}) (PFI-325)`, async () => {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      const done = await open()
+      hoisted.getDoc.mockClear()
+      hoisted.getDoc.mockRejectedValue(notFound())
+      if (how === 'doc.gone') hoisted.options?.onFrame(frame('doc.gone'))
+      else hoisted.options?.onStop?.(404)
+      await settle()
+      expect(hoisted.getDoc).toHaveBeenCalledTimes(1)
+      expect(client.getQueryState(queryKeys.doc('d1'))?.error).toBeTruthy()
+      visibility.mockRestore()
+      done()
+    })
+  }
+
+  it.each([
+    ['the list of', queryKeys.docRecords('d1'), { pages: [], pageParams: [] }],
+    ['one of', queryKeys.docRecord('d1', 'r1'), {}],
+  ])('reads the page at once in a hidden tab whose window shows %s the automatic records (PFI-357)', async (_name, key, data) => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const done = await open()
+    client.setQueryData(key, data)
+    hoisted.getDoc.mockClear()
+    hoisted.options?.onFrame(frame('doc.changed'))
+    await settle()
+    expect(hoisted.getDoc).toHaveBeenCalledTimes(1)
+    visibility.mockRestore()
+    done()
+  })
+
+  it('does not lose a change to a read asked for before the tab was hidden (PFI-325)', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const done = await open()
+    const answers: Array<() => void> = []
+    let held = page({ title: 'old' })
+    hoisted.getDoc.mockClear()
+    hoisted.getDoc.mockImplementation(() => {
+      const asked = held
+      return new Promise((resolve) => answers.push(() => resolve(asked)))
+    })
+    void client.refetchQueries({ queryKey: queryKeys.doc('d1') })
+    await settle()
+    visibility.mockReturnValue('hidden')
+    held = page({ title: 'new', revisionNo: 2 })
+    hoisted.options?.onFrame(frame('doc.changed'))
+    answers.shift()?.()
+    await settle()
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    answers.shift()?.()
+    await settle()
+    expect(client.getQueryData<DocPage>(queryKeys.doc('d1'))?.title).toBe('new')
+    expect(hoisted.getDoc).toHaveBeenCalledTimes(2)
+    visibility.mockRestore()
+    done()
+  })
+
   it('reads a burst of notices once', async () => {
     const done = await open()
     hoisted.getDoc.mockClear()

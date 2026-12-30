@@ -274,10 +274,16 @@ async fn the_old_columns_are_dropped_only_after_a_complete_conversion(pool: PgPo
         count(&pool, "SELECT count(*) FROM information_schema.columns WHERE table_schema='penfii' AND ((table_name='doc_pages' AND column_name IN ('content','content_schema_version')) OR (table_name='messages' AND column_name IN ('body','body_schema_version')) OR (table_name='tickets' AND column_name IN ('description','description_schema_version')) OR (table_name IN ('doc_comments','ticket_comments','message_versions') AND column_name IN ('body','body_schema_version')) OR (table_name IN ('doc_versions','doc_templates') AND column_name IN ('content','content_schema_version')))").await,
         0
     );
-    assert_eq!(
-        count(&pool, "SELECT count(*) FROM information_schema.columns WHERE table_schema='penfii' AND column_name IN ('content_md','body_md','description_md') AND is_nullable='YES'").await,
-        0
-    );
+    // Of a deleted automatic record only the row is left (a CHECK holds that), so its text may be empty.
+    let may_be_empty: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name || '.' || column_name FROM information_schema.columns JOIN information_schema.tables t USING (table_schema, table_name)
+          WHERE table_schema='penfii' AND t.table_type='BASE TABLE' AND column_name IN ('content_md','body_md','description_md') AND is_nullable='YES'
+          ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(may_be_empty, ["doc_records.content_md"]);
     // A second run has nothing to do, and the service goes on reading and writing.
     assert_eq!(
         mm::drop_legacy_columns(&pool).await.unwrap(),

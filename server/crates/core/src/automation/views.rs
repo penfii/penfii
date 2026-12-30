@@ -107,12 +107,13 @@ pub fn ticket_view(ticket: &Ticket, status_category: Option<&str>) -> View {
 }
 
 /// The fields an event's `before`/`after` facts record, with their key there (plus `labels` and `plannedStart`).
-const FACT_FIELDS: [(&str, &str); 11] = [
+const FACT_FIELDS: [(&str, &str); 12] = [
     ("status", "statusId"),
     ("statusCategory", "statusCategory"),
     ("type", "typeId"),
     ("priority", "priority"),
     ("assignee", "assigneeId"),
+    ("requester", "requesterId"),
     ("dueOn", "dueOn"),
     ("parent", "parentId"),
     ("title", "title"),

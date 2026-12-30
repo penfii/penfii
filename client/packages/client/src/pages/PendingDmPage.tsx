@@ -14,6 +14,7 @@ import { forgetSentUploads, moveUploads } from '../modules/files/useFileUploads'
 import { isBlankMarkdown } from '../modules/conversations/chatMarkdown'
 import { readPeers, startedConversation, type PendingPeer } from '../shell/pendingDm'
 import { errorText } from '../ui/errorText'
+import { noAnswer } from '../ui/lostAnswer'
 import { isOfflineRefusal } from '../app/offlineWrites'
 import { NotFoundState } from '../ui/NotFoundState'
 
@@ -127,7 +128,7 @@ function PendingDm() {
         // The person has gone to someone else meanwhile: they stay there.
         if (here.current) void navigate(`/w/${workspaceId}/c/${dm.conversationId}`, { replace: true })
       } catch (caught) {
-        if (!isOfflineRefusal(caught)) setError(errorText(caught, t('message.failed')))
+        if (!isOfflineRefusal(caught)) setError(noAnswer(caught) ? t('message.lost') : errorText(caught, t('message.failed')))
         throw caught
       }
     })

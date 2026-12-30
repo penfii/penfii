@@ -111,7 +111,9 @@ pub async fn conversation_counts(
     let mut ids = conversation_ids.to_vec();
     ids.sort_unstable();
     ids.dedup();
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     access::require_member(&mut tx, workspace_id, user_id).await?;
     let channels: Vec<(Uuid, bool)> = sqlx::query_as(&format!(
         "SELECT ch.id, {counted} AND NOT {closed}

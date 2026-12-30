@@ -30,8 +30,10 @@ import { Button, useConfirm } from '../design/ui'
 import { useIsMobile } from '../design/useIsMobile'
 import { ChannelWebhooksButton } from '../modules/conversations/ChannelWebhooks'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
+import { noAnswer } from '../ui/lostAnswer'
 
 const ChannelDescription = lazy(() => import('../modules/spaces/ChannelDescription'))
+const ChannelName = lazy(() => import('../modules/spaces/ChannelName'))
 
 export function ConversationFrame() {
   const { t } = useI18n()
@@ -88,6 +90,24 @@ export function ConversationFrame() {
   // (PFI-137: it reads again only when the access version moved), but the other causes remain, so this stays.
   }, [missing, workspaceId, conversationId, confirmedMissing, queryClient, space.dataUpdatedAt])
 
+  // The open conversation's read was refused, so it already shows that it cannot be opened. That screen stays where it is while
+  // the list is read again and after: nothing takes its place but the notice of the trash, for those who can restore it.
+  const [gone, setGone] = useState<string | null>(null)
+  const saidGone = gone !== null && gone === conversationId
+  // Put back after that: a new pane, which reads the conversation again.
+  const [returns, setReturns] = useState(0)
+  const leftList = useRef(false)
+  useEffect(() => {
+    if (saidGone && missing) leftList.current = true
+    else if (leftList.current && !missing) {
+      leftList.current = false
+      setGone(null)
+      setReturns((count) => count + 1)
+    }
+  }, [saidGone, missing])
+  const lifecycle = useQuery({ ...queries.channelLifecycle(conversationId ?? ''), enabled: saidGone && missing && confirmedMissing === conversationId })
+  const restorable = Boolean(lifecycle.data?.trashed && lifecycle.data.canRestore)
+
   if (!workspaceId || !conversationId) return <NotFoundState />
   // Who is signed in is not known yet (or could not be read): not a conversation that is missing.
   if (!session.data) return session.isError ? <div className="page-scroll"><QueryError query={session} /></div> : <p className="hint" role="status">{t('loading')}</p>
@@ -99,10 +119,10 @@ export function ConversationFrame() {
   // A conversation the person cannot read is not in their Space: say so, and where to go, instead of a page stuck on "loading".
   if (!channel && !dm && space.isError) return <div className="page-scroll"><QueryError query={space} /></div>
   // A channel in the trash is found by nobody; the people who may restore it are told so (a DM answers "not found" and ends here).
-  if (missing && confirmedMissing === conversationId) {
+  if (missing && confirmedMissing === conversationId && (!saidGone || restorable)) {
     return <SpaceUnavailable kind="CHANNEL" id={conversationId} workspaceId={workspaceId} fallback={<ConversationUnavailable workspaceId={workspaceId} projectId={params.projectId} conversationId={conversationId} forMessage={targetMessageOf(searchParams) !== null} />} />
   }
-  if (missing) return <p className="hint" role="status">{t('loading')}</p>
+  if (missing && !saidGone) return <p className="hint" role="status">{t('loading')}</p>
   // A place that is archived (its own or its Project's) cannot be favorited: the server refuses it, so no star is offered.
   const archivedPlace = (['CHANNEL', 'PROJECT'] as const).some((by) => by === (channel ? channelReadOnlyBy(channel, project, team) : null))
   const title = channel ? `# ${channel.name}` : peerName || (dm ? t('dm.short') : t('loading'))
@@ -120,7 +140,7 @@ export function ConversationFrame() {
 
   return (
     <div className="conversation-frame">
-      <header className="context-bar">
+      {saidGone && missing ? null : <header className="context-bar">
         <div>
           <h1>{title}{archivedPlace ? <ArchivedChip /> : null}</h1>
           {subtitle ? <p>{subtitle}</p> : null}
@@ -157,8 +177,10 @@ export function ConversationFrame() {
             ) : null}
           </div>
         ) : null}
-      </header>
+      </header>}
       <ConversationPane
+        key={returns}
+        onGone={() => setGone(conversationId)}
         workspaceId={workspaceId}
         conversationId={conversationId}
         threadRootId={rootId ?? null}
@@ -231,6 +253,11 @@ function ChannelSettingsPanel({ workspaceId, channel, project, team, workspaceRo
       <aside ref={panel} className="channel-settings-panel" role="dialog" aria-modal="true" aria-label={t('channel.settings')} tabIndex={-1}>
         <header className="channel-settings-head"><div><h2>{t('channel.settings')}</h2><p># {channel.name}</p></div><Button type="button" variant="secondary" onClick={onClose}>{t('close')}</Button></header>
         <div className="channel-settings-body">
+          {canManage ? (
+            <Suspense fallback={null}>
+              <ChannelName key={channel.id} channel={channel} reread={() => queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })} onChanged={onChanged} />
+            </Suspense>
+          ) : null}
           <section>
             <h3>{t('shell.channel.description')}</h3>
             <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
@@ -299,7 +326,9 @@ function VisibilitySelect({
   const { t } = useI18n()
   const { confirm, dialog } = useConfirm()
   const [value, setValue] = useState(visibility)
-  const [error, setError] = useState(false)
+  const [error, setError] = useState<false | 'lost.done' | 'error.generic'>(false)
+  // What the server has is shown, also when it did change it and its answer was lost.
+  useEffect(() => setValue(visibility), [visibility])
   // Turning it private closes it to everyone who is not a member; turning it public shows what was said
   // in it to people who could not read it. Neither changes who is a member. Say so before doing it.
   async function change(next: 'PUBLIC' | 'PRIVATE') {
@@ -308,9 +337,10 @@ function VisibilitySelect({
     if (!(await confirm({ title: t('channel.visibility'), body, confirmLabel: t('channel.visibility.change'), tone: next === 'PUBLIC' ? 'danger' : 'primary' }))) return
     setValue(next)
     setError(false)
-    void api.updateChannel(channelId, { visibility: next }).then(onChanged).catch(() => {
+    void api.updateChannel(channelId, { visibility: next }).then(onChanged).catch((caught: unknown) => {
       setValue(visibility)
-      setError(true)
+      setError(noAnswer(caught) ? 'lost.done' : 'error.generic')
+      if (noAnswer(caught)) onChanged()
     })
   }
   return (
@@ -326,7 +356,7 @@ function VisibilitySelect({
           <option value="PUBLIC">{publicLabel}</option>
           <option value="PRIVATE">{visibilityLabel(t, 'PRIVATE', inProject)}</option>
         </ChosenSelect>
-        {error ? <span className="form-error">{t('error.generic')}</span> : null}
+        {error ? <span className="form-error">{t(error)}</span> : null}
       </label>
     </>
   )

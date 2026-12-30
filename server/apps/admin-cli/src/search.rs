@@ -1,4 +1,4 @@
-//! `search-status` and `search-reindex`. `docker/scripts/restore-rehearsal.sh` reads the lines of the first.
+//! `search-status`, `search-verify` and `search-reindex`. `docker/scripts/restore-rehearsal.sh` reads the lines of the first.
 
 use super::fail;
 use sqlx::PgPool;
@@ -116,6 +116,70 @@ pub(crate) async fn search_status(pool: &PgPool) {
     }
     if unread {
         std::process::exit(1);
+    }
+}
+
+/// Exit status: 0 the index agrees (or was made to), 3 it differs.
+pub(crate) async fn search_verify(pool: &PgPool, kind: Option<String>, repair: bool) -> i32 {
+    use penfii_core::search::verify;
+    let engine = search_engine(pool);
+    let config = penfii_core::knowledge::KnowledgeConfig::from_env().unwrap_or_else(|e| fail(e));
+    // The builder must cut documents as the server that indexes them does, or each long one looks old.
+    let indexer = (*engine.indexer).clone().with_limits((&config).into());
+    let kinds: Vec<&str> = match kind.as_deref() {
+        Some(one) => vec![one],
+        None => penfii_core::search::mapping::KINDS.to_vec(),
+    };
+    let pending = verify::pending(&indexer)
+        .await
+        .unwrap_or_else(|error| fail(format!("search-verify: {error:?}")));
+    if pending > 0 {
+        println!(
+            "note: {pending} changes wait for the index; a difference below may only be a delay"
+        );
+    }
+    let mut differs = false;
+    let mut failed = false;
+    for kind in kinds {
+        let report = match verify::verify(&indexer, kind, repair).await {
+            Ok(report) => report,
+            Err(error) => {
+                eprintln!("{kind}: could not be compared ({error:?})");
+                failed = true;
+                continue;
+            }
+        };
+        let count = |wanted| report.found.iter().filter(|(_, d)| *d == wanted).count();
+        println!(
+            "{kind}: checked={} missing={} left-over={} old={}",
+            report.checked,
+            count(verify::Difference::Missing),
+            count(verify::Difference::LeftOver),
+            count(verify::Difference::Old),
+        );
+        for (id, difference) in &report.found {
+            println!("  {} {id}", difference.word());
+        }
+        if repair && !report.found.is_empty() {
+            println!(
+                "{kind}: repaired={} remaining={}",
+                report.found.len().saturating_sub(report.remaining.len()),
+                report.remaining.len()
+            );
+            for (id, difference) in &report.remaining {
+                println!("  remaining {} {id}", difference.word());
+            }
+        }
+        differs |= if repair {
+            !report.remaining.is_empty()
+        } else {
+            !report.found.is_empty()
+        };
+    }
+    match (failed, differs) {
+        (true, _) => 1,
+        (false, true) => 3,
+        (false, false) => 0,
     }
 }
 

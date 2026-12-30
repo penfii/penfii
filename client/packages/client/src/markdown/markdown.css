@@ -1,6 +1,8 @@
 /* The shared Markdown reader. Tokens only; wide tables, code and diagrams scroll inside their own box. */
-.md-body { min-width: 0; overflow-wrap: anywhere; line-height: 1.55; }
-.md-body[data-density='compact'] { line-height: 1.4; font-size: 0.9375rem; }
+.md-body { min-width: 0; overflow-wrap: anywhere; line-height: 1.55; font-size: calc(1em * var(--content-k, 1)); }
+/* The content text size is taken once: a body inside a body follows its parent. */
+.md-body .md-body { font-size: 1em; }
+.md-body[data-density='compact'] { line-height: 1.4; font-size: calc(0.9375rem * var(--content-k, 1)); }
 .md-body > :first-child { margin-top: 0; }
 .md-body > :last-child { margin-bottom: 0; }
 .md-body p { margin: 0 0 0.6em; }
@@ -27,7 +29,13 @@
 .md-diagram { margin: 0.5em 0; color: var(--text-muted); }
 .md-diagram img { max-width: 100%; height: auto; }
 .md-diagram-error { margin: 0.5em 0 0.25em; color: var(--danger); font-size: 0.875em; }
-.md-body .link-chip { display: inline-block; max-width: 100%; padding: 0 0.4em; border-radius: var(--radius-sm, 4px); background: var(--bg-sunken); color: var(--text); text-decoration: none; vertical-align: baseline; overflow-wrap: anywhere; }
+.md-body .link-chip { display: inline-block; max-width: 100%; padding: 0 0.4em; border-radius: var(--radius-sm, 4px); background: var(--bg-sunken); color: var(--text); text-decoration: none; vertical-align: baseline; overflow-wrap: anywhere; white-space: normal; overflow: visible; }
+/* Nothing clips the chip: WebKit would take its bottom edge as its baseline and raise it. So a long name wraps inside it. */
+.md-body .link-chip-label { white-space: normal; }
+/* A table is as wide as its content, and a name is not one word: in a cell it wraps, or one long name makes the table thousands of pixels wide. */
+.md-body :is(td, th) .link-chip { max-width: min(24rem, 70vw); }
+/* The mark of a list item stands at its first line, also when the item starts with a name of several lines; two such names do not touch. */
+.md-body li .link-chip { vertical-align: top; margin-block-end: 2px; }
 .md-body a.link-chip:hover { text-decoration: underline; }
 .md-body .link-chip.is-unavailable, .md-body .link-chip.is-restricted, .md-body .link-chip.is-trashed { color: var(--text-muted); }
 .md-body .link-chip-mark { color: var(--accent-strong); }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
 // UI-3 L-1 (api's review): the label groups, and a rename being typed, stay when a later read gets no answer.
-const api = vi.hoisted(() => ({ getProjectLabels: vi.fn(), listLabelGroups: vi.fn() }))
+const api = vi.hoisted(() => ({ getProjectLabels: vi.fn(), listLabelGroups: vi.fn(), createLabelGroup: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
 
 import { queries } from '../../data/queries'
@@ -34,5 +34,24 @@ describe('the labels card while the server is away', () => {
     // Still in the document: a node that was taken away keeps its children and its value.
     expect(field.isConnected).toBe(true)
     expect((field as HTMLInputElement).value).toBe('Region')
+  })
+
+  it('keeps the name of a new group until it is made, and sends it again with the same key after a lost answer', async () => {
+    localStorage.setItem('penfii.locale', 'en-US')
+    api.getProjectLabels.mockResolvedValue([])
+    api.listLabelGroups.mockResolvedValue([])
+    api.createLabelGroup.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce({})
+    renderWithProviders(<LabelsCard workspaceId="w" projectId="p" canEdit />, { route: '/' })
+    const add = await screen.findByRole<HTMLButtonElement>('button', { name: /^\+/ })
+    const name = add.form!.querySelector('input')!
+    fireEvent.change(name, { target: { value: 'Area' } })
+    fireEvent.click(add)
+    expect(await screen.findByText(/we do not know whether it was done/)).toBeTruthy()
+    expect(name.value).toBe('Area')
+    fireEvent.click(add)
+    await waitFor(() => expect(name.value).toBe(''))
+    const [first, second] = api.createLabelGroup.mock.calls
+    expect(second).toEqual(first)
+    expect(typeof first![2]).toBe('string')
   })
 })

@@ -150,6 +150,25 @@ async fn locked_sprint(
     Ok((row, project_id))
 }
 
+/// The same check and row for a preview, in its snapshot: no lock.
+async fn read_sprint(
+    tx: &mut PgConnection,
+    actor_id: Uuid,
+    sprint_id: Uuid,
+) -> Result<(sqlx::postgres::PgRow, Uuid), CoreError> {
+    let row = sqlx::query(&format!(
+        "SELECT {SPRINT_COLUMNS},workspace_id
+         FROM penfii.sprints WHERE id=$1 AND deleted_at IS NULL"
+    ))
+    .bind(sprint_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    let project_id: Uuid = row.try_get("project_id")?;
+    require_admin(tx, project_id, actor_id).await?;
+    Ok((row, project_id))
+}
+
 async fn locked_sprint_even_if_deleted(
     tx: &mut PgConnection,
     actor_id: Uuid,
@@ -207,8 +226,9 @@ pub async fn sprint_delete_preview(
     actor: Uuid,
     id: Uuid,
 ) -> Result<PlanningDeletePreview, CoreError> {
-    let mut tx = pool.begin().await?;
-    let (row, _) = locked_sprint(&mut tx, actor, id).await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let (row, _) = read_sprint(&mut tx, actor, id).await?;
     check_deletable_sprint(&row)?;
     let links = sprint_links(&mut tx, id).await?;
     let preview = super::delete_preview(&mut tx, actor, row.try_get("version")?, &links).await?;
@@ -742,6 +762,7 @@ async fn release_assignments(
             ticket_revision_no: revision_no,
             change_kind: "ticket.sprint_changed".into(),
             write_id: None,
+            shown_in: Default::default(),
         });
     }
     Ok(notices)
@@ -775,8 +796,9 @@ pub async fn sprint_close_preview(
     actor_id: Uuid,
     sprint_id: Uuid,
 ) -> Result<SprintClosePreview, CoreError> {
-    let mut tx = pool.begin().await?;
-    let (row, project_id) = locked_sprint(&mut tx, actor_id, sprint_id).await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let (row, project_id) = read_sprint(&mut tx, actor_id, sprint_id).await?;
     let state: String = row.try_get("state")?;
     if state != "ACTIVE" {
         return Err(CoreError::conflict(
@@ -1085,6 +1107,7 @@ pub async fn assign_sprint(
             ticket_revision_no: ticket.revision_no,
             change_kind: "ticket.sprint_changed".into(),
             write_id: None,
+            shown_in: Default::default(),
         });
     }
     let mut value = load_live_ticket(&mut tx, ticket_id, false).await?;

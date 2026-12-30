@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::delete::{bulk_events, channel_targets, delete_channels, delete_project};
 use super::{
-    Who, blocker_error, channel_blocker, channel_refusal, lock_project, project_refusal,
+    Locked, Who, blocker_error, channel_blocker, channel_refusal, lock_all, project_refusal,
     refusal_error,
 };
 use crate::erasure::{self, Reapplied};
@@ -85,8 +85,11 @@ pub(super) async fn purge_project(
     skip_locked: bool,
 ) -> Result<Option<(SpacePurgeResult, Vec<ChangeNotice>)>, CoreError> {
     platform::permission_change_gate(tx, ChangeOf::Project(project_id)).await?;
-    space_lifecycle::lock_project_writes(tx, project_id).await?;
-    let Some(row) = lock_project(tx, project_id, skip_locked).await? else {
+    let Some(Locked {
+        project: row,
+        others,
+    }) = lock_all(tx, project_id, skip_locked).await?
+    else {
         return replay_after_purge(
             tx,
             who,
@@ -136,11 +139,7 @@ pub(super) async fn purge_project(
     let notices =
         space_lifecycle::project_notices(tx, project_id, workspace_id, Action::Trash).await?;
     let mut notices = notices;
-    sqlx::query("SELECT set_config('penfii.purging_project', $1, true)")
-        .bind(project_id.to_string())
-        .execute(&mut *tx)
-        .await?;
-    let counts = delete_project(tx, workspace_id, project_id, &mut notices).await?;
+    let counts = delete_project(tx, workspace_id, project_id, &others, &mut notices).await?;
     sqlx::query(
         "INSERT INTO penfii.retired_project_prefixes(workspace_id, ticket_prefix, retired_by, automatic)
          VALUES ($1, $2, $3, $4)",
@@ -354,12 +353,14 @@ pub(crate) async fn erase_restored(
     let (code, target, result, marks) = match kind {
         Kind::Project => {
             platform::permission_change_gate(tx, ChangeOf::Project(id)).await?;
-            space_lifecycle::lock_project_writes(tx, id).await?;
-            let Some(row) = lock_project(tx, id, false).await? else {
+            let Some(Locked {
+                project: row,
+                others,
+            }) = lock_all(tx, id, false).await?
+            else {
                 return Ok(Reapplied::NotFound);
             };
-            erasure::allow_closed_project(tx, id).await?;
-            let counts = delete_project(tx, workspace_id, id, &mut Vec::new()).await?;
+            let counts = delete_project(tx, workspace_id, id, &others, &mut Vec::new()).await?;
             sqlx::query(
                 "INSERT INTO penfii.retired_project_prefixes(workspace_id, ticket_prefix, retired_by, automatic)
                  VALUES ($1, $2, NULL, true)",

@@ -205,6 +205,7 @@ mod routing_tests {
             mailer: None,
             invite_links: penfii_core::invite_link::InviteLinks::from_public_url(None),
             turns: Arc::new(penfii_core::fairness::UserGates::new(1)),
+            metrics: Default::default(),
         };
         let changes = tokio::sync::broadcast::channel(1).0;
         McpContext::new(

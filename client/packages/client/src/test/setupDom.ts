@@ -1,6 +1,8 @@
 import { cleanup, configure } from '@testing-library/react'
-import { afterAll, afterEach, beforeEach } from 'vitest'
+import { afterAll, afterEach, beforeEach, expect } from 'vitest'
+import { textCheck } from '../i18n/textCheck'
 import { fakeLocks } from './fakeLocks'
+import { noteText, textsWithoutValues } from './textCheck'
 
 // The baseline window of the tests: no media query matches, which is the desktop path of every component. jsdom 31.1 and later
 // has a matchMedia of its own that answers from jsdom's 1024 px window, so `(max-width: 1100px)` would match and put the Docs
@@ -55,3 +57,6 @@ afterEach(() => {
 // has put a fake one in its place.
 const realSetTimeout = globalThis.setTimeout
 afterAll(() => new Promise<void>((resolve) => { realSetTimeout(resolve, 0) }))
+
+textCheck.run = noteText
+afterEach(async () => { expect(await textsWithoutValues()).toEqual([]) })

@@ -335,7 +335,7 @@ async fn a_bulk_change_names_the_client_on_every_ticket_it_wrote(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
-async fn channel_names_repeat_and_only_the_idempotency_key_makes_a_retry(pool: PgPool) {
+async fn a_channel_name_is_taken_once_and_only_the_idempotency_key_makes_a_retry(pool: PgPool) {
     let env = setup(pool).await;
     let ws = env.workspace_id.to_string();
     let scopes = "workspace:read conversation:read conversation:write";
@@ -365,15 +365,17 @@ async fn channel_names_repeat_and_only_the_idempotency_key_makes_a_retry(pool: P
         !description.contains("fails on the duplicate name"),
         "{description}"
     );
-    assert!(description.contains("Names are not unique") && description.contains("idempotencyKey"));
+    assert!(description.contains("channel_name_taken") && description.contains("idempotencyKey"));
     assert!(tool["inputSchema"]["properties"]["idempotencyKey"].is_object());
 
-    // Without a key every call creates, whatever the name.
+    // Without a key a second call is a second channel, so the name it takes is refused (PFI-360).
     let plain = json!({"workspaceId": ws, "name": "ops", "visibility": "PUBLIC"});
-    let a = mcp_ok(&env, &owner, "channel_create", plain.clone()).await;
-    let b = mcp_ok(&env, &owner, "channel_create", plain).await;
-    assert_ne!(a["id"], b["id"]);
-    assert_eq!(count("ops").await, 2);
+    mcp_ok(&env, &owner, "channel_create", plain.clone()).await;
+    assert_eq!(
+        mcp_err(&env, &owner, "channel_create", plain).await,
+        "channel_name_taken"
+    );
+    assert_eq!(count("ops").await, 1);
 
     // With a key the same request returns the first channel; another request with it is refused;
     // another key creates.
@@ -396,11 +398,11 @@ async fn channel_names_repeat_and_only_the_idempotency_key_makes_a_retry(pool: P
         &env,
         &owner,
         "channel_create",
-        json!({"workspaceId": ws, "name": "keyed", "visibility": "PUBLIC", "idempotencyKey": "ch-2"}),
+        json!({"workspaceId": ws, "name": "keyed two", "visibility": "PUBLIC", "idempotencyKey": "ch-2"}),
     )
     .await;
     assert_ne!(third["id"], first["id"]);
-    assert_eq!(count("keyed").await, 2);
+    assert_eq!(count("keyed").await, 1);
 
     // Two copies of one request at once: one channel, both told its id.
     let racing = json!({"workspaceId": ws, "name": "race", "visibility": "PUBLIC", "idempotencyKey": "ch-race"});
@@ -486,9 +488,9 @@ async fn channel_names_repeat_and_only_the_idempotency_key_makes_a_retry(pool: P
     assert_eq!(conflict.status, StatusCode::CONFLICT, "{:?}", conflict.body);
     assert_eq!(conflict.body["code"], "idempotency_conflict");
     let w3 = rest(&env, "POST", &path, &env.owner_cookie, None, Some(body)).await;
-    assert_eq!(w3.status, StatusCode::CREATED);
-    assert_ne!(w3.body["id"], w1.body["id"]);
-    assert_eq!(count("web").await, 2);
+    assert_eq!(w3.status, StatusCode::CONFLICT, "{:?}", w3.body);
+    assert_eq!(w3.body["code"], "channel_name_taken");
+    assert_eq!(count("web").await, 1);
 
     // A key does not get around the permission checks: a plain member is refused, key or not.
     let member_cookie = add_member(&env, "member@penfii.test", "MEMBER").await;
@@ -927,95 +929,365 @@ async fn audit_entries_made_through_mcp_name_the_client_and_grant(pool: PgPool) 
     assert_eq!(data["mcpCallId"], json!(command.unwrap()));
 }
 
+/// Runs the part of this release's migration that names the apps, on history as v0.8.0 left it: no names on the rows, the
+/// call log still there.
+async fn name_the_apps(pool: &PgPool) {
+    sqlx::raw_sql(
+        "ALTER TABLE penfii.doc_versions DROP COLUMN via;
+         ALTER TABLE penfii.ticket_revisions DROP COLUMN via;
+         ALTER TABLE penfii.activity_entries DROP COLUMN via;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let section = include_str!("../../../database/migrations/0013_after_v0_8_0.sql")
+        .split("-- ===== ")
+        .find(|section| section.contains("(PFI-356) ====="))
+        .unwrap();
+    // Without the heading's own line, which lost the start of its comment.
+    let (_, section) = section.split_once('\n').unwrap();
+    sqlx::raw_sql(section).execute(pool).await.unwrap();
+}
+
+/// A v0.4.0 server gave each change a command id of its own; its calls logged the Ticket and the revision they wrote, or
+/// the comment. The migration names the app of a change whose call it was, and nobody when that is not certain.
 #[sqlx::test(migrator = "crate::common::GUARD")]
-async fn history_recorded_before_command_ids_keeps_its_client(pool: PgPool) {
+async fn history_recorded_before_command_ids_is_named_only_by_the_call_that_wrote_it(pool: PgPool) {
     let env = setup(pool).await;
     let project_id = project(&env, "Earlier").await;
-    let token = token_for(&env, &env.owner_cookie, TICKET_SCOPES).await;
-    let ticket = web_ticket(&env, &project_id, json!({"title": "old"})).await;
-    let id = ticket["id"].as_str().unwrap().to_string();
-    let edited = rest(
+    token_for(&env, &env.owner_cookie, TICKET_SCOPES).await;
+    token_for_client(
         &env,
-        "PATCH",
-        &format!("/v1/tickets/{id}"),
         &env.owner_cookie,
-        Some("old-edit"),
-        Some(json!({"expectedRevision": 1, "title": "old, edited"})),
+        CLAUDE,
+        "Claude Code",
+        TICKET_SCOPES,
     )
     .await;
-    assert!(edited.status.is_success(), "{:?}", edited.body);
-    let comment = rest(
-        &env,
-        "POST",
-        &format!("/v1/tickets/{id}/comments"),
-        &env.owner_cookie,
-        None,
-        Some(json!({"bodyMd": "by hand"})),
-    )
-    .await;
-    assert!(comment.status.is_success(), "{:?}", comment.body);
-    let comment_id = comment.body["id"].as_str().unwrap().to_string();
-    // What a v0.4.0 server logged for an MCP edit: the Ticket and the revision it produced, with
-    // the revision's command id unrelated to the call. Revision 1 is credited this way; revision 2
-    // (no such row) is not, and an MCP edit of a comment written in the web app does not credit
-    // the comment's creation to the client.
-    let (grant, client): (Uuid, Uuid) =
-        sqlx::query_as("SELECT id, client_pk FROM penfii.oauth_grants LIMIT 1")
+    let clients: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, client_name FROM penfii.oauth_clients ORDER BY client_name")
+            .fetch_all(&env.pool)
+            .await
+            .unwrap();
+    let [(claude, _), (test, _)] = &clients[..] else {
+        panic!("{clients:?}")
+    };
+    add_member(&env, "other@example.test", "MEMBER").await;
+    let other: Uuid =
+        sqlx::query_scalar("SELECT id FROM penfii.users WHERE email = 'other@example.test'")
             .fetch_one(&env.pool)
             .await
             .unwrap();
-    for (resource_type, resource_id, revision, operation) in [
-        ("ticket", id.clone(), Some(1_i64), "ticket.update"),
+    let me = env.owner_id;
+    // What the log holds for revision 1 and its Activity entry, or for the comment: (who, app, seconds from the change to
+    // the end of the call, how long the call took in ms, its outcome).
+    type Call = (Uuid, Uuid, f64, i32, &'static str);
+    let cases: Vec<(&str, Vec<Call>, Option<&str>)> = vec![
         (
-            "ticket_comment",
-            comment_id.clone(),
-            None,
-            "ticket.comment_edit",
+            "the app's own change",
+            vec![(me, *test, 0.2, 300, "ok")],
+            Some("Test Client"),
         ),
-    ] {
+        (
+            "a long call",
+            vec![(me, *test, 90.0, 91_000, "ok")],
+            Some("Test Client"),
+        ),
+        ("a web edit that nothing followed", vec![], None),
+        (
+            "a call that began after the web edit",
+            vec![(me, *test, 5.0, 200, "ok")],
+            None,
+        ),
+        (
+            "a call that ended before the change",
+            vec![(me, *test, -0.5, 200, "ok")],
+            None,
+        ),
+        (
+            "another person's call",
+            vec![(other, *test, 0.2, 300, "ok")],
+            None,
+        ),
+        (
+            "a call that failed",
+            vec![(me, *test, 0.2, 300, "error")],
+            None,
+        ),
+        (
+            "two apps fit",
+            vec![(me, *test, 0.2, 300, "ok"), (me, *claude, 0.3, 400, "ok")],
+            None,
+        ),
+        (
+            "two calls of one app fit",
+            vec![(me, *test, 0.2, 300, "ok"), (me, *test, 0.3, 400, "ok")],
+            Some("Test Client"),
+        ),
+    ];
+    let mut expected = Vec::new();
+    for (case, calls, app) in cases {
+        let ticket = web_ticket(&env, &project_id, json!({"title": case})).await;
+        let id = ticket["id"].as_str().unwrap().to_string();
+        let path = format!("/v1/tickets/{id}/comments");
+        let body = Some(json!({"bodyMd": case}));
+        let comment = rest(&env, "POST", &path, &env.owner_cookie, None, body).await;
+        assert!(comment.status.is_success(), "{:?}", comment.body);
+        let comment = comment.body["id"].as_str().unwrap().to_string();
+        for (person, client, after, took, outcome) in calls {
+            for (kind, about, revision, operation) in [
+                ("ticket", &id, Some(1_i64), "ticket.create"),
+                ("ticket_comment", &comment, None, "ticket.comment"),
+            ] {
+                sqlx::query(
+                    "INSERT INTO penfii.mcp_call_log (id, user_id, client_pk, tool, operation, risk_class, resource_type,
+                         resource_id, resource_revision, request_id, outcome, duration_ms, at)
+                     SELECT gen_random_uuid(), $1, $2, 'x', $3, 'write', $4, $5, $6, 'r', $7, $8,
+                            a.occurred_at + make_interval(secs => $9)
+                     FROM penfii.activity_entries a WHERE a.ticket_id::text = $10 AND a.activity_kind = $11",
+                )
+                .bind(person)
+                .bind(client)
+                .bind(operation)
+                .bind(kind)
+                .bind(about)
+                .bind(revision)
+                .bind(outcome)
+                .bind(took)
+                .bind(after)
+                .bind(&id)
+                .bind(if revision.is_some() { "ticket.created" } else { "ticket.commented" })
+                .execute(&env.pool)
+                .await
+                .unwrap();
+            }
+        }
+        // An edit of the comment through an app does not make the comment the app's.
         sqlx::query(
-            "INSERT INTO penfii.mcp_call_log (id, user_id, grant_id, client_pk, tool, operation,
-                 risk_class, workspace_id, resource_type, resource_id, resource_revision, request_id, outcome)
-             VALUES ($1, $2, $3, $4, 'x', $5, 'write', $6, $7, $8, $9, 'r', 'ok')",
+            "INSERT INTO penfii.mcp_call_log (id, user_id, client_pk, tool, operation, risk_class, resource_type,
+                 resource_id, request_id, outcome, duration_ms)
+             VALUES (gen_random_uuid(), $1, $2, 'x', 'ticket.comment_edit', 'write', 'ticket_comment', $3, 'r', 'ok', 60000)",
         )
-        .bind(Uuid::new_v4())
-        .bind(env.owner_id)
-        .bind(grant)
-        .bind(client)
-        .bind(operation)
-        .bind(env.workspace_id)
-        .bind(resource_type)
-        .bind(resource_id)
-        .bind(revision)
+        .bind(me)
+        .bind(claude)
+        .bind(&comment)
         .execute(&env.pool)
         .await
         .unwrap();
+        expected.push((case, id, app.map(str::to_owned)));
+    }
+
+    name_the_apps(&env.pool).await;
+    for (case, id, app) in expected {
+        assert_eq!(
+            revision_via(&env, &id).await,
+            vec![(1, app.clone())],
+            "{case}"
+        );
+        for kind in ["ticket.created", "ticket.commented"] {
+            assert_eq!(activity_via(&env, &id, kind).await, app, "{case}: {kind}");
+        }
+    }
+}
+
+/// PFI-364: reading a Ticket's or a Project's history reads no more of the call log when the log has grown. Counted by
+/// PostgreSQL, not timed.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn reading_history_does_not_read_through_the_call_log(pool: PgPool) {
+    let env = setup(pool).await;
+    let project_id: Uuid = project(&env, "Logged").await.parse().unwrap();
+    let ticket = web_ticket(&env, &project_id.to_string(), json!({"title": "By hand"})).await;
+    let ticket: Uuid = ticket["id"].as_str().unwrap().parse().unwrap();
+    // One connection, so that what it read can be asked of it.
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*env.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let rows_read = async || -> i64 {
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(&one)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT seq_tup_read + coalesce(idx_tup_fetch, 0) FROM pg_stat_user_tables
+             WHERE schemaname = 'penfii' AND relname = 'mcp_call_log'",
+        )
+        .fetch_one(&one)
+        .await
+        .unwrap()
+    };
+    let mut reads = Vec::new();
+    for rows in [0_i64, 20_000] {
+        sqlx::query(
+            "INSERT INTO penfii.mcp_call_log (id, user_id, tool, operation, risk_class, resource_type, resource_id,
+                 resource_revision, request_id, outcome)
+             SELECT gen_random_uuid(), $1, 'x', 'ticket.update', 'write', 'ticket', gen_random_uuid()::text, 1, 'r', 'ok'
+             FROM generate_series(1, $2)",
+        )
+        .bind(env.owner_id)
+        .bind(rows)
+        .execute(&one)
+        .await
+        .unwrap();
+        sqlx::query("ANALYZE penfii.mcp_call_log")
+            .execute(&one)
+            .await
+            .unwrap();
+        let before = rows_read().await;
+        let me = env.owner_id;
+        let feed = penfii_core::work::ticket_activity(&one, me, ticket, None, None)
+            .await
+            .unwrap();
+        let of_project = penfii_core::work::activity(&one, me, project_id)
+            .await
+            .unwrap();
+        let list = penfii_core::work::revisions(&one, me, ticket, None, None)
+            .await
+            .unwrap();
+        let opened = penfii_core::work::revision_detail(&one, me, ticket, 1, false)
+            .await
+            .unwrap();
+        assert!(!feed.items.is_empty() && !of_project.is_empty() && !list.items.is_empty());
+        assert_eq!(opened.via, None);
+        reads.push(rows_read().await - before);
     }
     assert_eq!(
-        revision_via(&env, &id).await,
-        vec![(2, None), (1, Some("Test Client".into()))]
+        reads,
+        [0, 0],
+        "rows of the log read with 0 and 20,000 in it"
     );
-    let listed = mcp_ok(
+}
+
+/// The `via` of the Ticket's revisions and Activity and of the Doc's Versions, as the web reads them.
+async fn named(env: &Env, ticket: &str, doc: &str) -> Value {
+    let feed = web_get(env, &format!("/v1/tickets/{ticket}/activity")).await;
+    let versions = web_get(env, &format!("/v1/docs/{doc}/versions")).await;
+    let activity: Vec<Value> = feed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| json!([i["activityKind"], i["via"]]))
+        .collect();
+    let versions: Vec<Value> = versions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| json!([v["versionNo"], v["via"], v["title"]]))
+        .collect();
+    json!({"revisions": revision_via(env, ticket).await, "activity": activity, "versions": versions})
+}
+
+/// How many history rows of each kind hold an app's name.
+async fn stored(env: &Env) -> Vec<(String, i64)> {
+    sqlx::query_as(
+        "SELECT kind, count(via) FROM (
+             SELECT 'activity' AS kind, via FROM penfii.activity_entries
+             UNION ALL SELECT 'revision', via FROM penfii.ticket_revisions
+             UNION ALL SELECT 'version', via FROM penfii.doc_versions) x
+         GROUP BY kind ORDER BY kind",
+    )
+    .fetch_all(&env.pool)
+    .await
+    .unwrap()
+}
+
+/// PFI-356: the app's name is kept with the history. It outlives the call log, a rename and the app itself, the
+/// migration fills it for history a v0.8.0 server wrote, and a change made in the web app has none.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn history_keeps_the_app_name_after_the_call_log_and_the_app_are_gone(pool: PgPool) {
+    let env = setup(pool).await;
+    let project_id = project(&env, "Kept").await;
+    let scopes = format!("{TICKET_SCOPES} doc:read doc:write");
+    let token = token_for(&env, &env.owner_cookie, &scopes).await;
+    let made = mcp_ok(
         &env,
         &token,
-        "ticket_activity_list",
-        json!({"ticketId": id}),
+        "ticket_create",
+        json!({"projectId": project_id, "title": "By the app"}),
     )
     .await;
-    let created = listed["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["activityKind"] == "ticket.created")
-        .unwrap()
-        .clone();
-    assert_eq!(created["via"], "Test Client");
-    let commented = listed["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["activityKind"] == "ticket.commented")
-        .unwrap()
-        .clone();
-    assert!(commented["via"].is_null(), "{commented}");
+    let ticket = made["id"].as_str().unwrap().to_string();
+    mcp_ok(
+        &env,
+        &token,
+        "ticket_comment",
+        json!({"ticketId": ticket, "body": {"format": "plain", "value": "from the app"}}),
+    )
+    .await;
+    let edited = rest(
+        &env,
+        "PATCH",
+        &format!("/v1/tickets/{ticket}"),
+        &env.owner_cookie,
+        Some("web-edit"),
+        Some(json!({"expectedRevision": 1, "title": "By hand"})),
+    )
+    .await;
+    assert!(edited.status.is_success(), "{:?}", edited.body);
+    let page = mcp_ok(
+        &env,
+        &token,
+        "doc_create",
+        json!({"workspaceId": env.workspace_id, "title": "Plan", "visibility": "WORKSPACE",
+               "content": {"format": "markdown", "value": "one"}}),
+    )
+    .await;
+    let doc = page["id"].as_str().unwrap().to_string();
+    mcp_ok(
+        &env,
+        &token,
+        "doc_version_create",
+        json!({"docId": doc, "expectedRevision": page["revisionNo"]}),
+    )
+    .await;
+
+    let before = named(&env, &ticket, &doc).await;
+    assert_eq!(
+        before,
+        json!({
+            "revisions": [[2, null], [1, "Test Client"]],
+            "activity": [["ticket.updated", null], ["ticket.commented", "Test Client"], ["ticket.created", "Test Client"]],
+            "versions": [[1, "Test Client", "Plan"]],
+        })
+    );
+
+    // The rows hold the names themselves, written with them.
+    let written = stored(&env).await;
+    assert_eq!(
+        written,
+        vec![
+            ("activity".into(), 2),
+            ("revision".into(), 1),
+            ("version".into(), 1)
+        ]
+    );
+
+    // A database as v0.8.0 left it (no names on the rows, the call log still there), then this release's migration.
+    name_the_apps(&env.pool).await;
+    assert_eq!(stored(&env).await, written, "filled by the migration");
+    let refused = sqlx::query("UPDATE penfii.doc_versions SET title = 'changed'")
+        .execute(&env.pool)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("immutable"), "{refused}");
+
+    sqlx::query("UPDATE penfii.oauth_clients SET client_name = 'Renamed'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(named(&env, &ticket, &doc).await, before, "after a rename");
+    sqlx::raw_sql(
+        "DELETE FROM penfii.mcp_call_log; DELETE FROM penfii.oauth_codes;
+         DELETE FROM penfii.oauth_authorization_requests; DELETE FROM penfii.oauth_tokens;
+         DELETE FROM penfii.oauth_grants; DELETE FROM penfii.oauth_clients;",
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        named(&env, &ticket, &doc).await,
+        before,
+        "with no log and no app"
+    );
 }

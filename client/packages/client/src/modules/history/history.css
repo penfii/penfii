@@ -1,0 +1,110 @@
+/* The history window (PFI-347). Text sizes follow the content text size (PFI-352). */
+.hview-subject { margin: 0 0 var(--space-2); color: var(--text-muted); overflow-wrap: anywhere; }
+.dialog:has(.hview) > .dialog-body { display: flex; flex-direction: column; overflow: hidden; }
+.hview { flex: 1; min-height: 0; display: flex; gap: var(--space-4); }
+.hview-list { flex: none; width: 18rem; overflow: auto; }
+.hview.is-narrow .hview-list { width: 100%; }
+.hview-list > .hview-segment { margin-block-end: var(--space-2); }
+.hview-list-note { margin: var(--space-3); }
+.hview-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.hview-entry { display: grid; gap: 2px; width: 100%; min-height: max(44px, 2.75rem); padding: var(--space-2) var(--space-3); text-align: start; background: var(--bg-elevated); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.hview-entry.is-base { border-style: dashed; border-color: var(--border-strong); }
+.hview-entry[aria-current="true"] { border: 2px solid var(--accent-strong); background: var(--accent-soft); }
+.hview-entry-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.hview-entry-detail, .hview-entry-note { font-size: .8rem; color: var(--text-secondary); }
+.hview-badge { padding: 0 var(--space-2); border-radius: 999px; font-size: max(0.75rem, 11px); background: var(--bg-muted); color: var(--text); }
+.hview-badge-base { background: var(--label-soft); color: var(--label-text); }
+
+.hview-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.hview-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.hview-spring { flex: 1; }
+.hview-base { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; min-width: 0; }
+/* Sized by the chosen name: the automatic width can fall a fraction short of it, which already cuts it with an ellipsis. */
+.hview-base select { width: auto; field-sizing: content; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+/* The chosen base is read whole beside the other controls; only a narrow window may cut it. */
+.hview:not(.is-narrow) .hview-base { flex: none; }
+.hview-name { overflow-wrap: anywhere; }
+.hview-steps { display: inline-flex; align-items: center; gap: var(--space-1); }
+/* Not `disabled`: the pressed button keeps the focus at the last change. */
+.hview-steps [aria-disabled="true"] { opacity: .45; cursor: default; }
+/* The change the buttons are at. */
+.hview [data-change][data-current] { box-shadow: var(--focus); }
+.hview-segment { display: inline-flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--bg-muted); }
+.hview-segment button { min-height: max(36px, 2.25rem); padding: 0 var(--space-3); border: 0; border-radius: 9px; background: transparent; color: var(--text-secondary); }
+.hview-segment button[aria-pressed="true"] { background: var(--bg-elevated); color: var(--text); font-weight: 700; box-shadow: var(--shadow-md); }
+.hview-segment button:disabled { opacity: .5; }
+@media (pointer: coarse) { .hview-segment button { min-height: 44px; } }
+
+.hview-text { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-1); }
+.hview-text > * { max-width: 58rem; margin-inline: auto; }
+.hview-text.is-two > *, .hview-text.is-source > * { max-width: none; }
+.hview-text.is-source:not(.is-two) > * { max-width: 120ch; }
+.hview-title { font-size: calc(1.35rem * var(--content-k, 1)); overflow-wrap: anywhere; }
+.hview-note { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--info-soft); }
+.hview-link { min-height: 24px; padding: 0; border: 0; background: none; color: var(--accent-text); font-weight: 700; text-decoration: underline; }
+.hview-fold { display: block; width: 100%; min-height: max(36px, 2.25rem); margin-block: var(--space-1); border: 0; border-block: 1px dashed var(--border); background: none; color: var(--accent-text); text-align: start; }
+@media (pointer: coarse) { .hview-fold, .hview-link { min-height: 44px; } }
+
+.hview-row { min-width: 0; padding: 2px var(--space-2) 2px 2.25rem; }
+.hview-change { position: relative; margin-block: var(--space-1); border-radius: var(--radius-sm); border-inline-start: 3px solid transparent; scroll-margin: var(--space-6); }
+.hview-change-add { background: var(--diff-add-bg); border-color: var(--diff-add-mark); }
+.hview-change-del { background: var(--diff-del-bg); border-color: var(--diff-del-mark); }
+.hview-change-mod { border-color: var(--label-text); }
+.hview-change > .hview-sign { position: absolute; inset-inline-start: var(--space-2); top: var(--space-1); font-weight: 700; }
+.hview-change-add > .hview-sign { color: var(--diff-add-mark); }
+.hview-change-del > .hview-sign { color: var(--diff-del-mark); }
+.hview-change-mod > .hview-sign { color: var(--label-text); }
+.hview-change-body { min-width: 0; }
+.hview-change .hview-copy { display: block; margin-inline-start: auto; }
+/* Where there is room it stands at the end of the removed text's first line. */
+.hview:not(.is-narrow) .hview-change-del { padding-inline-end: 12rem; }
+.hview:not(.is-narrow) .hview-change-del .hview-copy { position: absolute; inset-inline-end: var(--space-2); top: 2px; }
+.hview-stack { border-radius: var(--radius-sm); padding-inline: var(--space-2); margin-block: var(--space-1); }
+.hview-stack-del { background: var(--diff-del-bg); }
+.hview-stack-add { background: var(--diff-add-bg); }
+.hview-caption { margin: 0; font-size: .8rem; color: var(--text-secondary); }
+.hview-notes { list-style: none; margin: var(--space-1) 0 0; padding: 0; font-size: .85rem; color: var(--label-text); overflow-wrap: anywhere; }
+.hview-text ins { background: var(--diff-add-word); text-decoration: underline; color: inherit; }
+.hview-text del { background: var(--diff-del-word); text-decoration: line-through; color: inherit; }
+.hview-text tr.diff-table-add td { background: var(--diff-add-bg); }
+.hview-text tr.diff-table-del td { background: var(--diff-del-bg); }
+
+.hview-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-4); }
+.hview-empty { border-radius: var(--radius-sm); background: var(--bg-muted); margin-block: var(--space-1); }
+.hview-heads { position: sticky; top: calc(var(--space-4) * -1); z-index: 1; padding: var(--space-2) 2.25rem; background: var(--bg-elevated); border-bottom: 1px solid var(--border); }
+
+.hview-lines { font-size: calc(0.85rem * var(--content-k, 1)); }
+.hview-lines code { min-width: 0; padding: 0; background: none; white-space: pre-wrap; overflow-wrap: anywhere; font-size: inherit; }
+.hview-line { display: flex; gap: var(--space-2); align-items: baseline; padding: 0 var(--space-2); scroll-margin: var(--space-6); }
+.hview-line > .hview-sign { flex: none; width: 1ch; }
+.hview-line-add { background: var(--diff-add-bg); }
+.hview-line-del { background: var(--diff-del-bg); }
+.hview-no { flex: none; width: 4ch; text-align: end; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+/* A low window scrolls its tools with the text. */
+@media (max-height: 32rem) {
+  .dialog:has(.hview) > .dialog-body { display: block; overflow: auto; }
+  .hview, .hview-main { display: block; min-height: 0; }
+  .hview:not(.is-narrow) { display: flex; }
+  .hview-text, .hview-list { overflow: visible; }
+}
+
+.hview-preview-heading { margin-block: 0.5rem 0; }
+/* The preview reads as one centred column: its heading, its note and what is asked (the dialog's own margins would shift each differently). */
+.hview .hview-text > :is(.hview-preview-heading, .hview-preview-heading + .hint, fieldset) { inline-size: 100%; margin-inline: auto; text-align: start; }
+.hview-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; padding: 0.75rem 1rem; border-block-start: 1px solid var(--border); }
+.hview-footer > p { margin: 0; margin-inline-end: auto; }
+.hview-problem { color: var(--danger-text, var(--text)); }
+
+.hview-ref > * { display: inline; }
+.hview-ref p { display: inline; margin: 0; }
+.hview-actions { display: contents; }
+/* The way back from the restore preview is in the accent colour, as on the board. */
+.hview-bar .hview-return { color: var(--accent-strong); }
+
+/* Touch: the window's own buttons are 44px (the choice of the base keeps its rule). */
+@media (pointer: coarse) {
+  .hview-bar .btn, .hview-list .btn, .hview-footer .btn { min-height: max(44px, 2.75rem); }
+  .hview-steps .btn { min-width: max(44px, 2.75rem); }
+  .dialog:has(.hview) .dialog-head .icon-button { width: max(44px, 2.75rem); height: max(44px, 2.75rem); }
+}

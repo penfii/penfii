@@ -956,6 +956,23 @@ async fn a_page_of_a_project_needs_a_place_the_person_may_use_and_an_open_projec
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list["items"][0]["id"], page.as_str());
 
+    // In the trash the Project is not merely archived: the page and the refusals say where it is.
+    sqlx::query("UPDATE penfii.projects SET trashed_at = now(), trashed_by = (SELECT id FROM penfii.users LIMIT 1) WHERE id = $1")
+        .bind(project.parse::<Uuid>().unwrap())
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (_, seen) = get(world, &owner, &page).await;
+    assert_eq!(seen["trash"]["restoreBlocked"], "project_trashed", "{seen}");
+    let (status, error) = restore(world, &owner, &page, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["code"], "project_trashed");
+    sqlx::query("UPDATE penfii.projects SET trashed_at = NULL, trashed_by = NULL WHERE id = $1")
+        .bind(project.parse::<Uuid>().unwrap())
+        .execute(&world.pool)
+        .await
+        .unwrap();
+
     // The Project is open again: a person who is in it restores the page to where it was.
     sqlx::query("UPDATE penfii.projects SET archived_at = NULL WHERE id = $1")
         .bind(project.parse::<Uuid>().unwrap())

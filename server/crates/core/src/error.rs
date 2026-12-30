@@ -215,6 +215,7 @@ impl CoreError {
 
 impl From<sqlx::Error> for CoreError {
     fn from(error: sqlx::Error) -> Self {
+        crate::metrics::count_database_error(&error);
         match classify(&error) {
             DbErrorClass::Unavailable(cause) => Self::DbUnavailable(cause),
             // A NUL or another character PostgreSQL cannot store in text: the person's input, not a

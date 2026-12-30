@@ -444,9 +444,98 @@ async fn channel_description_department_and_grant_keep_the_other_change(pool: Pg
     )
     .await;
     assert_eq!(text(&env, role, mina).await.as_deref(), Some("EDITOR"));
+
+    // PFI-308: a Team's participation, set from two screens that read the same thing.
+    let team = ok(
+        &env,
+        "POST",
+        &format!("/v1/workspaces/{ws}/teams"),
+        json!({"name": "Core", "members": [{"userId": env.owner_id, "role": "MANAGER"}]}),
+    )
+    .await;
+    let link = format!("/v1/projects/{}/teams/{}", id_of(&project), id_of(&team));
+    ok(&env, "PUT", &link, Value::Null).await;
+    let participation = format!("{link}/participation");
+    let of_team = "SELECT (SELECT access_role FROM penfii.project_teams WHERE team_id = $1)";
+    ok(
+        &env,
+        "PUT",
+        &participation,
+        json!({"role": "EDITOR", "expectedRole": null}),
+    )
+    .await;
+    stale(
+        &env,
+        "PUT",
+        &participation,
+        json!({"role": "ADMIN", "expectedRole": null}),
+    )
+    .await;
+    assert_eq!(
+        text(&env, of_team, id_of(&team)).await.as_deref(),
+        Some("EDITOR")
+    );
+    // Sent again after its answer was lost, or asked for what is already so: accepted, and nothing is recorded.
+    let written = audits(&env).await;
+    for body in [
+        json!({"role": "EDITOR", "expectedRole": null}),
+        json!({"role": "EDITOR"}),
+    ] {
+        ok(&env, "PUT", &participation, body).await;
+    }
+    assert_eq!(audits(&env).await, written);
+    overtaken(
+        &env,
+        "UPDATE penfii.project_teams SET access_role = 'VIEWER' WHERE team_id = $1",
+        id_of(&team),
+        "PUT",
+        &participation,
+        json!({"role": "ADMIN", "expectedRole": "EDITOR"}),
+    )
+    .await;
+    assert_eq!(
+        text(&env, of_team, id_of(&team)).await.as_deref(),
+        Some("VIEWER")
+    );
+    // A caller that says nothing about what it read changes the role as before.
+    ok(&env, "PUT", &participation, json!({"role": "ADMIN"})).await;
+    assert_eq!(
+        text(&env, of_team, id_of(&team)).await.as_deref(),
+        Some("ADMIN")
+    );
+
+    // A body without `role` is not `null`: it ends no participation and changes no grant.
+    for path in [&participation, &grant] {
+        for body in [json!({}), json!({"expectedRole": "ADMIN"})] {
+            let reply = send(&env, "PUT", path, body).await;
+            assert_eq!(reply.status, 400, "{path}: {}", reply.body);
+        }
+    }
+    assert_eq!(
+        text(&env, of_team, id_of(&team)).await.as_deref(),
+        Some("ADMIN")
+    );
+
+    // The link removed since the role was read is a change somebody else made; a caller that read none, or says
+    // nothing, is told to link first.
+    ok(&env, "DELETE", &link, Value::Null).await;
+    stale(
+        &env,
+        "PUT",
+        &participation,
+        json!({"role": "VIEWER", "expectedRole": "ADMIN"}),
+    )
+    .await;
+    for body in [
+        json!({"role": "VIEWER", "expectedRole": null}),
+        json!({"role": "VIEWER"}),
+    ] {
+        let reply = send(&env, "PUT", &participation, body).await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+    }
 }
 
-/// The six tools hand the values to the same rule.
+/// The tools hand the values to the same rule.
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn mcp_settings_tools_refuse_what_was_changed_since_it_was_read(pool: PgPool) {
     let env = setup(pool).await;
@@ -487,6 +576,13 @@ async fn mcp_settings_tools_refuse_what_was_changed_since_it_was_read(pool: PgPo
         json!({"name": "Payments", "teamIds": []}),
     )
     .await;
+    ok(
+        &env,
+        "PUT",
+        &format!("/v1/projects/{}/teams/{}", id_of(&project), id_of(&team)),
+        Value::Null,
+    )
+    .await;
     crate::mcp_support::set_policy(&env, true, true, true).await;
     for (tool, args) in [
         (
@@ -512,6 +608,10 @@ async fn mcp_settings_tools_refuse_what_was_changed_since_it_was_read(pool: PgPo
         (
             "team_member_set",
             json!({"workspaceId": ws, "teamId": team["id"], "userId": mina, "role": "MEMBER", "expectedRole": "MANAGER"}),
+        ),
+        (
+            "project_team_participation_set",
+            json!({"projectId": project["id"], "teamId": team["id"], "role": "EDITOR", "expectedRole": "VIEWER"}),
         ),
     ] {
         let reply = modern_call(&env.app, &token, tool, args).await;

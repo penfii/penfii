@@ -73,18 +73,28 @@ describe('query keys', () => {
     stopShell()
   })
 
-  it('reads the Workspace Docs tree again for a list that mounts while a screen that left still holds it, and shares a watched Project tree unless it was marked old (PFI-176)', async () => {
+  it('lists a page made meanwhile for a list that mounts while a screen that left still holds the Workspace Docs tree, with one read, and shares a watched Project tree unless it was marked old (PFI-176, PFI-344)', async () => {
     const client = new QueryClient()
     const getDocTree = vi.mocked(api.getDocTree)
-    getDocTree.mockClear()
-    // The Doc home loaded the Workspace tree; a page is made; the Docs list mounts before the Doc home has gone.
+    const nodes = (...ids: string[]) => ids.map((id) => ({ id })) as unknown as Awaited<ReturnType<typeof api.getDocTree>>
+    getDocTree.mockResolvedValue(nodes('old'))
+    // The Doc home loaded the Workspace tree; the Docs list mounts before the Doc home has gone.
     await client.fetchQuery(queries.docTree('w'))
     const home = new QueryObserver(client, queries.docTree('w')).subscribe(() => {})
     await vi.waitFor(() => expect(client.isFetching()).toBe(0))
-    getDocTree.mockClear()
-    const list = new QueryObserver(client, queries.docTree('w')).subscribe(() => {})
-    await vi.waitFor(() => expect(getDocTree).toHaveBeenCalledTimes(1))
-    list()
+    // A page was made and its notice has only marked the tree so far: the list reads it.
+    getDocTree.mockClear().mockResolvedValue(nodes('old', 'made'))
+    await client.invalidateQueries({ queryKey: queryKeys.docTree('w'), refetchType: 'none' })
+    const list = new QueryObserver(client, queries.docTree('w'))
+    const stopList = list.subscribe(() => {})
+    await vi.waitFor(() => expect(list.getCurrentResult().data).toEqual(nodes('old', 'made')))
+    // A page made after the list is there: the notice reads once for both.
+    getDocTree.mockResolvedValue(nodes('old', 'made', 'later'))
+    await client.invalidateQueries({ queryKey: queryKeys.docTree('w') })
+    expect(list.getCurrentResult().data).toEqual(nodes('old', 'made', 'later'))
+    expect(getDocTree).toHaveBeenCalledTimes(2)
+    getDocTree.mockReset().mockResolvedValue([])
+    stopList()
     home()
 
     // A Project's side list watches its tree: a list mounting later shares the answer, a read marked old is read again.

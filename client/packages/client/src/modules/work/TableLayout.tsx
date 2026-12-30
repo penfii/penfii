@@ -67,10 +67,11 @@ export function TableLayout({
   function cell(column: TableColumn, ticket: WorkTicket) {
     switch (column) {
       case 'KEY':
-        return (
+        // A plain Task is its key alone, which the cell itself says: one element less on every row (PFI-228, PFI-299).
+        return ticket.hierarchyKind === 'TASK' ? ticket.key : (
           <>
             <small className="ticket-key">{ticket.key}</small>
-            {ticket.hierarchyKind !== 'TASK' ? <span className={`kind-chip kind-${ticket.hierarchyKind.toLowerCase()}`}>{t(`work.kind.${ticket.hierarchyKind}`)}</span> : null}
+            <span className={`kind-chip kind-${ticket.hierarchyKind.toLowerCase()}`}>{t(`work.kind.${ticket.hierarchyKind}`)}</span>
           </>
         )
       case 'TITLE':
@@ -165,7 +166,7 @@ export function TableLayout({
                   {canEdit(ticket) ? <input type="checkbox" aria-label={t('work.table.select', { key: ticket.key })} checked={selection.has(ticket.id)} onChange={(event) => onSelect([ticket.id], event.target.checked)} /> : null}
                 </td>
                 {columns.map((column) => (
-                  <td key={column} className={`col-${column.toLowerCase()}`}>{cell(column, ticket)}</td>
+                  <td key={column} className={`col-${column.toLowerCase()}${column === 'KEY' && ticket.hierarchyKind === 'TASK' ? ' ticket-key' : ''}`}>{cell(column, ticket)}</td>
                 ))}
               </tr>
           )

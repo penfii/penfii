@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.8.0, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.9.0, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -55,7 +55,7 @@ Use the corresponding image name and digest for `web` and `opensearch`. To verif
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.8.0      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.9.0      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -175,6 +175,20 @@ BACKUP_KEEP=14 BACKUP_AGE_RECIPIENT=age1yourpublickey BACKUP_OFFSITE_DIR=/srv/pe
   scripts/backup-run.sh /srv/penfii-backups
 ```
 
+##### Backups made by another tool
+
+An install that backs up some other way (a deployment script, `backup.sh` run by hand, a volume snapshot tool) reports the result itself, or `doctor` keeps saying that there is no backup. After each run, on the install:
+
+```sh
+docker compose run --rm -T admin-cli erasures export > erasures.jsonl   # keep it apart from the backups
+docker compose run --rm -T --no-deps admin-cli backup-record --ok --verified --offsite ok
+```
+
+- `--verified` only when the finished backup was read back and checked (checksums, or a restore). Without it `doctor` warns that the backup was not verified.
+- `--offsite` says what became of the copy kept elsewhere: `ok`, `failed`, or `none` (the default) when there is no such copy.
+- When the backup failed: `backup-record --failed`. The time of the last success is kept.
+- Only these words are stored, no paths or names. The [age limit](operations.md#doctor) is the same as for `backup-run.sh`, and only `backup-run.sh --rehearse` records a restore rehearsal.
+
 ##### Send the copy elsewhere
 
 `$1` is only the `.tar.age` file. The receiving side also needs `$1.sha256` (without it `--check` fails there) and `erasures.jsonl`, which lies next to them. For a mounted network drive:
@@ -246,6 +260,7 @@ A backup still holds what was deleted or erased after it was made, so keep none 
 - Deleting them is never automatic: `backup-run.sh` does not touch them. Note the date when you make one. Backups of an upgrade often sit one folder down.
 - Their off-site copies expire on the same day.
 - **After restoring any older backup, run `admin-cli erasures apply ... --apply` with the newest `erasures.jsonl` before opening the service** (without `--apply` it only counts; `restore.sh --erasures` does it for you), so that what was erased since is erased again. If it exits with status 1, something is held back: keep the service closed until it is resolved.
+- **If you have shortened `PENFII_DOC_RECORD_RETENTION_DAYS` since that backup**, set the shorter period again in the restored Compose file (`core-api` → `environment`; in `.env` alone it does nothing) before opening the service ([Automatic Doc records](operations.md#automatic-doc-records)).
 
 Each upload attempt writes to its own object key. The database publishes the winning key with the file's state and type. The `storage` consumer checks attempts 15 minutes after their [size-based write budget](configuration.md#files) and removes their objects when no file owns the key. This also covers an upload that lost its connection after writing the object.
 
@@ -277,6 +292,13 @@ It refuses without `--source-stopped` or an answer about erasures, when `.env` e
 
 Sessions are not ended when the backup pins a release without `end-sessions` (v0.7.2 and earlier, as when you go back; the script says so at the end) or when you restore in another way. Then ask everyone to reload every open Penfii tab, and have people sign out their other devices: sessions ended since the backup work again.
 
+**Change numbers and revisions.** A backup also holds the numbers by which open tabs and AI apps notice a change (`changeSeq`) and by which Penfii notices that two people edited the same thing (`revisionNo`, `version`). Going on from them would give numbers a second time that somebody still holds from before the restore. So `restore.sh` always runs `admin-cli after-restore --apply`, with `--keep-sessions` too: every number goes on from a new, much higher one. If that fails, the service is not started. What people will notice:
+
+- An edit that was not saved before the restore meets the "somebody changed this" screen once, even if nobody did. That is intended: look at both and save again.
+- The next revision in a Ticket's History is numbered much higher than the one before it. No revision is missing.
+
+Have AI apps start their work again after a restore, and check Ticket keys and links that were open or noted down: a Ticket made after the backup is gone, and its key (`PFI-123`) can be given to another one. [What the command guarantees](operations.md#numbers-after-a-restore) is described in Operations. A backup that pins a release without the command is restored without it; the script says so at the end.
+
 **What else comes back** with an older backup, in every case: revoked app connections, webhooks and invitations (until they expire) work again, removed members and disabled accounts are active again, and earlier passwords apply. Check what matters and take it away again.
 
 #### Changing the address
@@ -306,6 +328,19 @@ applied, then run `ANALYZE` (a dump has no planner statistics; see [Checks befor
 
 **Erase again before opening the service.** A backup holds what was erased for good after it was made. When you restore it for use, run `admin-cli erasures apply /dev/stdin --apply < erasures.jsonl` (without `--apply` nothing changes) with your newest erasure list after the database is loaded and before anyone can reach the service ([Operations: Deleted and erased content](operations.md#deleted-and-erased-content)).
 
+**Move the numbers on, and rebuild the search index.** After loading a dump by hand, and after putting back an older disk, volume or virtual machine snapshot, Penfii cannot tell that it went back in time. With core-api stopped, before the erasures above:
+
+```sh
+docker compose stop core-api
+docker compose run --rm --no-deps admin-cli after-restore           # counts only
+docker compose run --rm --no-deps admin-cli after-restore --apply
+docker compose run --rm --no-deps admin-cli end-sessions --apply    # everybody signs in again
+docker compose up -d
+docker compose run --rm admin-cli search-reindex
+```
+
+Without `after-restore` nothing protects against an old tab or AI app that overwrites newer text ([Numbers after a restore](operations.md#numbers-after-a-restore)).
+
 ### Restore rehearsal
 
 Use a complete backup. The rehearsal uses the backed-up image references and starts a new Compose project
@@ -331,7 +366,8 @@ scripts/restore-rehearsal.sh down    "$backup"
   The rehearsal's `data` and `rehearsal-edge` networks have no range, so Docker gives each of them a whole /16 of its
   address pools. On a host where the pools are nearly used up ("all predefined address pools have been fully
   subnetted"), set `REHEARSAL_DATA_SUBNET` and `REHEARSAL_EDGE_SUBNET` too, for example `172.29.251.0/26` and
-  `172.29.251.64/26`. No range may overlap another one or an existing Docker network.
+  `172.29.251.64/26`. No range may overlap another one or an existing Docker network. Two rehearsals that run at
+  the same time need different projects, ports and ranges: with the same range the second one fails to start.
 - `verify` checks `/readyz`, the restored database, and readability of every object referenced by the dump.
   It uses the object measurements from before core-api starts, so cleanup of old uploads cannot change the
   result. For a consistent backup it also compares every object's SHA-256. It rebuilds search, checks the resulting
@@ -459,7 +495,7 @@ For a source install, take a consistent backup with `--pause`, then check out th
 
 ```sh
 git fetch --tags
-git checkout v0.8.0
+git checkout v0.9.0
 cd docker
 docker compose up -d --build
 ```
@@ -469,6 +505,78 @@ docker compose up -d --build
 ### When a migration fails
 
 `db-setup` exits with `migrate: while executing migration <n>: ...` and core-api does not start. Each migration runs in its own transaction: nothing of the failed one is applied, **the ones before it stay**. Keep the message and the `docker compose logs db-setup` output. If no earlier migration of this upgrade was applied and the database image did not change, start the previous release again (`docker compose up -d` in its directory). Otherwise, as in any doubt, restore the pre-upgrade backup into the previous release, as under "Going back" below.
+
+### From v0.8.0 to v0.9.0
+
+An ordinary upgrade: [back up](#backup) with `--pause`, stop the old server, then follow [Updating](#updating):
+
+```sh
+docker compose stop core-api    # in the old directory: its writes and the migration would wait for each other
+```
+
+The ZIP's steps do this with `docker compose down`. `db-setup` applies the migration before core-api starts. Without the stop, `docker compose up -d` runs it while v0.8.0 still works; it then waits for a moment in which it gets all its tables, for two minutes at most.
+
+**If `db-setup` ends with `the tables are in use all the time` or `deadlock detected`,** this migration changed nothing. Run `docker compose stop core-api`, let a backup or a long query that is still running end, then run `docker compose up -d` again. This shows what is still at work in the database:
+
+```sh
+docker compose exec postgres psql -U penfii -d penfii -P pager=off -c "SELECT pid, usename, application_name, state, now() - xact_start AS open_for, left(query, 60) AS query FROM pg_stat_activity WHERE xact_start IS NOT NULL AND pid <> pg_backend_pid() ORDER BY xact_start"
+```
+
+Tested on a small installation with the published v0.8.0 images: with the old server stopped first, and with `docker compose up -d` alone while ten clients kept writing.
+
+- **Database:** one migration, `0013_after_v0_8_0.sql`. It adds the AI app's name to history rows and fills it in from the MCP call log where it can, gives events waiting to be delivered a new order and index, gives each Project the lowest change number a reader may continue from, lets new Doc Versions say whether a restore made them, adds the tables of the automatic Doc records, and a counter for AI apps' token refreshes that were sent twice. It deletes no content. **Time:** Penfii is closed for about 10 seconds for each million history entries (Ticket revisions and activity) on a fast disk, several times that on a slow one; 2.2 million took 21 seconds and wrote 4.5 GB of WAL on a test machine, so have some GB free. A small installation needs a second or two.
+- **Object store:** the image moves to `pgsty/silo:RELEASE.2026-12-26T00-00-00Z`, the official image as before, with the same volume, bucket and app account. It is pulled on the first `up`.
+- **Search:** nothing is rebuilt. In the first minutes core-api deletes the search indices that earlier rebuilds left (they could still hold what was deleted since) and the searches OpenSearch had recorded (`top_queries-*`); the present index keeps answering. This frees disk space ([What is kept in OpenSearch](operations.md#what-is-kept-in-opensearch)). If you gave OpenSearch a `search.insights.*` setting in a file or the environment, take it out before the upgrade: the plugin it belongs to is gone and OpenSearch would not start. One you set through the API (`_cluster/settings`) does no harm to the start, but OpenSearch refuses later changes of cluster settings until you remove it: `PUT _cluster/settings` with `{"persistent":{"archived.*":null}}`.
+- **Settings:** none has to be set. New and optional: `PENFII_DOC_RECORD_RETENTION_DAYS` (default `90`, `0` keeps for ever). It goes into the Compose file under `core-api` → `environment`; in `.env` alone it does nothing.
+- **Docs now keep automatic records** of what saves replace, for 90 days unless you set `PENFII_DOC_RECORD_RETENTION_DAYS` ([Automatic Doc records](operations.md#automatic-doc-records)). They begin with the upgrade: earlier states are not recovered. The list of erasures gains the kind `docRecord`; **v0.8.0 refuses a list that holds one** ([Going back to v0.8.0](#going-back-to-v080)).
+- **Automation:** rules that react to a change of the requester start to act. Look through your rules with such a trigger or condition before the upgrade, and turn off the ones that should not.
+- **Afterwards:** ask people to reload open Penfii tabs.
+
+#### Going back to v0.8.0
+
+**If only `db-setup` failed, do not go back this way.** Coming from v0.8.0 nothing was changed: start v0.8.0 again in its own directory (`docker compose up -d`).
+
+After v0.9.0 has run, going back is a restore of the backup taken before the upgrade into v0.8.0, never a start of v0.8.0 on the upgraded volumes. Everything written since that backup is lost to v0.8.0. Go on from one step to the next only when it has worked.
+
+1. In the v0.9.0 directory: keep a copy of the present state, stop the server so that nothing more is written or erased, and write the list of what was erased for good.
+
+   ```sh
+   scripts/backup.sh --pause /path/to/backup-of-v0.9.0 && echo "copy written" || echo "STOP: no copy"
+   docker compose stop core-api
+   docker compose run --rm -T admin-cli erasures export > erasures.jsonl && echo "list written" || echo "STOP: no list"
+   ```
+
+   After a `STOP` do not go on; the installation is still whole. Without the copy, step 4 deletes the only record of what was written since the upgrade. Without the list, what was erased for good since the backup comes back. An empty `erasures.jsonl` is right only if nothing was ever erased for good. Do this while nobody works: `backup.sh` starts the server again when it is done, and what is written before the stop is not in the copy.
+
+   `backup.sh` needs a core-api that starts. If that of v0.9.0 does not (`core-api is not running`), keep at least the database, which holds no uploaded files, and go on with the list:
+
+   ```sh
+   docker compose exec -T postgres pg_dump -U penfii -Fc penfii > v0.9.0.dump && echo "copy written" || echo "STOP: no copy"
+   ```
+2. Take out the kind that v0.8.0 does not know:
+
+   ```sh
+   grep -v '"docRecord"' erasures.jsonl > erasures-0.8.0.jsonl || true
+   ```
+3. Unpack the v0.8.0 ZIP into a new directory, without a `.env`, and try the old backup there. This runs beside the installation and does not touch it:
+
+   ```sh
+   scripts/restore-rehearsal.sh restore /path/to/backup-of-v0.8.0
+   scripts/restore-rehearsal.sh verify  /path/to/backup-of-v0.8.0
+   scripts/restore-rehearsal.sh down    /path/to/backup-of-v0.8.0
+   ```
+4. Only when step 1 has written the copy and the list and `verify` has passed, in the v0.9.0 directory. **This deletes the upgraded database and files:**
+
+   ```sh
+   docker compose down -v
+   ```
+5. In the v0.8.0 directory:
+
+   ```sh
+   scripts/restore.sh --source-stopped --erasures /path/to/erasures-0.8.0.jsonl /path/to/backup-of-v0.8.0
+   ```
+
+The v0.8.0 restore does not move change numbers on: have everyone reload their tabs and AI apps start again.
 
 ### From v0.7.2 to v0.8.0
 

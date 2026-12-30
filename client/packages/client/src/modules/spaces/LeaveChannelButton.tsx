@@ -4,6 +4,7 @@ import { api } from '../../api'
 import { Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { errorText } from '../../ui/errorText'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * A member leaves a private channel after confirming. Only the person themselves can do it; the
@@ -38,7 +39,7 @@ export function LeaveChannelButton({
     } catch (failure) {
       const last = isApiError(failure) && failure.code === 'last_manager'
       setLastManager(last)
-      setError(last ? t('channel.leave.lastManager') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
+      setError(last ? t('channel.leave.lastManager') : noAnswer(failure) ? t('lost.done') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
     }
   }
 

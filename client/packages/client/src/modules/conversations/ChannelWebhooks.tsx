@@ -15,6 +15,7 @@ import { formatStamp } from '../../format'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { LABEL_MAX } from '../../ui/labelRule'
 import { conversationQueries } from './queries'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Incoming webhooks for one channel. The secret from create or rotate stays on screen until the person dismisses it. */
 export function ChannelWebhooksButton({ channelId, canIssue = true }: { channelId: string; canIssue?: boolean }) {
@@ -69,13 +70,15 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
     return queryClient.invalidateQueries({ queryKey: queryKeys.channelWebhooks(channelId) })
   }
 
-  async function act(work: () => Promise<void>) {
+  async function act(work: () => Promise<void>, lost: 'lost.done' | 'channel.webhooks.lost.create' | 'channel.webhooks.lost.rotate' = 'lost.done') {
     setBusy(true)
     setError(null)
     try {
       await work()
     } catch (caught) {
-      setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      // The list is read again: a webhook made without its answer is in it, but nobody has seen its secret.
+      if (noAnswer(caught)) void refresh()
+      setError(noAnswer(caught) ? t(lost) : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
     } finally {
       setBusy(false)
     }
@@ -95,7 +98,7 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
       setName('')
       setActor('')
       await refresh()
-    })
+    }, 'channel.webhooks.lost.create')
   }
 
   // Both stop the current secret at once, so whatever posts with it breaks: asked first, like revoking an invitation.
@@ -106,7 +109,7 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
       if (!created) return
       setSecret(created)
       await refresh()
-    })
+    }, 'channel.webhooks.lost.rotate')
   }
 
   async function revoke(webhook: Webhook) {
@@ -185,8 +188,8 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
                   <option value="SIGNATURE">{t('channel.webhooks.mode.signature')}</option>
                 </select>
               </label>
-              {error ? <p className="form-error">{error}</p> : null}
               <div className="dialog-actions">
+                {error ? <p className="form-error">{error}</p> : null}
                 <Button type="button" variant="secondary" onClick={onClose}>{t('channel.webhooks.done')}</Button>
                 <Button type="submit" disabled={busy}>{t('channel.webhooks.create')}</Button>
               </div>
@@ -194,8 +197,8 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
             ) : (
               <>
                 <p className="hint">{t('channel.webhooks.revokeOnly')}</p>
-                {error ? <p className="form-error">{error}</p> : null}
                 <div className="dialog-actions">
+                  {error ? <p className="form-error">{error}</p> : null}
                   <Button type="button" variant="secondary" onClick={onClose}>{t('channel.webhooks.done')}</Button>
                 </div>
               </>

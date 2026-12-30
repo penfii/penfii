@@ -53,8 +53,8 @@ export function LifecycleConfirm({
           ))}
         </ul>
         {notes.map((note) => <p key={note} className="hint life-confirm-note">{note}</p>)}
-        <div aria-live="polite">{error ? <p className="board-error" role="alert">{error}</p> : null}</div>
         <div className="dialog-actions life-confirm-actions">
+          {error ? <p className="board-error" role="alert">{error}</p> : null}
           <Button type="button" variant="secondary" data-autofocus disabled={busy} onClick={onCancel}>{t('life.cancel')}</Button>
           <Button type="button" variant={tone === 'danger' ? 'danger' : 'primary'} disabled={busy} aria-busy={busy || undefined} onClick={onConfirm}>
             {busy ? busyLabel : confirmLabel}

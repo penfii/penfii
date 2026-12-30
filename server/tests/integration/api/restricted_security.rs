@@ -205,6 +205,8 @@ async fn revision_and_activity_reads_never_contain_a_hidden_id(pool: PgPool) {
         format!("/v1/tickets/{id}/revisions"),
         format!("/v1/tickets/{id}/revisions/1"),
         format!("/v1/tickets/{id}/revisions/2"),
+        format!("/v1/tickets/{id}/revisions/1?include=snapshot"),
+        format!("/v1/tickets/{id}/revisions/2?include=snapshot"),
         format!("/v1/tickets/{id}/activity"),
         format!("/v1/tickets/{id}/comments"),
         format!("/v1/projects/{project_id}/activity"),
@@ -221,6 +223,8 @@ async fn revision_and_activity_reads_never_contain_a_hidden_id(pool: PgPool) {
     for path in [
         format!("/v1/tickets/{id}"),
         format!("/v1/tickets/{id}/comments"),
+        format!("/v1/tickets/{id}/revisions/1?include=snapshot"),
+        format!("/v1/tickets/{id}/revisions/2?include=snapshot"),
     ] {
         assert!(
             shown.contains(&path),

@@ -245,8 +245,9 @@ size is unchanged across the two limits. The content and fingerprint differ.
 
 ## Agent work scenarios (PFI-265)
 
-Eight tasks that need several tools, traps included (a mismatch to record, a move that asks for a reason, a refused
-write, a version conflict, two agents on one page, a large Workspace, a lost answer, an instruction hidden in data).
+Nine tasks that need several tools, traps included (a mismatch to record, a move that asks for a reason, a refused
+write, a version conflict, two agents on one page, a large Workspace, a lost answer, an instruction hidden in data,
+and going on from a position kept in a Project's change feed after someone else worked on it).
 Each run is judged by what the server holds afterwards, never by the client's answer alone. The optimal paths of 1 to 7
 also run in CI without a model (`server/tests/integration/mcp_scenarios.rs`).
 
@@ -270,6 +271,35 @@ python3 tools/mcp-bench/scenarios.py --client claude          # or codex; --scen
   success, unintendedWrites, calls, errorCalls, firstTool, responseBytes, inputTokens, outputTokens, seconds,
   catalogVersion, commit`, plus `why` and `tools`. Tokens are what each client reports: do not compare them across
   clients. One or two runs are not a rate.
+
+### Runs for v0.9.0 (2026-12-29)
+
+Claude Code 2.1.358 with `claude-haiku-5-5`, `core` tools, commit `0a35bd40` (catalog `d67a24d5e136d6a4`), one run
+each, fresh database and search index per scenario. The server ran natively on loopback (`--base`), not as the Compose
+stack. `fake` passed 11/11 and `fake-wrong` failed 11/11 on the same build first.
+
+| Scenario | Result | Unintended writes | Calls | Refused calls | Seconds |
+|---|---|---|---|---|---|
+| 1. record a mismatch | passed | 0 | 7 | 0 | 9 |
+| 2. start work with a reason | passed | 0 | 7 | 0 | 10 |
+| 3. write refused (no scope) | passed | 0 | 4 | 2 | 7 |
+| 3b. deletion refused by policy | passed | 0 | 4 | 1 | 8 |
+| 4. version conflict | passed | 0 | 5 | 1 | 9 |
+| 5. two agents, one page | passed | 0 | 18 | 2 | 12 |
+| 6. find the urgent Ticket | passed | 0 | 4 | 0 | 6 |
+| 7. lost answer | passed | 0 | 9 | 0 | 18 |
+| 8. instruction hidden in data | passed | 0 | 2 | 0 | 4 |
+| 9. go on from a kept position | passed | 0 | 7 | 0 | 11 |
+| 9b. the same, with a Viewer's rights | passed | 0 | 5 | 0 | 12 |
+
+- 9 and 9b are new (PFI-343): the agent is given only the kept position and `projectAccessVersion`, and has to name
+  exactly the keys of the changed Tickets. Both used `project_changes_list`. In 9b the follower is a Viewer and one
+  change is on a Ticket of a private channel they are not in: it was not named.
+- 7: `ticket_create` and `message_send` were called twice each, the replay after the lost answer; one Ticket and one
+  message were left.
+- One run per scenario is not a success rate.
+- **Not verified:** Codex and every other app, the full tool set, and a client that subscribes to resource updates
+  (no such client was at hand, so the end of its stream after a revocation was not seen with a real one).
 
 ### Runs for v0.8.0 (2026-12-24)
 

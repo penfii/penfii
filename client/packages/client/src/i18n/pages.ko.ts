@@ -1,4 +1,5 @@
 import { pagesOwnKo } from './pagesOwn.ko'
+import { historyPageKo } from '../modules/history/historyMessages.ko'
 import { planningPageKo } from '../modules/work/planningPageMessages'
 import { planValuesPageKo } from '../modules/work/planValuesPageMessages'
 import { layoutPageKo } from '../modules/work/layoutPageMessages'
@@ -23,6 +24,7 @@ import { chatPageKo } from '../modules/conversations/chatPageMessages'
 /** The "pages" catalog part (catalog.ts): every text that only screens after the first one draw. */
 export const pagesKo = {
   ...pagesOwnKo,
+  ...historyPageKo,
   ...planningPageKo,
   ...planValuesPageKo,
   ...layoutPageKo,

@@ -1,0 +1,9 @@
+/* A table of a report sits in the box of the charts (ui/ChartScroll.tsx): the box scrolls, can be focused and is named; the table stays a table. */
+.chart-scroll > table.record-table.report-table { display: table; max-width: none; overflow: visible; }
+/* Four columns do not fit a phone: they keep a width that can be read, and the box scrolls. */
+.chart-scroll > table.record-table.report-table[data-wide] { min-width: 30rem; }
+
+/* The Sprints to carry work to: a long name wraps, so the mark behind it is always seen. */
+.close-form .filter-choice { max-width: 100%; white-space: normal; }
+.close-form .filter-choice input { flex: none; }
+.close-form .filter-choice span { min-width: 0; overflow-wrap: anywhere; }

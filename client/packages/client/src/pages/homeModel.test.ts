@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Channel, Dm, DocNode, Project, ScopedTicket } from '@penfii/contracts'
+import type { Channel, Dm, DocNode, Project, RecentVisit, ScopedTicket } from '@penfii/contracts'
 import { localDay, recentChats, recentDocs, recentProjects, todayList, toDoList } from './homeModel'
 
 function ticket(over: Partial<ScopedTicket>): ScopedTicket {
@@ -48,8 +48,22 @@ describe('Home lists', () => {
       { id: 'c2', name: 'pj', conversationId: 'cc2', projectId: 'p9', unreadCount: 1 },
       { id: 'c3', name: 'quiet', conversationId: 'cc3', projectId: null, unreadCount: 0 },
     ] as Channel[]
-    const items = recentChats(dms, channels, 'w', 5)
+    const items = recentChats(dms, channels, [], [], 'w', 5)
     expect(items.map((item) => item.to)).toEqual(['/w/w/c/cd1', '/w/w/c/cc1', '/w/w/projects/p9/chat/cc2'])
+  })
+
+  it('shows somebody who only uses Channels the ones opened lately, newest first among the Direct messages', () => {
+    const dms = [{ id: 'd1', conversationId: 'cd1', peers: [{ displayName: 'Kim' }], lastMessageAt: '2026-10-03T00:00:00Z', lastMessagePreview: 'hi' }] as unknown as Dm[]
+    const channels = [
+      { id: 'c1', name: 'general', conversationId: 'cc1', projectId: null, unreadCount: 2 },
+      { id: 'c2', name: 'pj', conversationId: 'cc2', projectId: 'p9', unreadCount: 1 },
+      { id: 'c3', name: 'old', conversationId: 'cc3', projectId: null, unreadCount: 0, archivedAt: '2026-10-05T00:00:00Z' },
+      { id: 'c4', name: 'never opened', conversationId: 'cc4', projectId: null, unreadCount: 0 },
+    ] as Channel[]
+    const visit = (targetId: string, lastVisitedAt: string) => ({ kind: 'CONVERSATION', targetId, lastVisitedAt }) as RecentVisit
+    const visits = [visit('cc3', '2026-10-05T00:00:00Z'), visit('cc1', '2026-10-04T00:00:00Z'), visit('gone', '2026-10-04T00:00:00Z')]
+    expect(recentChats([], channels, [], visits, 'w', 5).map((item) => item.id)).toEqual(['c1', 'c2'])
+    expect(recentChats(dms, channels, [], [...visits, visit('cc2', '2026-10-02T00:00:00Z')], 'w', 5).map((item) => item.id)).toEqual(['c1', 'd1', 'c2'])
   })
 
   it('orders Projects by the latest change to my tickets in them and skips Projects I do not take part in', () => {

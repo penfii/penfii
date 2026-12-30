@@ -7,6 +7,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { queryKeys } from '../../data/queryKeys'
 import { refreshOwn } from '../../data/ownWrites'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** "Archive" / "Unarchive" on a Ticket, shown to the Project admin. */
 export function ArchiveTicketButton({ ticketId, ticketKey, projectId, archived }: { ticketId: string; ticketKey: string; projectId: string; archived: boolean }) {
@@ -27,7 +28,7 @@ export function ArchiveTicketButton({ ticketId, ticketKey, projectId, archived }
       const code = isApiError(cause) ? cause.code : ''
       const open = isApiError(cause) ? (cause.details as { openChildren?: unknown } | undefined)?.openChildren : undefined
       if (code === 'open_children') setError(typeof open === 'number' && open > 0 ? { key: 'archive.error.open_childrenCount', count: open } : { key: 'archive.error.open_children' })
-      else setError({ key: code === 'ticket_trashed' ? 'archive.error.ticket_trashed' : 'archive.error.generic' })
+      else setError({ key: code === 'ticket_trashed' ? 'archive.error.ticket_trashed' : noAnswer(cause) ? 'lost.done' : 'archive.error.generic' })
     } finally {
       setBusy(false)
     }

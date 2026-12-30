@@ -19,8 +19,9 @@ export const spacesApi = {
       return request(`/v1/projects/${projectId}/teams/${teamId}`, { method: 'DELETE' }).then(() => undefined)
     },
     /** Lets the members of a linked Team into the Project with `role`; `null` ends it and keeps the link. */
-    setProjectTeamRole(projectId: string, teamId: string, role: ProjectRole | null): Promise<void> {
-      return request(`/v1/projects/${projectId}/teams/${teamId}/participation`, { method: 'PUT', body: { role } }).then(() => undefined)
+    /** `expectedRole` is the participation the person saw (`null`: none); left out, the write overwrites. */
+    setProjectTeamRole(projectId: string, teamId: string, role: ProjectRole | null, expectedRole?: ProjectRole | null): Promise<void> {
+      return request(`/v1/projects/${projectId}/teams/${teamId}/participation`, { method: 'PUT', body: { role, expectedRole } }).then(() => undefined)
     },
     createProject(workspaceId: string, body: { name: string; teamIds: string[]; ticketPrefix?: string }): Promise<Project> {
       return request(`/v1/workspaces/${workspaceId}/projects`, { method: 'POST', body }).then(normalizeProject)

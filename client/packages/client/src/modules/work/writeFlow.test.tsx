@@ -31,14 +31,14 @@ describe('Undo of a bulk trash', () => {
     })
     const ids = Array.from({ length: 300 }, (_, index) => `t${String(index)}`)
     const result = await restoreFromTrash(ids)
-    expect(result).toEqual({ ok: 300, failed: 0 })
+    expect(result).toEqual({ ok: 300, failed: 0, lost: false })
     expect(api.restoreTicketFromTrash).toHaveBeenCalledTimes(300)
     expect(peak).toBeLessThanOrEqual(RESTORE_CONCURRENCY)
   })
 
   it('counts the ones that did not come back and goes on with the rest', async () => {
     api.restoreTicketFromTrash.mockImplementation((id: string) => (id === 't1' ? Promise.reject(new Error('no')) : Promise.resolve()))
-    expect(await restoreFromTrash(['t0', 't1', 't2'])).toEqual({ ok: 2, failed: 1 })
+    expect(await restoreFromTrash(['t0', 't1', 't2'])).toEqual({ ok: 2, failed: 1, lost: true })
   })
 })
 

@@ -257,9 +257,7 @@ pub struct StepContext<'a> {
 impl StepContext<'_> {
     fn publish(&self, changes: impl IntoIterator<Item = ChangeNotice>) {
         if let Some(sender) = self.changes {
-            for change in changes {
-                let _ = sender.send(change);
-            }
+            crate::platform::send_changes(sender, changes);
         }
     }
 }

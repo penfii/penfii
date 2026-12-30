@@ -101,9 +101,12 @@ pub async fn purge(pool: &PgPool, retention: Retention) -> Result<PurgeReport, C
             .execute(pool)
             .await?
             .rows_affected();
+    // A row in use is left for the next pass: its transaction may hold other tokens this one would wait for.
     let tokens = sqlx::query(
-        "DELETE FROM penfii.oauth_tokens
-         WHERE LEAST(expires_at, COALESCE(revoked_at, expires_at)) < now() - interval '7 days'",
+        "DELETE FROM penfii.oauth_tokens WHERE id IN
+            (SELECT id FROM penfii.oauth_tokens
+             WHERE LEAST(expires_at, COALESCE(revoked_at, expires_at)) < now() - interval '7 days'
+             FOR UPDATE SKIP LOCKED)",
     )
     .execute(pool)
     .await?

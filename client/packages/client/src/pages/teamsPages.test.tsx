@@ -18,7 +18,11 @@ vi.mock('../modules/spaces/TeamChannelsTab', () => ({ TeamChannelsTab: () => nul
 vi.mock('../modules/spaces/TeamInfoForm', () => ({ TeamInfoForm: () => null }))
 vi.mock('../modules/spaces/TeamArchiveSection', () => ({ TeamArchiveSection: () => null, RestoreTeamButton: () => null }))
 vi.mock('../modules/spaces/OrgStructureEditor', () => ({ OrgStructureEditor: () => null }))
-vi.mock('../modules/spaces/BatchAssignDialog', () => ({ BatchAssignDialog: () => null }))
+// The window, as far as the page sees it: its run ends, then the person closes it.
+vi.mock('../modules/spaces/BatchAssignDialog', () => ({
+  BatchAssignDialog: ({ open, onDone, onClose }: { open: boolean; onDone: () => void; onClose: () => void }) =>
+    open ? createElement('div', null, createElement('button', { type: 'button', onClick: onDone }, 'finish'), createElement('button', { type: 'button', onClick: onClose }, 'close window')) : null,
+}))
 vi.mock('../shell/WorkspaceShell', () => ({ OpenCreate: ({ label }: { label: string }) => createElement('button', { type: 'button' }, label) }))
 
 import { TeamsPage } from './TeamsPage'
@@ -267,6 +271,23 @@ describe('Add to team from All members', () => {
     expect(await within(await row()).findByText(/Hiring \(Editor\)/)).toBeTruthy()
   })
 
+  it('keeps the role of somebody put in the Team meanwhile, also when no other Team is left (PFI-308)', async () => {
+    api.addTeamMember.mockImplementation(() => {
+      const all = teams.filter((team) => !team.archivedAt).map(({ id, name }) => ({ id, name }))
+      api.listPeople.mockResolvedValue(people.map((item) => (item.userId === 'lone' ? { ...item, teams: all } : item)))
+      return Promise.reject(new ApiError(409, 'version_conflict', 'conflict'))
+    })
+    mount('/w/w/directory/members')
+    await waitFor(async () => expect(within(await row()).getByRole('combobox')).toBeTruthy())
+    await choose('t1')
+    const line = (await row())
+    fireEvent.click(await button())
+    expect(await within(line).findByText('Already in Platform; the role was not changed.')).toBeTruthy()
+    expect(api.addTeamMember).toHaveBeenCalledWith('w', 't1', 'lone', 'MEMBER', null)
+    await waitFor(() => expect(within(line).queryByRole('combobox')).toBeNull())
+    expect(within(line).getByText('Already in Platform; the role was not changed.')).toBeTruthy()
+  })
+
   it('takes one press while it runs, and says that it failed', async () => {
     let fail: (error: Error) => void = () => undefined
     api.addTeamMember.mockReturnValue(new Promise((_, reject) => { fail = reject }))
@@ -280,5 +301,19 @@ describe('Add to team from All members', () => {
     await act(async () => fail(new ApiError(500, 'internal', 'x')))
     expect(await within(await row()).findByRole('alert')).toBeTruthy()
     expect((await button()).disabled).toBe(false)
+  })
+})
+
+describe('the list after a run of "add to a Team"', () => {
+  it('keeps the keyboard at "select all" once the selection and its button are gone', async () => {
+    mount('/w/w/directory/members')
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Ana Park/ }))
+    const opener = screen.getByRole('button', { name: 'Add to Team' })
+    opener.focus()
+    fireEvent.click(opener)
+    fireEvent.click(screen.getByRole('button', { name: 'finish' }))
+    fireEvent.click(screen.getByRole('button', { name: 'close window' }))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'Select all visible rows' })))
+    expect(screen.queryByRole('button', { name: 'Add to Team' })).toBeNull()
   })
 })

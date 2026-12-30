@@ -148,14 +148,17 @@ describe('the delete question', () => {
     await waitFor(() => expect(api.deleteDoc).toHaveBeenCalledWith('a'))
   })
 
-  it('keeps the question open and offers Try again when deleting fails, saying the page is still there', async () => {
+  it.each([
+    ['the server refuses, saying the page is still there', new ApiError(409, 'conflict', 'x'), '문서를 휴지통으로 옮기지 못했습니다. 문서는 그대로 있습니다.'],
+    ['no answer comes, claiming nothing', new ApiError(502, 'error', 'HTTP 502'), /답을 받지 못해 처리되었는지 알 수 없습니다/],
+  ])('keeps the question open and offers Try again when %s', async (_name, cause, said) => {
     tree = [doc('a', null, '기획')]
-    api.deleteDoc.mockRejectedValueOnce(new ApiError(502, 'error', 'HTTP 502'))
+    api.deleteDoc.mockRejectedValueOnce(cause)
     mount()
     await ask('기획')
     await screen.findByText('“기획” 1개를 휴지통으로 옮깁니다.')
     fireEvent.click(deleteButton())
-    expect(await screen.findByText('문서를 휴지통으로 옮기지 못했습니다. 문서는 그대로 있습니다.')).toBeTruthy()
+    expect(await screen.findByText(said)).toBeTruthy()
     expect(screen.queryByText(/을\(를\) 휴지통으로 옮겼습니다/)).toBeNull()
     fireEvent.click(within(dialog()).getByRole('button', { name: '다시 시도' }))
     await waitFor(() => expect(api.deleteDoc).toHaveBeenCalledTimes(2))

@@ -11,10 +11,12 @@ import { finishPendingLogout, PENDING_LOGOUT_KEY, pendingLogout, SESSION_ID_KEY 
 import { checkPushOwner, PUSH_RESTORE_PREFIX } from '../modules/push/pushDevice'
 import { mirrorOwner, onMeAnswered, ownerOf, ownerStamp, PUSH_OWNER_KEY, setOwner } from '../data/pushOwner'
 import { allowLiveSockets, closeAllLiveSockets } from '../realtime/liveSocket'
+import { DISPLAY_KEYS } from '../design/display'
 import { NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY } from '../shell/paneWidth'
 import { LOGIN_EMAIL_KEY, LOGIN_KEEP_KEY, LOGIN_METHOD_KEY, LOGIN_PENDING_KEY } from '../modules/identity/loginMemory'
 import { clearHighlightCache } from '../markdown/highlightCache'
 import { SIGNED_OUT_NOTICE_KEY, sessionEnded } from './sessionExpiry'
+import { DOC_DRAFT_SINCE_KEY } from '../modules/docs/draftExpiry'
 
 /**
  * Whose state this tab holds. Everything one person reads or writes (query cache, requests in flight, drafts,
@@ -31,7 +33,7 @@ const SIGNED_OUT_KEY = 'penfii.signedOut'
 
 /** Settings of the device, not of a person: kept across people. Every other `penfii.*` key is a person's. */
 const DEVICE_KEYS = new Set([
-  LOCALE_STORAGE_KEY, THEME_KEY, NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY, LAST_USER_KEY, RETURN_KEY, SIGNED_OUT_KEY, SIGNED_OUT_NOTICE_KEY,
+  LOCALE_STORAGE_KEY, THEME_KEY, ...Object.values(DISPLAY_KEYS), NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY, LAST_USER_KEY, RETURN_KEY, SIGNED_OUT_KEY, SIGNED_OUT_NOTICE_KEY,
   // What the sign-in page remembers (a kept e-mail address, the last method, the keep-signed-in choice) is for the next
   // sign-in, whoever it is: signing out does not clear it, and the person removes it on the page.
   LOGIN_EMAIL_KEY, LOGIN_METHOD_KEY, LOGIN_KEEP_KEY, LOGIN_PENDING_KEY,
@@ -39,6 +41,10 @@ const DEVICE_KEYS = new Set([
   PUSH_OWNER_KEY,
   // A sign-out still to be finished outlives the person it signs out.
   PENDING_LOGOUT_KEY,
+  // When Doc drafts began to expire in this browser (PFI-307).
+  DOC_DRAFT_SINCE_KEY,
+  // How the history window is laid out in this browser (PFI-347): a preference, not anybody's text.
+  'penfii.history.columns', 'penfii.history.list',
   // Of the browser's cookie, whoever's it is: the next answer of `me` writes it anew.
   SESSION_ID_KEY,
 ])

@@ -5,6 +5,7 @@
 //! is never returned: only the invitation's id, target, role, expiry and mail status.
 
 use penfii_contracts::TeamMemberInput;
+use penfii_core::oauth::scopes;
 use penfii_core::oauth::{Principal, RiskClass};
 use penfii_core::{admin, conversation, invitations, organization, project_access, teams};
 use serde_json::{Value, json};
@@ -81,16 +82,24 @@ fn schema_offboarding() -> Value {
 
 async fn member_offboarding_impact(
     ctx: &McpContext,
-    user: Uuid,
+    principal: &Principal,
     args: &Value,
 ) -> Result<Done, Failure> {
-    let pool = &ctx.pool;
+    let (pool, user) = (&ctx.pool, principal.user_id);
     let (workspace, target) = (uuid_arg(args, "workspaceId")?, uuid_arg(args, "userId")?);
-    let projects = project_access::offboarding_impact(pool, user, workspace, target).await?;
+    let impact = project_access::offboarding_impact(pool, user, workspace, target).await?;
     let channels =
         conversation::recovery::offboarding_impact(pool, user, workspace, target).await?;
-    let mut value = json!({"projects": to_value(&projects)?, "channels": to_value(&channels)?,
+    let mut value = json!({"projects": to_value(&impact.projects)?, "channels": to_value(&channels)?,
+        "openAssignedTicketsVisible": impact.open_assigned_tickets_visible,
         "note": "Forced removal is done in the web app (workspace_web_only)."});
+    // A number about Tickets is about Tickets: an app the person did not let read them does not get it (PFI-359).
+    if !scopes::grants(&principal.scopes, "ticket:read")
+        && let Some(map) = value.as_object_mut()
+    {
+        map.remove("openAssignedTicketsVisible");
+        map.insert("note".into(), json!("Forced removal is done in the web app (workspace_web_only). openAssignedTicketsVisible is left out: it needs the ticket:read permission."));
+    }
     cap_arrays(&mut value, 100);
     Ok(done(value))
 }
@@ -454,7 +463,7 @@ pub static OPS: &[Operation] = &[
         "member.offboarding_impact",
         "member_offboarding_impact",
         "What removing a member would affect",
-        "Projects and channels that would be left without an admin or manager if the person left. Read-only; removal itself is web-only.",
+        "Projects and channels that would be left without an admin or manager if the person left, and openAssignedTicketsVisible: the open Tickets assigned to them that you can read (they stay assigned; Tickets you cannot read are never counted; needs ticket:read, else left out). Read-only; removal itself is web-only.",
         MEMBER_R,
         RiskClass::Read,
         ARG,
@@ -748,7 +757,7 @@ async fn run_org(
             let people = admin::list_people(pool, user, ws()?).await?;
             Ok(done(page(items_of(&people)?, args)?))
         }
-        "member.offboarding_impact" => member_offboarding_impact(ctx, user, args).await,
+        "member.offboarding_impact" => member_offboarding_impact(ctx, principal, args).await,
         "team.projects" => {
             let items = teams::team_projects(pool, user, ws()?, uuid_arg(args, "teamId")?).await?;
             Ok(done(json!({"items": to_value(&items)?})))

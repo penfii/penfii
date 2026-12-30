@@ -481,7 +481,7 @@ describe('the description keeps its formatting', () => {
     mount()
     const editor = await description()
     fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter', keyCode: 13, ctrlKey: true })
-    await screen.findByText(/Could not create the ticket/)
+    await screen.findByText(/we do not know whether it was done/)
     expect(api.createTicket).toHaveBeenCalledTimes(1)
     // As in the Ticket panel's editor, Esc in the text (no menu open) leaves the editor and never drops what was typed.
     fireEvent.keyDown(editor, { key: 'Escape' })

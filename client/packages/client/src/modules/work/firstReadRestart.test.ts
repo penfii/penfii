@@ -45,7 +45,7 @@ describe('reading again while the first read of a query is still on the wire', (
     ownEcho(`unwatched-${String(held)}`, (skip) => {
       ran = true
       void invalidateNoted(client, key, { skip })
-    })
+    }, () => undefined)
     expect(ran).toBe(true)
     expect(client.getQueryState(key)?.isInvalidated).toBe(true)
   })

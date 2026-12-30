@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 
 const api = vi.hoisted(() => ({
   getFavorites: vi.fn(), addFavorite: vi.fn(), removeFavorite: vi.fn(), orderFavorites: vi.fn(),
@@ -141,6 +142,17 @@ describe('Key docs among the Pins', () => {
     await waitFor(() => expect(api.moveProjectPin).toHaveBeenCalledWith('p', 'pin-a', null))
     fireEvent.click(screen.getByRole('button', { name: 'Move Second up' }))
     await waitFor(() => expect(api.moveProjectPin).toHaveBeenCalledWith('p', 'pin-b', 'pin-a'))
+  })
+
+  it('says what is known when a move fails, with no form open: not moved when refused, unknown when no answer came', async () => {
+    api.getProjectPins.mockResolvedValue({ canManage: true, pins: [doc('a', 'First', 1024), doc('b', 'Second', 2048)] })
+    api.moveProjectPin.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(new ApiError(403, 'forbidden', 'x'))
+    mount('/w/w/projects/p', <PinsPanel projectId="p" />, '/w/:workspaceId/projects/:projectId')
+    fireEvent.click(await screen.findByRole('button', { name: 'Move First down' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(/we do not know whether it was done\. Check how it is now/)
+    fireEvent.click(screen.getByRole('button', { name: 'Move First down' }))
+    await waitFor(() => expect(api.moveProjectPin).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).not.toMatch(/we do not know/))
   })
 
   it('shows readers no ordering or pinning controls', async () => {

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use tokio::sync::watch;
+use tracing::Instrument;
 
 fn channel() -> &'static watch::Sender<bool> {
     static STOP: OnceLock<watch::Sender<bool>> = OnceLock::new();
@@ -39,6 +40,56 @@ pub async fn pause(duration: Duration) {
         _ = tokio::time::sleep(duration) => {}
         _ = stop.changed() => {}
     }
+}
+
+fn writes() -> &'static watch::Sender<usize> {
+    static WRITES: OnceLock<watch::Sender<usize>> = OnceLock::new();
+    WRITES.get_or_init(|| watch::channel(0).0)
+}
+
+/// One write under way, counted until it ends, however it ends.
+struct Write;
+
+impl Write {
+    fn begin() -> Self {
+        writes().send_modify(|count| *count += 1);
+        Self
+    }
+}
+
+impl Drop for Write {
+    fn drop(&mut self) {
+        writes().send_modify(|count| *count -= 1);
+    }
+}
+
+/// Runs a request that may write to its end, also when whoever waits for the answer goes away: what is told about a write
+/// (the change notices) is sent after its commit, so a request dropped in between would save and tell nobody. Task-local
+/// values do not come along: set them inside `work`. A panic in it is the caller's, as without this.
+pub async fn finish_write<F, T>(work: F) -> T
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let counted = Write::begin();
+    let task = tokio::spawn(
+        async move {
+            let _counted = counted;
+            work.await
+        }
+        .in_current_span(),
+    );
+    match task.await {
+        Ok(answer) => answer,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        // Nothing aborts the task; it ends early only with the runtime, and this future with it.
+        Err(_) => std::future::pending().await,
+    }
+}
+
+/// Resolves when no write of [`finish_write`] is under way.
+pub async fn writes_finished() {
+    let _ = writes().subscribe().wait_for(|count| *count == 0).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -188,6 +239,30 @@ mod tests {
             Err(crate::error::CoreError::Internal(text)) => assert_eq!(text, "panic: a pass 2"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// One test: the count is the process's, and no other test here uses it.
+    #[tokio::test]
+    async fn a_write_ends_although_its_caller_left_and_the_stop_waits_for_it() {
+        writes_finished().await;
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let mut call = Box::pin(finish_write(async move {
+            wait.await.unwrap();
+            tell.send("done").unwrap();
+        }));
+        assert!((&mut call).now_or_never().is_none());
+        drop(call);
+        let mut stop = Box::pin(writes_finished());
+        assert!((&mut stop).now_or_never().is_none());
+        go.send(()).unwrap();
+        stop.await;
+        assert_eq!(told.await, Ok("done"));
+
+        // A panic is the caller's, and counts as an end.
+        let caught = contained(finish_write(async { panic!("in a write") })).await;
+        assert_eq!(caught.unwrap_err(), "in a write");
+        writes_finished().await;
     }
 
     /// One test, in this order: the stop request is for the whole process and cannot be taken back.

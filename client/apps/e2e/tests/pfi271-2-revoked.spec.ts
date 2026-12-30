@@ -39,6 +39,8 @@ test('a session ended while disconnected: sign-in page, no subscription, and the
   await box.fill('half rewritten comment')
   await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some((name) => name.includes('keptEdit')))).toBe(true)
 
+  // The connections that come back read the Board again, and the sign-in page that the ended session brings gives that read up.
+  allowProblem(new RegExp(`^request failed: GET [^ ]*/v1/projects/${project.id}/board \\((net::ERR_ABORTED|NS_BINDING_ABORTED|Load request cancelled)\\)$`))
   await sockets.cut()
   const pill = page.locator('.connection-pill')
   await expect(pill).toContainText('Reconnecting')

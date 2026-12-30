@@ -19,13 +19,15 @@ use super::{
     Counts, Reapplied, add, allow_closed_project, erase_copies, erase_events, erase_sent_copies,
 };
 use crate::error::CoreError;
+use crate::platform::ChangeOf;
 use crate::space_lifecycle::Kind;
 
 /// The kinds of the list, in the order [`apply`] takes them: a comment before its Ticket or page, a Ticket or page
 /// before the Project it may be in, a channel last (Tickets bound to a private channel have to be gone first).
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "ticketComment",
     "docComment",
+    "docRecord",
     "docTemplate",
     "ticket",
     "doc",
@@ -63,6 +65,10 @@ pub async fn export(pool: &PgPool) -> Result<String, CoreError> {
                WHERE c.deleted_at IS NOT NULL
              UNION ALL SELECT 'docTemplate', id, workspace_id, deleted_at
                FROM penfii.doc_templates WHERE deleted_at IS NOT NULL
+             -- A deleted record of a page that is still there; an erased page's records went with it.
+             UNION ALL SELECT 'docRecord', r.id, p.workspace_id, r.deleted_at
+               FROM penfii.doc_records r JOIN penfii.doc_pages p ON p.id = r.page_id
+               WHERE r.deleted_at IS NOT NULL
          ) AS erased
          GROUP BY kind, id, workspace_id
          ORDER BY at, kind, id",
@@ -207,6 +213,12 @@ pub async fn apply(pool: &PgPool, list: &str, commit: bool) -> Result<Applied, C
     let mut pages: Vec<Uuid> = Vec::new();
     let listed: Vec<Uuid> = entries.iter().map(|entry| entry.id).collect();
     let mut tx = pool.begin().await?;
+    // The gate of every Workspace named, before any row is locked: erasing a Project or channel asks for it, and by
+    // then this transaction holds the rows of whatever was erased before (the lock order, `locks`).
+    let workspaces: BTreeSet<Uuid> = entries.iter().map(|entry| entry.workspace_id).collect();
+    for workspace_id in workspaces {
+        crate::platform::permission_change_lock(&mut tx, ChangeOf::Workspace(workspace_id)).await?;
+    }
     // Sub-tickets first, so that none of them is turned into a task only to be erased right after.
     let mut ordered: Vec<(i32, Entry)> = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -236,6 +248,7 @@ pub async fn apply(pool: &PgPool, list: &str, commit: bool) -> Result<Applied, C
             "ticketComment" => ticket_comment(&mut tx, workspace_id, id).await?,
             "docComment" => doc_comment(&mut tx, workspace_id, id).await?,
             "docTemplate" => doc_template(&mut tx, workspace_id, id).await?,
+            "docRecord" => doc_record(&mut tx, workspace_id, id).await?,
             "ticket" => {
                 crate::work::ticket_lifecycle::erase_restored(&mut tx, workspace_id, id).await?
             }
@@ -370,6 +383,32 @@ async fn doc_comment(
     .await?;
     crate::files::retire(tx, &files).await?;
     Ok(Reapplied::Erased)
+}
+
+/// An automatic record that was deleted after the backup: emptied and its files released, as when it was deleted. The
+/// page row is locked first, as for every change of its records.
+async fn doc_record(
+    tx: &mut PgConnection,
+    workspace_id: Uuid,
+    record_id: Uuid,
+) -> Result<Reapplied, CoreError> {
+    let found: Option<bool> = sqlx::query_scalar(
+        "SELECT r.deleted_at IS NOT NULL
+         FROM penfii.doc_records r JOIN penfii.doc_pages p ON p.id = r.page_id
+         WHERE r.id = $1 AND p.workspace_id = $2 FOR UPDATE OF p, r",
+    )
+    .bind(record_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match found {
+        None => Ok(Reapplied::NotFound),
+        Some(true) => Ok(Reapplied::AlreadyErased),
+        Some(false) => {
+            crate::docs::records::erase(tx, record_id, None).await?;
+            Ok(Reapplied::Erased)
+        }
+    }
 }
 
 async fn doc_template(

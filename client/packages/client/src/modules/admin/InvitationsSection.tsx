@@ -54,7 +54,7 @@ export function InvitationsSection({ workspaceId, viewerRole }: { workspaceId: s
   }
 
   return (
-    <div className="card settings-card" aria-labelledby="admin-invitations-title">
+    <div className="card settings-card invitations-card" aria-labelledby="admin-invitations-title">
       <h3 id="admin-invitations-title">{t('admin.invitations.title')}</h3>
       <p className="field-hint">{t('admin.invitations.lead')}</p>
       <OpenCreate kind="invite" label={t('create.invite')} />
@@ -90,7 +90,7 @@ export function InvitationsSection({ workspaceId, viewerRole }: { workspaceId: s
                   <td data-label={t('admin.invitations.email')}>{invitation.email}</td>
                   <td className="cell-nowrap" data-label={t('admin.invitations.role')}>{t(`admin.role.${invitation.role as 'OWNER' | 'ADMIN' | 'MEMBER'}`)}</td>
                   <td className="cell-invitation-team" data-label={t('admin.invitations.team')}><InvitationTeam invitation={invitation} /></td>
-                  <td data-label={t('admin.invitations.status')}><Badge tone={invitation.status === 'PENDING' ? 'accent' : 'neutral'}>{t(`admin.invitations.status.${invitation.status}`)}</Badge></td>
+                  <td data-label={t('admin.invitations.status')}><Badge tone="neutral">{t(`admin.invitations.status.${invitation.status}`)}</Badge></td>
                   <td className="cell-invitation-expires" data-label={t('admin.invitations.expires')}><Expiry iso={invitation.expiresAt} locale={locale} /></td>
                   <td className="cell-invitation-mail" aria-live="polite" data-label={t('admin.invitations.mail')}>
                     {invitation.emailStatus ? (
@@ -107,7 +107,7 @@ export function InvitationsSection({ workspaceId, viewerRole }: { workspaceId: s
                         </Button>
                       ) : null}
                       {canRevoke ? (
-                        <Button variant="secondary" disabled={busy} aria-label={`${t('admin.invitations.revoke')} ${invitation.email}`} onClick={() => void revoke(invitation.id, invitation.email)}>
+                        <Button variant="ghost" className="danger-text" disabled={busy} aria-label={`${t('admin.invitations.revoke')} ${invitation.email}`} onClick={() => void revoke(invitation.id, invitation.email)}>
                           {t('admin.invitations.revoke')}
                         </Button>
                       ) : null}

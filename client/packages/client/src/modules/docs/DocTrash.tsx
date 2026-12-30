@@ -12,6 +12,7 @@ import { readAgain } from '../../data/readAgain'
 import { queryKeys } from '../../data/queryKeys'
 import { useReauth } from '../identity'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** The page a restore or an erase is about. The title is only for the words around it; the id is what is sent. */
 export type TrashTarget = { id: string; title: string }
@@ -85,7 +86,7 @@ export function useRestoreDoc(workspaceId: string, opened?: (docId: string) => v
         }
         // A choice that failed for a passing reason stays open to be tried again; anything else ends the flow with its reason.
         const status = isApiError(error) ? error.status : 0
-        if (place !== undefined && status !== 403 && status !== 404 && code !== 'not_trashed' && code !== 'project_archived' && code !== 'no_restore_place') {
+        if (place !== undefined && status !== 403 && status !== 404 && code !== 'not_trashed' && code !== 'project_archived' && code !== 'project_trashed' && code !== 'no_restore_place') {
           setState({ kind: 'pick', target, error: t('docs.trash.restoreFailed') })
           return
         }
@@ -125,10 +126,11 @@ function restoreFailure(error: unknown, t: ReturnType<typeof useI18n>['t']): str
   if (isApiError(error)) {
     if (error.code === 'not_trashed') return t('docs.trash.alreadyRestored')
     if (error.code === 'project_archived') return t('docs.trash.projectArchived')
+    if (error.code === 'project_trashed') return t('docs.trash.projectTrashed')
     if (error.status === 404) return t('docs.trash.erased')
     if (error.status === 403) return t('docs.trash.restoreForbidden')
   }
-  return t('docs.trash.restoreFailed')
+  return t(noAnswer(error) ? 'lost.done' : 'docs.trash.restoreFailed')
 }
 
 /** "Where to restore it": the places the person may use, the top of the tree first. Nothing is chosen until the person chooses. */
@@ -178,8 +180,8 @@ function PlacePicker({ workspaceId, target, error, onPick, onClose }: { workspac
           {places.data.truncated ? <p className="hint">{t('docs.trash.pick.more')}</p> : null}
         </div>
       ) : null}
-      {error ? <p role="alert" className="form-error">{error}</p> : null}
       <div className="dialog-actions">
+        {error ? <p role="alert" className="form-error">{error}</p> : null}
         <Button variant="secondary" data-autofocus onClick={finish}>{t('docs.cancel')}</Button>
         <Button disabled={chosen === undefined} onClick={() => chosen !== undefined && onPick(chosen)}>{t('docs.trash.restore')}</Button>
       </div>
@@ -227,7 +229,7 @@ export function usePurgeDoc(workspaceId: string, erased?: (docId: string) => voi
         return
       }
       const forbidden = isApiError(error) && error.status === 403
-      setState({ target, busy: false, error: forbidden ? t('docs.trash.purge.forbidden') : t('docs.trash.purge.failed') })
+      setState({ target, busy: false, error: forbidden ? t('docs.trash.purge.forbidden') : t(noAnswer(error) ? 'lost.done' : 'docs.trash.purge.failed') })
     }
   }
 
@@ -261,8 +263,8 @@ export function usePurgeDoc(workspaceId: string, erased?: (docId: string) => voi
           </div>
         ) : null}
         {state?.busy ? <p role="status">{t('docs.trash.purging')}</p> : null}
-        {state?.error ? <p role="alert" className="form-error">{state.error}</p> : null}
         <div className="dialog-actions">
+          {state?.error ? <p role="alert" className="form-error">{state.error}</p> : null}
           <Button variant="secondary" data-autofocus disabled={state?.busy} onClick={() => setState(null)}>{t('docs.cancel')}</Button>
           <Button variant="danger" disabled={!info || state?.busy} onClick={() => void confirm()}>{t('docs.trash.purge.confirm')}</Button>
         </div>
@@ -307,6 +309,7 @@ export function TrashBanner({
       {trash.canRestore && where ? <p className="hint">{t('docs.trash.restoreTo', { where })}</p> : null}
       {trash.canRestore && trash.needsPlace ? <p className="hint">{t('docs.trash.needsPlace')}</p> : null}
       {trash.restoreBlocked === 'project_archived' ? <p className="hint">{t('docs.trash.projectArchived')}</p> : null}
+      {trash.restoreBlocked === 'project_trashed' ? <p className="hint">{t('docs.trash.projectTrashed')}</p> : null}
       {!trash.canRestore && trash.restoreBlocked === null && !trash.canPurge ? <p className="hint">{t('docs.trash.restoreForbidden')}</p> : null}
       {trash.canRestore || trash.canPurge ? (
         <div className="doc-banner-actions">

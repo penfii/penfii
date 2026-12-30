@@ -322,6 +322,21 @@ async fn a_rule_whose_channel_is_archived_stops_with_its_own_reason_and_restorin
         for_admin.get("targetName").is_none(),
         "no name for someone who cannot read the channel: {for_admin}"
     );
+    // PFI-360: the notice says the name the channel has now, not the one it had when the notice was made.
+    let rename = async |name: &str| {
+        sqlx::query("UPDATE penfii.channels SET name = $2 WHERE id = $1")
+            .bind(channel)
+            .bind(name)
+            .execute(&world.pool)
+            .await
+            .unwrap();
+    };
+    rename("handover").await;
+    let renamed = inbox(world.owner_cookie.clone())
+        .await
+        .expect("the owner's item");
+    assert_eq!(renamed["targetName"], "handover");
+    rename("release-notice").await;
 
     // Restoring the channel neither starts the rule nor sends anything: the rule waits for a person to approve it again.
     channel_lifecycle(world, channel, Action::Unarchive).await;

@@ -58,11 +58,13 @@ test('an open Ticket put into the trash by someone else closes to the access-end
 test('a user socket that stops delivering without closing is replaced', async ({ page, request }) => {
   const owner = await apiAs(request, accountA.email)
   const workspaceId = await owner.workspaceId()
-  const sockets = await heldSockets(page, /\/v1\/ws\/user/)
   await page.clock.install()
   await logIn(page, accountA.email)
-  await openReady(page, `/w/${workspaceId}/saved`)
-  // The page before the sign-in had a socket of its own: the ones there are now stop delivering.
+  // The pages before have sockets of their own, which may connect at any moment: only those of the screen opened from here on count.
+  await page.goto('about:blank')
+  const sockets = await heldSockets(page, /\/v1\/ws\/user/)
+  await page.goto(`/w/${workspaceId}/saved`)
+  await sockets.subscribed()
   const open = sockets.connections()
   sockets.deafen()
   // Twice the heartbeat and 5 s, then the first wait before trying again.

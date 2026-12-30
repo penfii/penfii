@@ -1,0 +1,16 @@
+/* PFI-362: the second line of a hit, the count, and the phone's one row of scope, filters and count. */
+/* The whole card is the link: its title says so on hover, the lines under it are not underlined. */
+.search-results a.saved-open { color: inherit; text-decoration: none; }
+.search-results a.saved-open:hover strong { text-decoration: underline; }
+.search-hit .search-meta { display: block; overflow-wrap: anywhere; }
+.search-hit .search-ticket .search-meta { flex: 1 1 100%; }
+.search-count { margin: 0 var(--space-4) var(--space-2); }
+.search-page > .search-bar-phone { align-items: center; }
+.search-bar-phone .search-count { margin: 0 0 0 auto; }
+.search-filters { flex-direction: column; align-items: stretch; }
+@media (max-width: 640px) {
+  .search-page > .search-form { flex-direction: row; }
+  .search-page > .search-form input { min-width: 0; }
+  .search-page > .search-form .btn { flex: none; }
+}
+@media (max-width: 640px) { .search-bar-phone :is(button, select) { min-height: max(44px, 2.75rem); } }

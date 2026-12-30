@@ -394,6 +394,21 @@ async fn lists_history_comments_and_restore_follow_the_routes(pool: PgPool) {
     .await;
     assert_eq!(restored["title"], "Item 0");
     assert_eq!(
+        restored["restore"],
+        json!({"applied": ["title"], "skipped": []})
+    );
+    let stored = mcp_ok(
+        &env,
+        &owner,
+        "ticket_revision_get",
+        json!({"ticketId": id, "revisionNo": renamed["revisionNo"], "include": "snapshot"}),
+    )
+    .await;
+    assert_eq!(stored["snapshot"]["title"], "Renamed");
+    assert_eq!(stored["snapshot"]["format"], "markdown", "{stored}");
+    assert!(stored["snapshot"]["description"].is_string(), "{stored}");
+    assert!(old.get("snapshot").is_none(), "{old}");
+    assert_eq!(
         restored["revisionNo"].as_i64().unwrap(),
         renamed["revisionNo"].as_i64().unwrap() + 1
     );
@@ -775,4 +790,466 @@ async fn scopes_policy_and_other_workspaces_gate_the_ticket_tools(pool: PgPool) 
     .await
     .unwrap();
     assert_eq!(logged, Some(env.workspace_id));
+}
+
+/// A channel in `project`, and a Ticket in it that the owner made.
+async fn channel_ticket(env: &Env, project: &str, title: &str) -> (String, Value) {
+    let channel = rest(
+        env,
+        "POST",
+        &format!("/v1/workspaces/{}/channels", env.workspace_id),
+        &env.owner_cookie,
+        Some(&format!("channel-{title}")),
+        Some(json!({"name": title, "visibility": "PUBLIC", "projectId": project})),
+    )
+    .await;
+    assert_eq!(channel.status, StatusCode::CREATED, "{:?}", channel.body);
+    let channel = channel.body["id"].as_str().unwrap().to_string();
+    let ticket = web_create(
+        env,
+        project,
+        json!({"title": title, "hierarchyKind": "TASK", "channelId": channel}),
+    )
+    .await;
+    (channel, ticket)
+}
+
+async fn web_create(env: &Env, project: &str, body: Value) -> Value {
+    let key = Uuid::new_v4().to_string();
+    let reply = rest(
+        env,
+        "POST",
+        &format!("/v1/projects/{project}/tickets"),
+        &env.owner_cookie,
+        Some(&key),
+        Some(body),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    reply.body
+}
+
+async fn web_get(env: &Env, cookie: &str, path: &str) -> Value {
+    let reply = rest(env, "GET", path, cookie, None, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{path}: {:?}", reply.body);
+    reply.body
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn activity_names_a_hidden_predecessor_to_nobody_who_cannot_read_it(pool: PgPool) {
+    let env = setup(pool).await;
+    set_policy(&env, true, false, false).await;
+    let project = new_project(&env, "Activity").await;
+    let reader = add_member(&env, "reader@penfii.test", "MEMBER").await;
+    grant(&env, &project, "reader@penfii.test", "VIEWER").await;
+    let (blocker_channel, blocker) = channel_ticket(&env, &project, "blocker").await;
+    let (related_channel, related) = channel_ticket(&env, &project, "related").await;
+    let visible = web_create(
+        &env,
+        &project,
+        json!({"title": "Open", "hierarchyKind": "TASK"}),
+    )
+    .await;
+    let id = visible["id"].as_str().unwrap();
+    for (other, kind) in [(&blocker, "BLOCKS"), (&related, "RELATED")] {
+        let added = rest(
+            &env,
+            "POST",
+            &format!("/v1/tickets/{id}/dependencies"),
+            &env.owner_cookie,
+            Some(&Uuid::new_v4().to_string()),
+            Some(json!({"predecessorId": other["id"], "kind": kind})),
+        )
+        .await;
+        assert_eq!(added.status, StatusCode::CREATED, "{:?}", added.body);
+    }
+    // The free text of a waiver can name the Ticket.
+    let edges = web_get(
+        &env,
+        &env.owner_cookie,
+        &format!("/v1/tickets/{id}/dependencies"),
+    )
+    .await;
+    let edge = find_edge(&edges, blocker["id"].as_str().unwrap());
+    let reason = format!("waiting for {}", blocker["key"].as_str().unwrap());
+    let waived = rest(
+        &env,
+        "POST",
+        &format!("/v1/dependencies/{edge}/commands/waive"),
+        &env.owner_cookie,
+        Some("waive"),
+        Some(json!({ "reason": reason })),
+    )
+    .await;
+    assert!(waived.status.is_success(), "{:?}", waived.body);
+    let removed = rest(
+        &env,
+        "DELETE",
+        &format!("/v1/dependencies/{edge}"),
+        &env.owner_cookie,
+        Some("remove"),
+        None,
+    )
+    .await;
+    assert!(removed.status.is_success(), "{:?}", removed.body);
+    // A dependency crosses channels only while they are public: each is made private after it was linked.
+    for channel in [&blocker_channel, &related_channel] {
+        let private = rest(
+            &env,
+            "PATCH",
+            &format!("/v1/channels/{channel}"),
+            &env.owner_cookie,
+            None,
+            Some(json!({"visibility": "PRIVATE"})),
+        )
+        .await;
+        assert_eq!(private.status, StatusCode::OK, "{:?}", private.body);
+    }
+    let hidden: Vec<&str> = [&blocker, &related]
+        .iter()
+        .flat_map(|t| [t["id"].as_str().unwrap(), t["key"].as_str().unwrap()])
+        .collect();
+    let token = token_for(&env, &reader, &format!("{SCOPES} plan:read")).await;
+    let ticket_path = format!("/v1/tickets/{id}/activity");
+    let project_path = format!("/v1/projects/{project}/activity");
+    let reads = [
+        web_get(&env, &reader, &ticket_path).await,
+        web_get(&env, &reader, &project_path).await,
+        mcp_ok(
+            &env,
+            &token,
+            "ticket_activity_list",
+            json!({"ticketId": id}),
+        )
+        .await,
+        mcp_ok(
+            &env,
+            &token,
+            "report_project_activity",
+            json!({"projectId": project}),
+        )
+        .await,
+    ];
+    for read in &reads {
+        let text = read.to_string();
+        // The entry stays: a reader of this Ticket may know that its dependencies changed.
+        assert!(text.contains("ticket.dependency_added"), "{text}");
+        for secret in &hidden {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert!(text.contains("ticket.dependency_waived"), "{text}");
+        assert!(text.contains("ticket.dependency_removed"), "{text}");
+        for key in ["predecessorCategory", "waiting for"] {
+            assert!(!text.contains(key), "{key} in {text}");
+        }
+    }
+    let owner = web_get(&env, &env.owner_cookie, &ticket_path)
+        .await
+        .to_string();
+    for key in ["predecessorCategory", "waiting for"] {
+        assert!(owner.contains(key), "{key} not in {owner}");
+    }
+    // A member of the channels, here the owner who made them, is told as before.
+    for path in [&ticket_path, &project_path] {
+        let text = web_get(&env, &env.owner_cookie, path).await.to_string();
+        for secret in &hidden {
+            assert!(text.contains(secret), "{secret} not in {text}");
+        }
+    }
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_version_of_a_moved_subtask_does_not_name_its_hidden_old_parent(pool: PgPool) {
+    let env = setup(pool).await;
+    set_policy(&env, true, false, false).await;
+    let source = new_project(&env, "Source").await;
+    let target = new_project(&env, "Target").await;
+    let reader = add_member(&env, "reader@penfii.test", "MEMBER").await;
+    grant(&env, &target, "reader@penfii.test", "VIEWER").await;
+    // The reader has no part in the Project the parent stays in.
+    let parent = web_create(
+        &env,
+        &source,
+        json!({"title": "Parent", "hierarchyKind": "TASK"}),
+    )
+    .await;
+    let child = web_create(
+        &env,
+        &source,
+        json!({"title": "Child", "hierarchyKind": "SUBTASK", "parentId": parent["id"]}),
+    )
+    .await;
+    let id = child["id"].as_str().unwrap();
+    let moved = rest(
+        &env,
+        "POST",
+        &format!("/v1/tickets/{id}/commands/move-to-project"),
+        &env.owner_cookie,
+        Some("move"),
+        Some(json!({"targetProjectId": target, "expectedRevision": child["revisionNo"], "hierarchyMode": "DETACH"})),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{:?}", moved.body);
+    let revision = moved.body["ticket"]["revisionNo"].as_i64().unwrap();
+    let token = token_for(&env, &reader, SCOPES).await;
+    let secrets = [
+        parent["id"].as_str().unwrap(),
+        parent["key"].as_str().unwrap(),
+    ];
+    let first = format!("/v1/tickets/{id}/revisions/{}", child["revisionNo"]);
+    let last = format!("/v1/tickets/{id}/revisions/{revision}");
+    let reads = [
+        web_get(&env, &reader, &first).await,
+        web_get(&env, &reader, &last).await,
+        web_get(&env, &reader, &format!("/v1/tickets/{id}/activity")).await,
+        mcp_ok(
+            &env,
+            &token,
+            "ticket_revision_get",
+            json!({"ticketId": id, "revisionNo": revision}),
+        )
+        .await,
+        web_get(&env, &reader, &format!("{first}?include=snapshot")).await,
+        mcp_ok(
+            &env,
+            &token,
+            "ticket_revision_get",
+            json!({"ticketId": id, "revisionNo": child["revisionNo"], "include": "snapshot"}),
+        )
+        .await,
+    ];
+    assert_eq!(reads[4]["snapshot"]["parent"], json!({"hidden": true}));
+    assert_eq!(reads[5]["snapshot"]["parent"], json!({"hidden": true}));
+    for read in &reads {
+        let text = read.to_string();
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+    let parent_of = |read: &Value, list: &str| {
+        read[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|change| change["field"] == "parent")
+            .cloned()
+            .unwrap_or_else(|| panic!("no parent change in {read}"))
+    };
+    // Nor the Project it left, which the reader has no part in. The key it had there stays: it leads to the Ticket.
+    let activity = reads[2].to_string();
+    assert!(activity.contains("ticket.project_moved"), "{activity}");
+    assert!(!activity.contains(&source), "{activity}");
+    assert!(
+        activity.contains(child["key"].as_str().unwrap()),
+        "{activity}"
+    );
+    let owner = web_get(
+        &env,
+        &env.owner_cookie,
+        &format!("/v1/tickets/{id}/activity"),
+    )
+    .await
+    .to_string();
+    assert!(owner.contains(&source), "{owner}");
+    // Not null, which would read as "it had no parent".
+    for (read, list) in [
+        (&reads[0], "changesToCurrent"),
+        (&reads[1], "changesFromPrevious"),
+    ] {
+        assert_eq!(parent_of(read, list)["from"], "a ticket you cannot see");
+    }
+    // The owner reads the Source Project and is told the old key as before.
+    let text = web_get(&env, &env.owner_cookie, &last).await.to_string();
+    assert!(text.contains(secrets[1]), "{text}");
+}
+
+fn find_edge(dependencies: &Value, predecessor: &str) -> String {
+    ["blockedBy", "related"]
+        .iter()
+        .flat_map(|list| dependencies[list].as_array().unwrap())
+        .find(|edge| edge["ticket"]["id"] == predecessor)
+        .and_then(|edge| edge["id"].as_str())
+        .unwrap_or_else(|| panic!("no edge in {dependencies}"))
+        .to_owned()
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn activity_does_not_name_the_hidden_source_of_a_copy(pool: PgPool) {
+    let env = setup(pool).await;
+    set_policy(&env, true, false, false).await;
+    let source = new_project(&env, "Source").await;
+    let target = new_project(&env, "Target").await;
+    let reader = add_member(&env, "reader@penfii.test", "MEMBER").await;
+    grant(&env, &target, "reader@penfii.test", "VIEWER").await;
+    let original = web_create(
+        &env,
+        &source,
+        json!({"title": "Original", "hierarchyKind": "TASK"}),
+    )
+    .await;
+    let original = original["id"].as_str().unwrap();
+    let copied = rest(
+        &env,
+        "POST",
+        &format!("/v1/tickets/{original}/commands/copy"),
+        &env.owner_cookie,
+        Some("copy"),
+        Some(json!({"targetProjectId": target})),
+    )
+    .await;
+    assert!(copied.status.is_success(), "{:?}", copied.body);
+    let id = copied.body["ticket"]["id"]
+        .as_str()
+        .or(copied.body["id"].as_str());
+    let id = id.unwrap_or_else(|| panic!("{}", copied.body)).to_owned();
+    let token = token_for(&env, &reader, &format!("{SCOPES} plan:read")).await;
+    let ticket_path = format!("/v1/tickets/{id}/activity");
+    let project_path = format!("/v1/projects/{target}/activity");
+    let reads = [
+        web_get(&env, &reader, &ticket_path).await,
+        web_get(&env, &reader, &project_path).await,
+        mcp_ok(
+            &env,
+            &token,
+            "ticket_activity_list",
+            json!({"ticketId": id}),
+        )
+        .await,
+        mcp_ok(
+            &env,
+            &token,
+            "report_project_activity",
+            json!({"projectId": target}),
+        )
+        .await,
+    ];
+    for read in &reads {
+        let text = read.to_string();
+        assert!(text.contains("ticket.created"), "{text}");
+        assert!(!text.contains(original), "{text}");
+    }
+    let owner = web_get(&env, &env.owner_cookie, &ticket_path)
+        .await
+        .to_string();
+    assert!(owner.contains(original), "{owner}");
+}
+
+/// The options read the parent of a Subtask to say whether it may be reopened, and hold no lock while they do.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_transition_options_of_a_subtask_answer_with_a_live_and_an_archived_parent(
+    pool: PgPool,
+) {
+    let env = setup(pool).await;
+    set_policy(&env, true, false, false).await;
+    let project = new_project(&env, "Options").await;
+    let parent = web_create(
+        &env,
+        &project,
+        json!({"title": "Parent", "hierarchyKind": "TASK"}),
+    )
+    .await;
+    let child = web_create(
+        &env,
+        &project,
+        json!({"title": "Child", "hierarchyKind": "SUBTASK", "parentId": parent["id"]}),
+    )
+    .await;
+    let id = child["id"].as_str().unwrap();
+    let parent = parent["id"].as_str().unwrap();
+    let token = token_for(&env, &env.owner_cookie, SCOPES).await;
+    let path = format!("/v1/tickets/{id}/transitions");
+    for archived in [false, true] {
+        if archived {
+            sqlx::query(
+                "UPDATE penfii.tickets SET status_id = (SELECT id FROM penfii.workflow_statuses
+                     WHERE project_id = $1 AND category = 'DONE' LIMIT 1) WHERE project_id = $1",
+            )
+            .bind(Uuid::parse_str(&project).unwrap())
+            .execute(&env.pool)
+            .await
+            .unwrap();
+            let done = rest(
+                &env,
+                "POST",
+                &format!("/v1/tickets/{parent}/commands/archive"),
+                &env.owner_cookie,
+                Some("archive"),
+                None,
+            )
+            .await;
+            assert_eq!(done.status, StatusCode::NO_CONTENT, "{:?}", done.body);
+        }
+        let reads = [
+            web_get(&env, &env.owner_cookie, &path).await,
+            mcp_ok(
+                &env,
+                &token,
+                "ticket_transition_options",
+                json!({"ticketId": id}),
+            )
+            .await,
+        ];
+        for read in &reads {
+            let text = read.to_string();
+            assert_eq!(text.contains("parent_archived"), archived, "{text}");
+        }
+    }
+}
+
+/// PFI-349: an AI app of a person who has no part in the Project a Ticket came from is told that Project's state and
+/// labels by name, without their ids.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_stored_revision_of_another_project_has_no_ids_over_mcp(pool: PgPool) {
+    let env = setup(pool).await;
+    let source = new_project(&env, "Left behind").await;
+    let target = new_project(&env, "Arrived in").await;
+    let owner = token_for(&env, &env.owner_cookie, SCOPES).await;
+    let label = mcp_ok(
+        &env,
+        &owner,
+        "label_create",
+        json!({"projectId": source, "name": "urgent", "color": "#3366ff"}),
+    )
+    .await;
+    let label_id = label["id"].as_str().unwrap().to_owned();
+    let ticket = mcp_ok(
+        &env,
+        &owner,
+        "ticket_create",
+        json!({"projectId": source, "title": "Moving", "hierarchyKind": "TASK", "labelIds": [label_id]}),
+    )
+    .await;
+    let moved = rest(
+        &env,
+        "POST",
+        &format!("/v1/tickets/{}/commands/move-to-project", ticket["id"].as_str().unwrap()),
+        &env.owner_cookie,
+        Some("p349-mcp-move"),
+        Some(json!({"targetProjectId": target, "expectedRevision": ticket["revisionNo"], "assignee": "CLEAR",
+                    "labelMap": {label_id.clone(): null}})),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{:?}", moved.body);
+    let cookie = add_member(&env, "p349-viewer@penfii.test", "MEMBER").await;
+    grant(&env, &target, "p349-viewer@penfii.test", "VIEWER").await;
+    let viewer = token_for(&env, &cookie, SCOPES).await;
+
+    let read = mcp_ok(
+        &env,
+        &viewer,
+        "ticket_revision_get",
+        json!({"ticketId": ticket["id"], "revisionNo": 1, "include": "snapshot"}),
+    )
+    .await;
+    assert_eq!(
+        read["snapshot"]["labels"],
+        json!([{"name": "urgent"}]),
+        "{read}"
+    );
+    assert!(read["snapshot"]["status"].get("id").is_none(), "{read}");
+    let text = read.to_string();
+    assert!(
+        !text.contains(&label_id) && !text.contains(&source),
+        "{read}"
+    );
 }

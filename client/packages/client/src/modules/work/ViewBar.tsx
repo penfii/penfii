@@ -14,7 +14,7 @@ import { SORT_FIELDS, TABLE_COLUMNS, filterCount, groupsFor, layoutsFor, moveCol
 import { focusFirstOver } from '../../ui/countedInput'
 import { VIEW_NAME_MAX } from '../../ui/fieldLimits'
 
-export type ViewSaveError = 'nameTaken' | 'conflict' | 'forbidden' | 'generic' | null
+export type ViewSaveError = 'nameTaken' | 'conflict' | 'forbidden' | 'generic' | 'lost' | null
 
 /** The saved Views with the starred ones first (in Favorites order) and the rest after, in the order given. */
 export function favoriteViewsFirst(views: ProjectView[], favorites: FavoriteItem[]): ProjectView[] {
@@ -108,7 +108,7 @@ export function ViewBar({
   const count = filterCount(definition.filter)
   const groups = groupsFor(target, layout)
   const [error, setError] = useState<ViewSaveError>(null)
-  const errorKey = error ? (`view.error.${error}` as const) : null
+  const errorKey = error === 'lost' ? 'lost.done' : error ? (`view.error.${error}` as const) : null
 
   const row = useRef<HTMLDivElement>(null)
   const [scroll, setScroll] = useState({ back: false, forward: false })
@@ -140,6 +140,30 @@ export function ViewBar({
     return result === null
   }
 
+  const choices = (
+    <>
+      <Popover label={t('view.filter')} badge={count > 0 ? <span className="pop-count">{count}</span> : null}>
+        {() => <FilterPanel filter={definition.filter} labels={labels} labelGroups={labelGroups} members={members} types={types} planning={planning} channels={channels} projects={projects} onChange={(filter) => onChange({ ...definition, filter })} />}
+      </Popover>
+      {mobile ? (
+        <Popover label={t('view.sortGroup')} className="btn btn-secondary pop-trigger">
+          {() => (
+            <div className="filter-panel">
+              <div className="filter-panel-head"><strong>{t('view.sortGroup')}</strong></div>
+              <SortGroupControls definition={definition} groups={groups} labelGroups={target === 'PROJECT' ? labelGroups.filter((group) => layout !== 'BOARD' || group.selection === 'SINGLE') : []} onChange={onChange} />
+            </div>
+          )}
+        </Popover>
+      ) : (
+        <div className="view-inline-order">
+          <SortGroupControls definition={definition} groups={groups} labelGroups={target === 'PROJECT' ? labelGroups.filter((group) => layout !== 'BOARD' || group.selection === 'SINGLE') : []} onChange={onChange} />
+        </div>
+      )}
+      <Popover label={t('view.display')} align="end">
+        {() => <DisplayPanel definition={definition} layout={layout} wide={target !== 'PROJECT'} density={density} ownDisplay={ownDisplay} onResetDisplay={onResetDisplay} onChange={onChange} />}
+      </Popover>
+    </>
+  )
   return (
     <div className="view-bar">
       <div className={['view-bar-line', scroll.back ? 'can-back' : '', scroll.forward ? 'can-forward' : ''].filter(Boolean).join(' ')}>
@@ -191,26 +215,8 @@ export function ViewBar({
           placeholder={t('view.filter.text')}
           {...search}
         />
-        <Popover label={t('view.filter')} badge={count > 0 ? <span className="pop-count">{count}</span> : null}>
-          {() => <FilterPanel filter={definition.filter} labels={labels} labelGroups={labelGroups} members={members} types={types} planning={planning} channels={channels} projects={projects} onChange={(filter) => onChange({ ...definition, filter })} />}
-        </Popover>
-        {mobile ? (
-          <Popover label={t('view.sortGroup')} className="btn btn-secondary pop-trigger">
-            {() => (
-              <div className="filter-panel">
-                <div className="filter-panel-head"><strong>{t('view.sortGroup')}</strong></div>
-                <SortGroupControls definition={definition} groups={groups} labelGroups={target === 'PROJECT' ? labelGroups.filter((group) => layout !== 'BOARD' || group.selection === 'SINGLE') : []} onChange={onChange} />
-              </div>
-            )}
-          </Popover>
-        ) : (
-          <div className="view-inline-order">
-            <SortGroupControls definition={definition} groups={groups} labelGroups={target === 'PROJECT' ? labelGroups.filter((group) => layout !== 'BOARD' || group.selection === 'SINGLE') : []} onChange={onChange} />
-          </div>
-        )}
-        <Popover label={t('view.display')} align="end">
-          {() => <DisplayPanel definition={definition} layout={layout} wide={target !== 'PROJECT'} density={density} ownDisplay={ownDisplay} onResetDisplay={onResetDisplay} onChange={onChange} />}
-        </Popover>
+        {/* On a phone they stay together: beside the search when all fit, else on a line of their own. */}
+        {mobile ? <div className="view-choices">{choices}</div> : choices}
       </div>
       </div>
       {/* With a mouse, arrows say the row goes on and move it by most of its width; touch screens fade the edge instead. */}

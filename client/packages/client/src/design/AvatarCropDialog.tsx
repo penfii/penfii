@@ -82,8 +82,8 @@ export function AvatarCropDialog({
         <span>{t('profile.zoom')}</span>
         <input type="range" min={1} max={3} step={0.01} value={zoom} aria-label={t('profile.zoom')} onChange={(event) => setZoom(Number(event.target.value))} />
       </label>
-      {failed ? <p className="board-error" role="alert">{t('profile.photoError')}</p> : null}
       <div className="dialog-actions">
+        {failed ? <p className="board-error" role="alert">{t('profile.photoError')}</p> : null}
         <Button type="button" variant="ghost" onClick={onCancel}>{t('profile.cropCancel')}</Button>
         <Button type="button" disabled={!natural || busy} onClick={() => void confirm()}>{t('profile.cropSave')}</Button>
       </div>

@@ -10,6 +10,7 @@ import { queryKeys } from '../../data/queryKeys'
 import { queries } from '../../data/queries'
 import { useReauth } from './reauth'
 import { Button } from '../../design/ui'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const FLAGS: { key: keyof McpPolicyInput; label: MessageKey }[] = [
   { key: 'mcpEnabled', label: 'mcpPolicy.enabled' },
@@ -74,7 +75,7 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
       queryClient.setQueryData(queryKeys.mcpPolicy(workspaceId), updated)
     } catch (cause) {
       if (!isApiError(cause) || cause.code !== 'version_conflict') {
-        setError(t('error.generic'))
+        setError(t(noAnswer(cause) ? 'lost.done' : 'error.generic'))
         return
       }
       // Keep the checkboxes, on top of the policy that is stored now: saving again is then a deliberate replacement.

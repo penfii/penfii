@@ -12,6 +12,7 @@ import { mergeUnits, useVersionedDraft } from '../app/useVersionedDraft'
 import { useSession } from '../modules/identity/useSession'
 import { AccessEnded } from '../ui/AccessEnded'
 import { errorText } from '../ui/errorText'
+import { noAnswer } from '../ui/lostAnswer'
 import { focusFirstOver } from '../ui/countedInput'
 import { STATUS_EMOJI_MAX, STATUS_TEXT_MAX } from '../ui/fieldLimits'
 import { LABEL_MAX } from '../ui/labelRule'
@@ -140,7 +141,7 @@ export function StatusDialog({
           }).then(async () => {
             await queryClient.invalidateQueries({ queryKey: queryKeys.me })
             onClose()
-          }).catch((caught: unknown) => setError(errorText(caught, t('error.generic'), t('error.dbUnavailable'))))
+          }).catch((caught: unknown) => setError(noAnswer(caught) ? t('lost.done') : errorText(caught, t('error.generic'), t('error.dbUnavailable'))))
         }}
       >
         <Field label={t('profile.status')} limit={{ value: emoji, max: STATUS_EMOJI_MAX }}>
@@ -196,7 +197,10 @@ export function WorkspaceCreate({ buttonClassName }: { buttonClassName?: string 
               await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces })
               setOpen(false)
               void navigate(`/w/${created.id}`)
-            }).catch((caught: unknown) => setError(errorText(caught, t('error.generic'), t('error.dbUnavailable'))))
+            }).catch((caught: unknown) => {
+              if (noAnswer(caught)) void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces })
+              setError(noAnswer(caught) ? t('lost.check') : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+            })
           }}
         >
           <Field label={t('workspaces.name')} limit={{ value: name, max: LABEL_MAX }}>

@@ -17,13 +17,15 @@
 //! Projects' own Tickets and files (only a link to the deleted work goes), a file that something else still names, and the
 //! audit log. The Project's ticket prefix is retired for good (`retired_project_prefixes`).
 //!
-//! **How.** One transaction: the gate of the Workspace's permissions (shared), the Project's exclusive write lock, the row
-//! lock, then the checks, then the deletes, then the audit entry and the events. A restore, an archive or another purge of
+//! **How.** One transaction: the gate of the Workspace's permissions (shared), the Project's exclusive write lock and row
+//! lock together with the locks of the other Projects that lose rows with it (`lock_all`), then the checks, then the
+//! deletes, then the audit entry and the events. Each of those other Projects gives up one change number (its
+//! `change_floor`), so whoever follows its changes reads it again and no number is used twice. A restore, an archive or another purge of
 //! the same item waits on the row lock and then finds what the winner left (a restored Project is no longer in the trash and
 //! the purge is refused; a purged one is gone and the restore says so). Nothing is half deleted: a failure rolls everything
 //! back and the item stays in the trash. The files' objects are removed after the commit by the storage consumer, from the
 //! `storage.file_delete` events written in the same transaction. The write guard of the Project (migration 0009) lets the
-//! deleting transaction through for the one Project it names (migration 0010).
+//! deleting transaction through for the one Project it names (migration 0010); the others are named one after the other.
 //!
 //! A table that holds a foreign key into what is deleted and is not handled below makes the final `DELETE` fail, and the
 //! whole purge is rolled back: it can never leave a dangling row. A test (`space_purge::every_table_below_a_project_is_handled`)
@@ -38,6 +40,8 @@ pub use impact::impact;
 pub(crate) use purge::erase_restored;
 pub use purge::purge;
 pub use sweep::{SpaceSweep, set_trash_settings, spawn_space_sweeper, sweep, trash_settings};
+
+use std::collections::BTreeSet;
 
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
@@ -113,6 +117,89 @@ impl ProjectRow {
             ticket_prefix: row.try_get("ticket_prefix")?,
             marks: Marks::of_project(row)?,
         })
+    }
+}
+
+/// The Project that is deleted, locked, and the other Projects whose rows go with its Tickets, locked with it.
+struct Locked {
+    project: ProjectRow,
+    others: Vec<Uuid>,
+}
+
+/// The other Projects that hold something of this Project's Tickets: changes in their feed, Mirrors, pins, links.
+async fn other_projects(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<BTreeSet<Uuid>, CoreError> {
+    let found: Vec<Uuid> = sqlx::query_scalar(
+        "WITH gone AS (SELECT id FROM penfii.tickets WHERE project_id = $1)
+         SELECT project_id FROM (
+             SELECT c.project_id FROM penfii.project_ticket_changes c JOIN gone ON gone.id = c.ticket_id
+             UNION SELECT m.project_id FROM penfii.ticket_mirrors m JOIN gone ON gone.id = m.ticket_id
+             UNION SELECT p.project_id FROM penfii.project_pins p JOIN gone ON gone.id = p.ticket_id
+             UNION SELECT d.project_id FROM penfii.ticket_dependencies d JOIN gone ON gone.id IN (d.predecessor_id, d.successor_id)
+             UNION SELECT w.project_id FROM penfii.dependency_waiver_history w JOIN gone ON gone.id IN (w.predecessor_id, w.successor_id)
+         ) held WHERE project_id <> $1",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(found.into_iter().collect())
+}
+
+/// Locks everything a deletion of the Project changes before it changes anything: the Project itself (its writers, then
+/// its row) and the other Projects that lose rows with its Tickets, in the order of their ids like a move, then its
+/// Tickets. A command on a Mirror holds only the Project it is placed in and then touches rows of the Ticket: locked
+/// late, the two could each wait for the other. Something that was being placed while this looked is found when it looks
+/// again with the Tickets held; the locks are then given back and taken again with that Project in its place.
+/// `None`: the Project is gone, or somebody holds it and `skip_locked` is set.
+async fn lock_all(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    skip_locked: bool,
+) -> Result<Option<Locked>, CoreError> {
+    let mut others = other_projects(conn, project_id).await?;
+    loop {
+        // A savepoint: rolling it back gives the locks back.
+        let mut attempt = sqlx::Connection::begin(&mut *conn).await?;
+        let mut project = None;
+        for id in others
+            .iter()
+            .copied()
+            .chain([project_id])
+            .collect::<BTreeSet<_>>()
+        {
+            if id == project_id {
+                space_lifecycle::lock_project_writes(&mut attempt, id).await?;
+                project = lock_project(&mut attempt, id, skip_locked).await?;
+                if project.is_none() {
+                    attempt.rollback().await?;
+                    return Ok(None);
+                }
+            } else {
+                // As `planning::lock_project`, for a Project that may be gone by now.
+                crate::locks::project_shared(&mut attempt, id).await?;
+                sqlx::query("SELECT id FROM penfii.projects WHERE id = $1 FOR NO KEY UPDATE")
+                    .bind(id)
+                    .execute(&mut *attempt)
+                    .await?;
+            }
+        }
+        // Whoever still writes a row about one of these Tickets commits first, and nobody starts.
+        sqlx::query("SELECT id FROM penfii.tickets WHERE project_id = $1 ORDER BY id FOR UPDATE")
+            .bind(project_id)
+            .execute(&mut *attempt)
+            .await?;
+        let found = other_projects(&mut attempt, project_id).await?;
+        if found.is_subset(&others) {
+            attempt.commit().await?;
+            return Ok(project.map(|project| Locked {
+                project,
+                others: found.into_iter().collect(),
+            }));
+        }
+        attempt.rollback().await?;
+        others.extend(found);
     }
 }
 

@@ -130,11 +130,8 @@ test('a Board ends as the server has it when its notices are repeated and reorde
   await page.goto(`/w/${workspaceId}/projects/${project.id}/work`)
   await expect(page.getByText('as created')).toBeVisible()
   await board.subscribed()
-  // The first `project.ready` has the page read once more. That read is over before anything changes, so that what the
-  // page shows at the end comes from the notices.
-  const readAgain = page.waitForResponse((response) => response.url().endsWith(`/v1/projects/${project.id}/board`))
+  // The first `project.ready` reads no Board again (PFI-325): what the page shows at the end comes from the notices.
   board.release()
-  await (await readAgain).finished()
   board.hold()
   let revision = ticket.revisionNo
   for (const title of ['renamed once', 'renamed twice']) {

@@ -320,7 +320,6 @@ function TransitionDialog({ prompt, onDone }: { prompt: Prompt; onDone: (outcome
             </Suspense>
           </div>
         ) : null}
-        {message ? <p className="form-error" role="alert">{message}</p> : null}
         {failures.length > 0 ? (
           <ul className="transition-failures" aria-label={t('transition.failed.title')}>
             {failures.map((failure, index) => (
@@ -329,6 +328,7 @@ function TransitionDialog({ prompt, onDone }: { prompt: Prompt; onDone: (outcome
           </ul>
         ) : null}
         <div className="dialog-actions">
+          {message ? <p className="form-error" role="alert">{message}</p> : null}
           <Button type="button" variant="secondary" onClick={cancel} disabled={busy}>{t('transition.cancel')}</Button>
           <Button type="submit" disabled={busy || !ready} aria-disabled={busy || !ready}>{busy ? t('transition.submitting') : t('transition.submit')}</Button>
         </div>

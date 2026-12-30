@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import type { MessageKey } from '../../../i18n/messages'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
@@ -27,6 +27,7 @@ export function shownAfterPlanning(projectId: string) {
     queryKeys.projectBoard(projectId),
     queryKeys.all.sprintResults,
     queryKeys.all.sprintReport,
+    queryKeys.all.sprintPreview,
     queryKeys.projectVelocity(projectId),
     queryKeys.projectStatusSummary(projectId),
     queryKeys.projectViews(projectId),
@@ -97,7 +98,7 @@ export function StateRefusals({ refusals }: { refusals: Map<string, { key: strin
   return (
     <div role="alert" className="planning-refusals">
       {[...refusals.entries()].map(([id, refusal]) => (
-        <p key={id} className="board-error" data-ticket={id}>{t('planning.stateRefused', { key: refusal.key, reason: t(refusal.reason) })}</p>
+        <p key={id} className="board-error" data-ticket={id}>{refusal.reason === 'lost.done' ? `${refusal.key}: ${t(refusal.reason)}` : t('planning.stateRefused', { key: refusal.key, reason: t(refusal.reason) })}</p>
       ))}
     </div>
   )
@@ -112,18 +113,5 @@ export function labelSet(t: ReturnType<typeof useI18n>['t']) {
     category: (value: 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'CANCELED') => t(`work.category.${value}`),
     noMilestone: t('view.group.noMilestone'),
     noLabel: t('view.group.noLabel'),
-  }
-}
-
-/**
- * The Idempotency-Key of a create form: a retry of the same content reuses it, so a request whose answer was lost does not
- * create twice (PFI-215); changed content is a new request. The dialog closes on success, which forgets the key.
- */
-export function useRetryKey(): (body: object) => string {
-  const sent = useRef<{ signature: string; key: string } | null>(null)
-  return (body) => {
-    const signature = JSON.stringify(body)
-    if (sent.current?.signature !== signature) sent.current = { signature, key: newIdempotencyKey() }
-    return sent.current.key
   }
 }

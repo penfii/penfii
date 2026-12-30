@@ -16,6 +16,7 @@ import { mergeUnits, useVersionedDraft, type Versioned } from '../../app/useVers
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const DEFAULT_SCHEDULE = { days: [0, 1, 2, 3, 4], start: '22:00', end: '07:00' }
 
@@ -75,7 +76,7 @@ export function NotificationSettings() {
       setMessage(t('notify.saved'))
     } catch (error) {
       if (isVersionConflict(error)) form.conflict()
-      else setMessage(t('notify.error'))
+      else setMessage(t(noAnswer(error) ? 'lost.save' : 'notify.error'))
     } finally {
       setSaving(false)
     }

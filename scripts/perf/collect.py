@@ -3,7 +3,7 @@
 
   python3 -I scripts/perf/collect.py --run RUN_DIR [--every 30]    # until SIGTERM or Ctrl-C; --once for one sample
 
-Reads only: docker stats/inspect, the open descriptors of core-api, SELECTs in PostgreSQL, the size of the MinIO
+Reads only: docker stats/inspect, the open descriptors of core-api, its /metrics as `api.<name>[.<label value>...]`, SELECTs in PostgreSQL, the size of the MinIO
 data directory and of the search indices.
 """
 import argparse
@@ -12,6 +12,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -55,6 +56,17 @@ def containers(project):
     return {name: found[name] for name in SERVICES if name in found}
 
 
+def metrics_of(page):
+    """{api.<name>.<label values>: value} of a /metrics page."""
+    out = {}
+    for line in page.splitlines():
+        found = re.fullmatch(r'penfii_(\w+?)(?:\{(.*)\})? ([\d.e+-]+)', line)
+        if found and found[1] != 'build_info':
+            words = re.findall(r'="([^"]*)"', found[2] or '')
+            out['.'.join(['api', found[1], *words])] = found[3]
+    return out
+
+
 def sample(project):
     """{metric: value}; a part that cannot be read now (a service stopped by a fault) is left out."""
     ids = containers(project)
@@ -75,9 +87,14 @@ def sample(project):
         out[f'restarts.{name}'] = found['RestartCount']
         out[f'oom.{name}'] = int(found['State']['OOMKilled'])
     if 'core-api' in ids:
-        listed = run('docker', 'exec', ids['core-api'], 'sh', '-c', 'ls /proc/1/fd').split()
+        # Up to v0.8.0 they are the server's own user's. Since then it cannot be dumped, and the kernel gives them to root;
+        # without capabilities neither user may read the other's.
+        listed = next(filter(None, (run('docker', 'exec', *user, ids['core-api'], 'sh', '-c', 'ls /proc/1/fd').split()
+                                    for user in ((), ('--user', '0')))), [])
         if listed:
             out['fds.core-api'] = len(listed)
+    if 'web' in ids:
+        out.update(metrics_of(run('docker', 'exec', ids['web'], 'wget', '-qO-', 'http://core-api:9090/metrics')))
     if 'postgres' in ids:
         runtime = 'penfii_app'
         rows = run('docker', 'exec', '-i', ids['postgres'], 'psql', '-U', 'penfii', '-d', 'penfii', '-qAt', '-F', '\t',
@@ -96,9 +113,15 @@ def sample(project):
 
 
 def append(path, project):
+    """One sample. A sample that fails (docker does not answer in time) is a gap, not the end of a run of hours."""
     now = int(time.time())
+    try:
+        found = sample(project)
+    except Exception as error:  # noqa: BLE001 - said, and the next sample is taken
+        print(f'sample at {now} failed: {error!r}', file=sys.stderr, flush=True)
+        return
     with open(path, 'a') as handle:
-        for metric, value in sample(project).items():
+        for metric, value in found.items():
             handle.write(f'{now},{metric},{value}\n')
 
 

@@ -28,6 +28,8 @@ enum Answer {
     Forbidden,
     /// The Project is archived (REST 409, MCP `project_archived`).
     Archived,
+    /// The Project is in the trash (REST 409, MCP `project_trashed`).
+    Trashed,
     /// The page named as the parent cannot take pages (REST 422, MCP `doc_parent_invalid`).
     Parent,
     /// A trashed Project named as a page's Project is unknown (REST 400 `validation`, MCP `invalid_arguments`).
@@ -41,6 +43,7 @@ impl Answer {
         match self {
             Answer::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             Answer::Archived => (StatusCode::CONFLICT, "project_archived"),
+            Answer::Trashed => (StatusCode::CONFLICT, "project_trashed"),
             Answer::Parent => (StatusCode::UNPROCESSABLE_ENTITY, "doc_parent_invalid"),
             Answer::Unknown => (StatusCode::BAD_REQUEST, "validation"),
             Answer::NotFound => (StatusCode::NOT_FOUND, "not_found"),
@@ -51,6 +54,7 @@ impl Answer {
         match self {
             Answer::Forbidden => "forbidden",
             Answer::Archived => "project_archived",
+            Answer::Trashed => "project_trashed",
             Answer::Parent => "doc_parent_invalid",
             Answer::Unknown => "invalid_arguments",
             Answer::NotFound => "not_found",
@@ -167,9 +171,11 @@ impl World {
     /// The writes and what they are answered with while the Project is closed. The pages are the owner's, so they stay
     /// readable for them in the trash too: only what names the Project itself is answered differently there.
     fn writes(&self, p: &Pages, kind: Kind, trashed_project: bool) -> Vec<Write> {
-        use Answer::{Archived, Forbidden, NotFound, Parent, Unknown};
+        use Answer::{Archived, Forbidden, NotFound, Parent, Trashed, Unknown};
         let filed = if trashed_project { Unknown } else { Archived };
         let shared = if trashed_project { NotFound } else { Archived };
+        // A comment, and a restore or an erase of a page in the trash, is refused with the reason that holds (PFI-299).
+        let closed = if trashed_project { Trashed } else { Archived };
         let Pages {
             project,
             page,
@@ -297,7 +303,7 @@ impl World {
                     "doc_comment_create",
                     json!({"docId": page, "body": markdown("late")}),
                 )),
-                Archived,
+                closed,
             ),
             w(
                 "edit a comment",
@@ -308,7 +314,7 @@ impl World {
                     "doc_comment_edit",
                     json!({"docId": page, "commentId": comment, "body": markdown("edited")}),
                 )),
-                Archived,
+                closed,
             ),
             w(
                 "delete a comment",
@@ -319,7 +325,7 @@ impl World {
                     "doc_comment_delete",
                     json!({"docId": page, "commentId": comment}),
                 )),
-                Archived,
+                closed,
             ),
             w(
                 "attach a file",
@@ -408,7 +414,7 @@ impl World {
                 format!("/v1/docs/{trashed}/restore"),
                 None,
                 Some(("doc_restore", json!({"docId": trashed}))),
-                Archived,
+                closed,
             ),
             w(
                 "preview the erase",
@@ -416,7 +422,7 @@ impl World {
                 format!("/v1/docs/{trashed}/purge-preview"),
                 None,
                 None,
-                Archived,
+                closed,
             ),
             w(
                 "erase for good",
@@ -424,7 +430,7 @@ impl World {
                 format!("/v1/docs/{trashed}/purge"),
                 None,
                 None,
-                Archived,
+                closed,
             ),
         ]
     }

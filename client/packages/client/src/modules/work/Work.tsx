@@ -18,7 +18,7 @@ import { moveErrorKey } from './moveErrors'
 import { useTransitionFlow } from './transition'
 import { useProjectLive } from './live'
 import { useTicketPanel } from './panelParam'
-import { refreshTicket } from './refresh'
+import { refreshTicketCard } from './boardCards'
 import { TableLayout } from './TableLayout'
 import { MirrorRows } from './MirrorRows'
 import { placementForStep } from './boardMoves'
@@ -184,7 +184,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
         next.delete(ticket.id)
         return next
       })
-      await refreshTicket(queryClient, ticket.id, projectId)
+      await refreshTicketCard(queryClient, ticket.id, projectId)
     }
   }
 
@@ -203,7 +203,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
         next.delete(ticket.id)
         return next
       })
-      await refreshTicket(queryClient, ticket.id, projectId)
+      await refreshTicketCard(queryClient, ticket.id, projectId)
     }
   }
 
@@ -290,7 +290,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
       />
       <div className="board-toolbar">
         {!data.canEdit && !archivedProject ? <p className="board-note" role="note">{t('work.board.readOnly')}</p> : <span />}
-        {shown !== total ? <small className="field-hint">{t('view.filter.result', { shown: shown, total: total })}</small> : null}
+        {shown !== total ? <small className="field-hint">{t(layout === 'BOARD' && data.columns.some((column) => (column.mirrors?.length ?? 0) > 0) ? 'view.filter.result.mirrors' : 'view.filter.result', { shown: shown, total: total })}</small> : null}
         {layout === 'TABLE' && labelGroup?.selection === 'MULTIPLE' ? <small className="field-hint">{t('labelGroups.view.overlap')}</small> : null}
         {data.canEdit && layout !== 'BOARD' ? <Button type="button" variant="secondary" onClick={() => openCreate({ projectId })}>{t('work.addTicket')}</Button> : null}
         <Button type="button" variant="ghost" aria-pressed={showArchive} onClick={() => setShowArchive((on) => !on)}>{t('archive.open')}</Button>
@@ -476,7 +476,7 @@ function WideWork({
         next.delete(ticket.id)
         return next
       })
-      await refreshTicket(queryClient, ticket.id, ticket.projectId)
+      await refreshTicketCard(queryClient, ticket.id, ticket.projectId)
     }
   }
 

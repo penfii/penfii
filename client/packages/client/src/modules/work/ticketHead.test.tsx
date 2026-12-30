@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
@@ -146,7 +147,7 @@ describe('ticket panel header', () => {
   it('does not show Previous / Next on a phone', async () => {
     setViewport(PHONE)
     mount()
-    await screen.findByRole('button', { name: 'Save' })
+    await screen.findByRole('button', { name: 'Favorite or save for later' })
     expect(screen.queryByRole('group', { name: 'Neighbouring tickets' })).toBeNull()
     expect(screen.queryByRole('button', { name: /^(Previous|Next) / })).toBeNull()
   })
@@ -168,7 +169,7 @@ describe('ticket panel header', () => {
   })
 
   it('keeps a failed Watch change on screen until dismissed', async () => {
-    api.watch.mockRejectedValue(new Error('no'))
+    api.watch.mockRejectedValue(new ApiError(403, 'forbidden', 'x'))
     mount()
     const button = await screen.findByRole('button', { name: 'Watch: get ordinary updates for this item' })
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false))

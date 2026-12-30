@@ -29,11 +29,15 @@ docker compose run --rm admin-cli --help
 | `scrub-erased [--apply] [--json]` | Count, and with `--apply` remove, the copies of erased content that earlier releases left behind. See [Deleted and erased content](#deleted-and-erased-content) |
 | `erasures export` | Print what has been erased for good, as ids only, to keep apart from the backups |
 | `erasures apply FILE [--apply] [--json]` | After a restore, erase the listed things again |
+| `after-restore [--apply]` | After a restore, with core-api stopped: [move change numbers and revisions on](#numbers-after-a-restore), so that none from before the restore is given again (`restore.sh` does it). Without `--apply` it only counts |
 | `end-sessions [--apply]` | After a restore, end every web session and its Push subscription, so that everybody signs in again and turns Push on again in each browser (`restore.sh` does it). Connected apps, passwords and members are not touched. Without `--apply` it only counts |
+| `backup-record --ok\|--failed [--verified] [--offsite ok\|failed\|none]` | [Tell `doctor` about a backup another tool made](self-hosting.md#backups-made-by-another-tool) |
 | `doctor [--json] [--timeout-seconds N]` | [Check everything](#doctor) and say what to do; reads only |
+| `search-verify [--kind] [--repair]` | [Compare the search index with PostgreSQL document by document](#comparing-the-index-document-by-document); changes the index only with `--repair` |
 | `search-status`, `search-reindex [--kind]` | Inspect or rebuild the search index. `search-status` exits with an error when something could not be read |
 | `files-verify [--grace-hours N] [--json] [--list FILE\|-]` | [Compare the object store with PostgreSQL](#object-storage-and-postgresql); reports only |
 | `storage-report [--json]` | [What the database and the files take](#storage-and-retention); reads only |
+| `automation-missing-steps` | How many finished automation runs lack some of their steps (releases up to 0.7.2 could leave such runs after an interruption); reads only, nothing is run again |
 | `events-dead`, `events-retry [--consumer \| --event \| --all]` | Inspect or retry event deliveries that were given up on |
 
 ### Two-step verification and backups
@@ -93,14 +97,71 @@ docker compose run --rm --no-deps admin-cli doctor
 | Reminders, scheduled Sprint archives, automation runs or the outbox more than 10 minutes late | `background` warn | `docker compose logs core-api`; restart it if a worker is stuck |
 | `PENFII_PUBLIC_URL` is not an origin | `config` warn | Fix `.env` |
 | No backup recorded, the last successful one older than `PENFII_BACKUP_MAX_AGE_HOURS` (48), or its off-site step failed | `backup` warn | [Schedule backups](self-hosting.md#schedule-backups). A new installation warns until its first backup |
-| The last backup run failed | `backup` fail | Read the output of `scripts/backup-run.sh`, then run it again |
+| The last successful backup another tool reported was not verified | `backup` warn | Check the backup, then [report it again](self-hosting.md#backups-made-by-another-tool) with `--verified` |
+| The last backup run failed | `backup` fail | Read the output of the backup (`scripts/backup-run.sh`, or the other tool), then run it again |
 | The last `files-verify` found missing or wrong-sized files | `files` fail (warn for orphans only) | [Object storage and PostgreSQL](#object-storage-and-postgresql) |
 
-`backup` reads what `scripts/backup-run.sh` recorded (a `backup.sh` run by hand records nothing), with the time of the last rehearsal; `files` says `SKIP` until `files-verify` has run once.
+`backup` reads what `scripts/backup-run.sh` or [`backup-record`](self-hosting.md#backups-made-by-another-tool) recorded (a `backup.sh` run by hand records nothing by itself), with the time of the last rehearsal; `files` says `SKIP` until `files-verify` has run once.
 
 ### Operator port
 
-core-api listens on `PENFII_OPS_BIND` (`0.0.0.0:9090` in the Compose files, off when unset) with `GET /status` (version, open live sockets, database pool, failed mail and push sends, seconds since a write was refused as full by the object store or the database) and `GET /metrics` (the same as Prometheus text, plus dead and oldest waiting deliveries, prefix `penfii_`). It has **no authentication**: do not publish the port (`ports:`) and do not proxy it. The web container does not forward it, and `/readyz` shows nothing of it.
+core-api listens on `PENFII_OPS_BIND` (`0.0.0.0:9090` in the Compose files, off when unset) with `GET /status` (version, open live sockets, database pool, failed mail and push sends, seconds since a write was refused as full by the object store or the database) and `GET /metrics` ([Metrics](#metrics)). It has **no authentication**: do not publish the port (`ports:`) and do not proxy it. The web container does not forward it, and `/readyz` shows nothing of it.
+
+### Metrics
+
+`GET /metrics` on the operator port is Prometheus text (version 0.0.4). Penfii brings no monitoring system; read the page by hand with `docker compose exec web wget -qO- http://core-api:9090/metrics`, or let your own Prometheus, attached to the `frontend` network, collect it every 10 seconds or less often. Reading it asks the database nothing. Counters begin at 0 when core-api starts. A label is always one of the words below: no id, name, address or search text is on the page. It stays below 400 series and 32 KB.
+
+All names begin with `penfii_`:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `build_info`, `start_time_seconds` | `version` on the first | What runs, and since when |
+| `http_requests_total` | `group`, `class` (`2xx`, `3xx`, `4xx`, `429`, `5xx`) | Answered requests. `group` is the area of the API: `work` (Projects, Tickets, Sprints, automation), `docs`, `chat`, `files`, `search`, `account` (signing in, the Inbox and what a person keeps for themselves), `admin` (the Workspace, its people and settings), `mcp`, `oauth`, `ws`, `other` |
+| `http_request_duration_seconds` | `group` | Histogram, 0.01 to 10 s, to the head of the answer. Live sockets and streams of events are not in it |
+| `db_pool_size`, `db_pool_idle`, `db_pool_max` | | The connection pool |
+| `db_pool_probe_seconds` | | Histogram: every 10 s, how long it took to get a connection |
+| `db_lock_waiting` | | At the same moment, how many connections of core-api's role wait for a lock. Absent when it could not be read |
+| `db_errors_total` | `kind` (`pool_timeout`, `lock_not_available`, `deadlock`, `statement_timeout`, `connection`, `storage_full`) | Errors of PostgreSQL and of the pool |
+| `deliveries_due`, `delivery_oldest_waiting_seconds` | `consumer` (`watch`, `inbox`, `team_live`, `automation`, `doc_live`, `work_live`, `storage`, `search`) | Deliveries that are due and not done, and how long the oldest has waited |
+| `deliveries_done_total`, `delivery_failures_total` | `consumer` | Deliveries done, and attempts that failed. One given back because the search service cannot be reached is no failure: it stays due |
+| `dead_deliveries`, `oldest_waiting_delivery_seconds` | | Deliveries given up, and the longest wait of all consumers |
+| `outbox_undispatched`, `outbox_oldest_seconds` | | Events that are due and not yet handed to the consumers |
+| `search_index_difference` | `kind` | Entries PostgreSQL has and the index lacks (below 0: too many in the index), compared every 10 minutes. Absent while changes are on their way to the index |
+| `open_sockets` | | Live sockets open now |
+| `ws_opened_total`, `ws_lagged_total` | `kind` (`conversation`, `project`, `user`, `doc`) | Sockets opened, and how often one fell behind and had to be told to read again |
+| `mcp_calls_total` | `outcome` (`ok`, `denied`, `rate_limited`, `conflict`, `error`) | Tool calls and resource reads. Each call with its tool is in the call record |
+| `request_turns_waited_total`, `request_turns_refused_total` | `surface` (`web`, `mcp`) | Requests that did not get one of their person's turns (`PENFII_HTTP_USER_CONCURRENCY`) at once, and those of them that got none and were answered 429. A script that uses a web session counts as `web` |
+| `request_turns_wait_seconds` | `surface` | Histogram of those waits |
+| `request_turns_web_waited_behind_mcp_total` | | Web requests that began to wait while an AI app held a turn of the same person |
+| `mail_send_failures_total`, `push_send_failures_total` | | Mail and Push that could not be sent |
+| `storage_full_seconds_ago`, `database_full_seconds_ago` | | Since a write was last refused as full. Absent when none was |
+| `backup_age_seconds` | | Since the last recorded backup that succeeded. Absent when none is recorded |
+
+What is read from the database (deliveries, outbox, backup) is as of the last pass, once a minute.
+
+| What you see | Look at |
+|---|---|
+| Everything is slow | `db_pool_probe_seconds`, `db_lock_waiting`, `db_errors_total` |
+| One area is slow | `http_request_duration_seconds` of its `group`; the request log has the single routes |
+| Notifications or automation rules are late | `deliveries_due`, `delivery_oldest_waiting_seconds` and `deliveries_done_total` of `inbox` or `automation`, `outbox_oldest_seconds` |
+| Search is out of date | `delivery_oldest_waiting_seconds{consumer="search"}`, `search_index_difference` |
+| Screens do not update | `ws_lagged_total`, `ws_opened_total` (rising fast: connections break and are made again) |
+| 429 | `request_turns_refused_total`, `request_turns_web_waited_behind_mcp_total`, `mcp_calls_total{outcome="rate_limited"}` |
+| 503 or 507 | `db_errors_total`, `storage_full_seconds_ago`, `database_full_seconds_ago`, `admin-cli doctor` |
+| Backups stopped | `backup_age_seconds` |
+
+Examples of alerts, to be fitted to your installation:
+
+```promql
+sum(rate(penfii_http_requests_total{class="5xx"}[5m])) > 0.1
+histogram_quantile(0.95, sum by (le) (rate(penfii_http_request_duration_seconds_bucket{group="work"}[5m]))) > 1
+increase(penfii_db_errors_total{kind="pool_timeout"}[5m]) > 0
+max(penfii_delivery_oldest_waiting_seconds) > 300 or penfii_dead_deliveries > 0
+increase(penfii_request_turns_refused_total[10m]) > 0
+penfii_backup_age_seconds > 129600 or absent(penfii_backup_age_seconds)
+```
+
+To see which statement waits, turn on `log_lock_waits` or `pg_stat_statements` in PostgreSQL with a Compose override for as long as you look.
 
 ### Collation
 
@@ -150,7 +211,25 @@ Penfii has no quota for a Workspace or a person, and removes nothing to make roo
 
   (`penfii` is the Compose project name; change it if yours differs.)
 
-When the object store or PostgreSQL has no room, a save answers `507 storage_full`: nothing retries by itself, and the person is asked to tell an administrator. An object store that does not answer is `503 storage_unavailable`. A full disk under PostgreSQL's write-ahead log stops the database, which shows as `503 db_unavailable` rather than 507.
+When the object store or PostgreSQL has no room, a save answers `507 storage_full`: nothing retries by itself, and the person is asked to tell an administrator. With the database's data files full (tried on a volume of limited size), sending a message and creating a Ticket answered `507` while reading, signing in, search and `/readyz` went on, `doctor` warned under `database` once a write had been refused, writes were accepted again as soon as there was room, with nothing restarted, and every message that had been accepted was still there. An object store that does not answer is `503 storage_unavailable`. A full disk under PostgreSQL's write-ahead log stops the database, which shows as `503 db_unavailable` rather than 507.
+
+### Expected times and downtime
+
+Measured values, to size a window with; they are no promise. A blank was not measured. Times grow with the data and with the disk.
+
+| Installation | Writes paused by `backup.sh --pause` | Restore | `search-reindex` | Upgrade from v0.7.2 | Going back | Free disk needed |
+|---|---|---|---|---|---|---|
+| 67 MB database | 9 s | | | | | |
+| 586 MB database, 181 MB of it indexes, 100,000 messages | | | | 42 s from `down` to healthy; the data directory did not grow measurably | | at least twice the indexes plus the database dump ([upgrade](self-hosting.md#going-back)) |
+| 915 MB database, 1,514 files (360 MB) | 20 to 33 s | 10 to 14 s (database only) | 25 s | | | |
+| 1,000 small files, hardly any database | under 25 s (the whole scheduled run) | | | | | |
+| 10,000 small files, hardly any database | about 160 s (the whole scheduled run) | | | | | |
+| 1.7 GB database volume (100,000 messages, 10,000 Tickets) | | | | 20 s from `up` to healthy; the database volume never grew beyond its size before the upgrade, the search volume went from 28 to 160 MB | | about 3.3 GB for the new images, besides the row above |
+| 2.6 GB database (1.1 million messages) and 1,600 files (7.8 GB) | 219 s | 118 s, then 555 s to compare everything and build the search index | 679 s | | 758 s with `restore.sh`, the search index included | the backup took 8.7 GB |
+
+- The pause reads every referenced file once through the object store, one after another, to record its hash: about 15 ms a file on top of the time its bytes take. Many files make a long pause even when they are small.
+- `files-verify` reads no content: 2 s for 10,000 objects and 3 s for 100,000. It does not pause anything.
+- The rows were measured on one 32-thread x86-64 machine with an NVMe disk, on different releases (v0.5.4 to v0.9.0 development), with other work running on it for the file counts and the last two rows. The messages of the last row are random characters, which makes the search index much larger and slower to build than ordinary text does.
 
 ### What is kept, and for how long
 
@@ -160,6 +239,7 @@ Everything below also stays in **backups** until you delete them. The Compose fi
 |---|---|---|---|
 | Messages | For ever. Deleting empties the text; **earlier versions stay**. Attached files nothing else uses are removed | Author or admin; no restore. Gone only when the channel or Project is erased | Steadily |
 | Docs and versions | For ever; versions are not thinned | An admin restores from the trash; erasing is in the web app only | Versions × size |
+| Automatic Doc records | 90 days (`PENFII_DOC_RECORD_RETENTION_DAYS`; `0` for ever), [below](#automatic-doc-records) | A manager of the page deletes one | One whenever another writer saves over a text, up to six an hour while one writer keeps saving; a full copy each |
 | Tickets, revisions, comments | For ever. Emptying the trash by age (`PENFII_TRASH_RETENTION_DAYS`) is **off by default** | Project admin | Steadily |
 | Projects and channels in the trash | Until erased. Automatic clean-up per Workspace is **off by default** (30 days when on) | Their admin who is also a Workspace owner or admin | — |
 | Attached files | While something refers to them. An upload nothing took: 24 hours (`PENFII_UNBOUND_UPLOAD_GRACE_SECONDS`); a failed attempt: 15 minutes | Follows what holds them | **The main use of the disk** |
@@ -168,12 +248,21 @@ Everything below also stays in **backups** until you delete them. The Compose fi
 | Delivery receipts, dispatched outbox | 30 days (`PENFII_EVENT_RECORD_RETENTION_DAYS`) | — | Bounded |
 | Idempotency records | 7 days (`PENFII_IDEMPOTENCY_RETENTION_DAYS`); those of Automation as long as the run | — | Bounded |
 | Automation runs | 365 days (`PENFII_AUTOMATION_RUN_RETENTION_DAYS`) | — | Bounded |
+| AI app name in history (Doc Versions, Ticket revisions and Activity) | As long as the history itself | — | The person and the app's name only; no tool, request or address |
 | MCP call log and approvals | Reads 30 days, changes 365, approvals 365 (`PENFII_MCP_*_RETENTION_DAYS`) | — | Bounded |
 | Sessions | 30 days after they end (`PENFII_SESSION_RETENTION_DAYS`) | — | Bounded |
 | Drafts, Inbox, notifications, Later | For ever (a draft is emptied when sent) | The person | Slowly |
-| Search index | Follows the source; can be rebuilt | — | Size of the text |
+| Search index | Follows the source; can be rebuilt. One index of each kind, no record of searches ([Search](#what-is-kept-in-opensearch)) | — | Size of the text; twice that during a rebuild |
 | Container logs | 10 MB × 3 per service (`docker/compose.yaml`) | Operator | Bounded |
 | Backups | Made and kept by the operator | Operator | A full copy each time |
+
+## Automatic Doc records
+
+When a save changes a Doc's title or text, Penfii first keeps what it replaces if another person or AI app had written it, or if the same writer has been saving for ten minutes. A record holds that title and text, who wrote it and who replaced it (with the AI app's name), and the files the text names. Editors of the page read and restore records; they are not Versions and are not searched.
+
+`PENFII_DOC_RECORD_RETENTION_DAYS` sets how long after a record was made (when its state was replaced) it is kept: **90 days** when unset or empty, and `0` keeps records **for ever**. This differs from the other retention settings, where `0` means the default. A negative or non-numeric value stops the server from starting. A record past the period is invisible at once, everywhere; an hourly pass then removes it and the files only it held. A shorter period takes effect at the next start and removes what is older for good. Versions are never removed by it.
+
+A manager of the page can delete one record, for example after a password was pasted and saved. Delete every record that holds the text, and check the Versions: deleting a record does not change them or the backups.
 
 ## Deleted and erased content
 
@@ -185,7 +274,7 @@ Everything below also stays in **backups** until you delete them. The Compose fi
 
 ### Keep the list of erasures
 
-`admin-cli erasures export` prints one line per erased thing: `{"kind", "id", "workspaceId", "at"}`, where `kind` is `ticket`, `doc`, `project`, `channel`, `ticketComment`, `docComment` or `docTemplate`. It holds no titles, names or people. Keep the newest list **apart from the backups** and refresh it regularly; lists can be concatenated.
+`admin-cli erasures export` prints one line per erased thing: `{"kind", "id", "workspaceId", "at"}`, where `kind` is `ticket`, `doc`, `project`, `channel`, `ticketComment`, `docComment`, `docTemplate` or `docRecord` (an automatic Doc record that was deleted). It holds no titles, names or people. Keep the newest list **apart from the backups** and refresh it regularly; lists can be concatenated.
 
 ```sh
 docker compose run --rm -T admin-cli erasures export > erasures.jsonl
@@ -193,7 +282,7 @@ docker compose run --rm -T admin-cli erasures export > erasures.jsonl
 
 ### After restoring an older backup
 
-A restore brings back what was erased after the backup was made. The list holds permanent erasures only: a chat message, comment or attachment that was deleted (not erased) after the backup was made comes back with its files. Before the service is opened to people, apply the newest list to the restored database: first without `--apply` to see the counts, then with it.
+A restore brings back what was erased after the backup was made. The list holds permanent erasures only: a chat message, comment or attachment that was deleted (not erased) after the backup was made comes back with its files. Before the service is opened to people, apply the newest list to the restored database: first without `--apply` to see the counts, then with it. In both forms the command holds up automation and changes of access while it runs, so do not use it beside a running service. A restored backup also carries its own Compose file and `.env`: if you have shortened `PENFII_DOC_RECORD_RETENTION_DAYS` since, set the shorter period again, in the Compose file under `core-api` → `environment` (in `.env` alone it does nothing), **before** the service is opened, or records you had let expire are shown again.
 
 ```sh
 docker compose run --rm -T admin-cli erasures apply /dev/stdin < erasures.jsonl
@@ -208,6 +297,23 @@ It erases only what the list names and the database still has, needs no prior tr
 - a Project that still holds a Ticket, Doc or channel the list does not name, typically one moved out of it after the backup and before it was deleted: each is printed with its id (a Ticket with its key); move it to where it should be, or delete it if it should go.
 
 Do that in the web app, run the command again, and keep the service closed to everyone else until no id is held. The stored bytes of erased files are removed once core-api runs. If the server and the newest list are lost together, erasures made after the last surviving list cannot be applied again.
+
+### Numbers after a restore
+
+A restore, by hand or by putting back an older disk, takes change numbers and revisions back to the moment of the backup, and the next changes would get numbers that were already used for something else. `admin-cli after-restore --apply` prevents that. It runs with core-api stopped, in one transaction: it does everything or nothing. It reads no clock; each run draws two random steps.
+
+- **Change numbers** of every Project and conversation, the message numbers of every conversation that has a message, and the access version of every Workspace, move on by more than 2^40.
+- **Revisions and versions of what several people edit** move on by 100,000 to 1,000,000: Tickets, Docs, Sprints and their archive schedules, Milestones, saved views, workflows and their drafts, Ticket and Doc templates, label groups, Mirrors, Project calendars, ticket field settings, the MCP policy, the trash settings, drafts of automation rules and profile photos; also in archived Projects and in the trash. Content, "last changed" times and the history stay as they are. Until its next edit a Ticket's current revision is therefore higher than the newest row of its History; that row is the current one. After that edit the number that was read in between has no row in the History: use the row's own number.
+
+It may be run again. It refuses, and changes nothing, when a number would get too large (`counter_exhausted`). An automation rule's draft has the smallest range: enough for more than 2,000 restores.
+
+| | After the command |
+|---|---|
+| Guaranteed | Whoever comes back with a change number from before the restore is told to read again. A save with a revision from before it gets `version_conflict`, for everything named above. This holds for up to 2^40 changes per Project or conversation and 100,000 edits of one thing since the backup |
+| Very likely | When the same backup (or an older one) is restored again, numbers given between the two restores could by chance meet the new ones: for a revision about 0.02% with 100 edits of the same thing on both sides, far less for change numbers |
+| Not covered | Writes that send no revision; what only its owner edits (messages, comments, drafts, the Inbox, personal settings); a calendar, field setting, MCP policy or trash setting saved for the first time after the backup; the message numbers of a conversation that had no message in the backup; an AI app that gets the conflict, reads again and still writes its old text; keys of Tickets made after the backup, which can be given to other Tickets |
+
+If the command is not run, nothing of this holds, and Penfii cannot notice it by itself.
 
 ### Copies left by earlier releases
 
@@ -235,6 +341,10 @@ Both are served by core-api and are reachable through the web container.
 core-api writes one `info` line per request (method, route template, status, latency; `error` for a 5xx) to standard output, without colour codes unless it is a terminal. The lines of `/healthz` and `/readyz` are `debug`, so they are not there at the default level (to see them, set `RUST_LOG=info,tower_http=debug` on the core-api container, for example in a Compose override file).
 
 The Compose files keep at most three log files of 10 MB for every service (`json-file` with `max-size` and `max-file`); older lines are removed. A change of these limits, also the one that comes with an upgrade, applies only when a container is re-created (`docker compose up -d`; `docker inspect --format '{{.HostConfig.LogConfig}}' <container>` shows what a container has). Ship the lines to your own log store if you need them for longer.
+
+### Core dumps
+
+core-api has passwords, tokens and keys in its memory, so it asks the kernel at its start never to write that memory to a core dump; after a crash there is the log and no dump. A limit on the size of core files (`ulimits: core: 0`) would not be enough: the kernel ignores it where a program takes the dumps (`apport` on Ubuntu, `systemd-coredump`). If the kernel refuses, core-api starts all the same and logs `a core dump of this process could not be ruled out`. The kernel also gives the process's files in `/proc` to root, so looking into it (`ls /proc/1/fd`) needs `docker compose exec --user 0`. This is about core-api only, not about `admin-cli`, PostgreSQL or the other services.
 
 ## When mail cannot be sent
 
@@ -283,7 +393,7 @@ The workers (event consumers, reminders, Sprint archive, retention, sweepers, se
 | Password-reset and e-mail-change mail | in the background | none | dropped | the newest token wins | lost | log |
 | Reminders | every 15 s | one transaction each; a failed one is tried again in the next pass | `FIRED` or `CANCELED` | row lock | continues | log, `doctor` `background` |
 | Scheduled Sprint archive | every 15 s | every pass, no limit | stays `SCHEDULED` | row lock | continues | log, `doctor` `background` |
-| Automation schedules and runs | every 10 s (approval check every 60 s) | 30 s times the attempt, 5 attempts, 120 s lease | `FAILED`, `PARTIAL` or `BLOCKED` | occurrence key, idempotency key per step | from the first unfinished step | run history, `doctor` `background` |
+| Automation schedules and runs | every 10 s, and at once for a manual run or a retry (approval check every 60 s) | 30 s times the attempt, 5 attempts, 120 s lease | `FAILED`, `PARTIAL` or `BLOCKED` | occurrence key, idempotency key per step | from the first unfinished step | run history, `doctor` `background` |
 | Clean-up (unattached files every 10 min; records, trash, recent items, automation history, MCP records every hour) | timers | next round | none | safe to repeat | continues | log |
 | Search upkeep (1 to 30 s), index count check (600 s), delivery reading (60 s) | timers | next round | none | idempotent | continues | `/readyz`, `search-status` |
 
@@ -312,9 +422,20 @@ PostgreSQL is the source of truth; the OpenSearch index is derived data and can 
   - **It answers, but a write fails** (5xx, 429, a time-out, a disk watermark's `cluster_block_exception`, an index that is blocked or missing): a request that failed as a whole is sent again in halves. A document that fails while a write to the same index succeeds after it is charged an attempt, retried with growing delays and marked `DEAD` after 12. When no write to that index succeeds, nothing is charged: its deliveries are left alone for 30 seconds while the others go on, and the log says `held back`. Answering is not taken as proof that writes work.
   - **A document is refused for its content** (a mapping error, or a request too large or malformed): it is charged, as above; see [Event deliveries that were given up on](#event-deliveries-that-were-given-up-on).
 
-  In every case `search-status` shows how long the oldest delivery has waited and `/readyz` is `degraded` after 5 minutes, or once a delivery is `DEAD`. If a kind holds no other document to compare with, a document that always fails is never given up; it shows as that age. A background task rebuilds any index that is missing or has an old mapping (an upgrade that changes how text is analyzed does this once on start-up: the old index keeps answering until the new one is promoted, and the previous generation is kept until the next rebuild). After changing the analyzer, run `admin-cli search-reindex`. Deliveries that an earlier release marked `DEAD` during an outage stay so: run `admin-cli events-retry --consumer search` once.
-- **Missing or left-over documents.** Every 10 minutes core-api compares, for each kind, how many documents PostgreSQL has with how many the index holds; `admin-cli search-status` does the same at once and prints both numbers. A difference is reported (`search-status` marks it `DIFFERS`, `/readyz` lists it under `searchIndex.drift` without changing `status`, and the log warns) only when no change is waiting for the index and nothing changed while counting; a busy server is often not comparable. It finds missing or left-over documents, not ones whose content is old. Nothing is repaired by itself: run `admin-cli search-reindex --kind <kind>`.
+  In every case `search-status` shows how long the oldest delivery has waited and `/readyz` is `degraded` after 5 minutes, or once a delivery is `DEAD`. If a kind holds no other document to compare with, a document that always fails is never given up; it shows as that age. A background task rebuilds any index that is missing or has an old mapping (an upgrade that changes how text is analyzed does this once on start-up: the old index keeps answering until the new one is promoted, and is then deleted). After changing the analyzer, run `admin-cli search-reindex`. Deliveries that an earlier release marked `DEAD` during an outage stay so: run `admin-cli events-retry --consumer search` once.
+- **Missing or left-over documents.** Every 10 minutes core-api compares, for each kind, how many documents PostgreSQL has with how many the index holds; `admin-cli search-status` does the same at once and prints both numbers. A difference is reported (`search-status` marks it `DIFFERS`, `/readyz` lists it under `searchIndex.drift` without changing `status`, and the log warns) only when no change is waiting for the index and nothing changed while counting; a busy server is often not comparable. It finds missing or left-over documents when they change a count, and no old content. Nothing is repaired by itself: run `admin-cli search-verify --kind <kind> --repair` or `admin-cli search-reindex --kind <kind>`.
 - **One kind rebuilt on upgrade.** When a release changes which objects one kind holds, only that kind is rebuilt once on start-up, the same way (its index name carries the new version). The file index is rebuilt this way after the upgrade that adds files in Doc pages and on Doc comments; until the new index is promoted those files are not found, and nothing else changes. `admin-cli search-status` shows the progress; `admin-cli search-reindex --kind file` starts the same rebuild by hand.
+
+### Comparing the index document by document
+
+```sh
+docker compose run --rm admin-cli search-verify                       # report only
+docker compose run --rm admin-cli search-verify --kind ticket --repair
+```
+
+Run it after a restore that kept the OpenSearch volume, after a drift warning, or when search shows something that is not so. It is not run by itself. For each kind it reads every id on both sides, 1,000 at a time, builds each document from PostgreSQL the way indexing does, and prints how many are `missing`, `left-over` (the index holds what it must not) and `old`, with their ids. No content is printed. A difference is looked at a second time before it is reported; while changes are still waiting for the index it says so, and a difference may then only be a delay.
+
+`--repair` indexes or removes only the differing documents, with the same versioned write as ordinary indexing, so a change made while it runs is not overwritten. It exits with 0 when index and database agree (with `--repair`: after it), 3 when they differ, and 1 when a kind could not be compared, for example while it is being rebuilt. It refuses a prefix that holds another database's indices. It reads about as much as `search-reindex` and writes far less: on one 32-core machine with PostgreSQL and OpenSearch beside it, comparing 12,000 short Doc pages took under 1 second (a reindex of them 10 seconds), and repairing 500 of them about 1 second; long bodies, a remote database or a small server take longer. `search-reindex` remains the way to replace an index after an analyzer or mapping change. Give it the same `PENFII_SEARCH_*` limits as core-api, or long documents are reported as old.
 
 ### Search index prefix
 
@@ -324,9 +445,19 @@ Index names are `<prefix>-v<mapping>-<kind>-<time>` with an alias `<prefix>-<kin
 - Changing the prefix leaves the old indices alone; delete them yourself when they are no longer needed. The new prefix is built from PostgreSQL on start-up.
 - `admin-cli search-status` prints the prefix in use, this database's owner id and the state of each index. core-api logs the prefix at start-up.
 
+### What is kept in OpenSearch
+
+What is deleted in Penfii leaves the index with the next delivery, normally within a second or two, and no copy of it stays behind in OpenSearch:
+
+- **One index of each kind.** After a rebuild the new index is checked against the number of documents in PostgreSQL and takes over; the one before it is deleted. During the rebuild both take room. core-api also looks when it starts, after `admin-cli search-reindex` and once an hour, and deletes older indices with this installation's prefix that a stopped rebuild or a release up to v0.8.0 left. It never deletes the index that answers searches (the one the alias `<prefix>-<kind>` is on), an index of another prefix or database, or anything of a kind that is being rebuilt. The log says `removed an earlier search index`.
+- **Going back to an earlier index** is not possible: rebuild with `admin-cli search-reindex`.
+- **No record of searches.** Up to v0.8.0 the bundled OpenSearch kept its slowest searches, with the words people looked for, for seven days (`top_queries-*`, the `query-insights` plugin). The image no longer has the plugin, and core-api deletes what it left. **On an OpenSearch of your own that has the plugin** core-api leaves those indices alone; turn the recording off there if you do not want it (`search.insights.top_queries.latency.enabled`, `.cpu.enabled` and `.memory.enabled` set to `false`).
+
+Each index is refreshed every second (`refresh_interval: 1s`), also when nobody searches, so the first search after a pause does not wait. core-api sets this on indices that have no value of their own; one you set yourself stays until the index is rebuilt.
+
 ## Database timeouts
 
-The runtime role's sessions use `lock_timeout` 5s, `statement_timeout` 30s and `idle_in_transaction_session_timeout` 60s (`admin-cli db-provision` sets them with `ALTER ROLE`). They are an operating baseline for a pool of about ten connections, not PostgreSQL defaults: a lock wait or a runaway statement should free the connection instead of stalling every request. There is no global `transaction_timeout`. The owner role that runs migrations is not given these limits.
+The runtime role's sessions use `lock_timeout` 5s, `statement_timeout` 30s and `idle_in_transaction_session_timeout` 60s (`admin-cli db-provision` sets them with `ALTER ROLE`). They are an operating baseline for a pool of about ten connections, not PostgreSQL defaults: a lock wait or a runaway statement should free the connection instead of stalling every request. There is no global `transaction_timeout`. The owner role that runs migrations is not given these limits. `jit` is `off` for the runtime role as well: its statements are short, and PostgreSQL spent more time compiling one than running it.
 
 The runtime role can append to and read the audit log (`penfii.audit_entries`) but cannot update, delete or truncate it, and it can read the migration history but not write it. `admin-cli migrate` and `admin-cli db-provision` both apply these limits and are safe to repeat, so an installation that upgrades or is restored gets them on its next run. An installation whose only role owns the tables (from before the owner/runtime split) is not limited this way until it runs `db-provision` with a separate runtime role.
 
@@ -343,6 +474,14 @@ admin-cli events-retry --consumer inbox       # or --event <id>, or --all
 
 `events-retry` only changes `DEAD` deliveries back to pending with new attempts, and a running core-api picks them up. Consumers are safe to run twice for the same event.
 
+### How fast the database grows
+
+**Measured** with v0.7.2 under a mixed load: each 1,000 writes added about 2,270 KiB to the database, indexes included. The largest parts were idempotency records (463 KiB), Inbox items (367), events (339), the people each event goes to (330) and Ticket revisions (157).
+
+**Estimated** from that, for 50 people who each make 100 writes a day on 250 days a year, which is 1.25 million writes a year: the rows that never expire take about 1.3 KiB per write, so about **1.7 GB after one year and 5 GB after three**. The records that are removed by themselves (below) stay at the size of their retention period and do not add up over the years.
+
+Not in these numbers: attached files, which are usually the main use of the disk, and the text of Docs and their versions, which depends on how long the pages are and how often they are saved. A different number of people or writes scales the estimate in proportion. Compare it with what `storage-report` shows on your own installation over a few months.
+
 ## Records that are removed by themselves
 
 core-api removes records that only serve processing, about a minute after it starts and then every hour. None of them is history:
@@ -354,22 +493,23 @@ core-api removes records that only serve processing, about a minute after it sta
 | Idempotency records (`commands`) | after 7 days. Those of an Automation step stay as long as the run does (365 days). Those of incoming webhook deliveries go after 7 days whatever the setting says |
 | Sessions that ran out or were revoked, with their sign-in attempts | 30 days later |
 
-A receipt that is pending, running or `DEAD` is never removed, nor any receipt of the same event. Events, change feeds, activity, revisions and the audit log are history and stay. The settings are in [Configuration](configuration.md). One pass removes at most 20 batches of 5,000 rows from each table, so the first clean-up of an old installation is spread over several hours. A delete frees space for PostgreSQL to use again (autovacuum) and does not make the database smaller on disk; if you need the disk back, run `VACUUM FULL` or `pg_repack` on those tables in a maintenance window.
+A receipt that is pending, running or `DEAD` is never removed, nor any receipt of the same event. Events, change feeds, activity, revisions and the audit log are history and stay. The settings are in [Configuration](configuration.md). One pass removes at most 20 batches of 5,000 rows from each table, so the first clean-up of an old installation is spread over several hours. The first passes after a long stop of the clean-up also take longer: with 3 million delivery receipts all due, finding them took about 1.6 seconds in our measurement, against about 0.1 seconds in a normal hour. A delete frees space for PostgreSQL to use again (autovacuum) and does not make the database smaller on disk; if you need the disk back, run `VACUUM FULL` or `pg_repack` on those tables in a maintenance window.
 
 ## Running more than one core-api
 
 The supported install runs **one** core-api. A second one starts and serves requests, but these things are per process, and a person connected to the other instance feels them:
 
-- **Live notices.** When something changes (a message, a ticket, an Inbox item, a person's channels), the process that handled it sends a notice on a broadcast in its own memory, and only the sockets connected to that process get it. A person on another instance sees the change when their client next reads (a reload, a reconnect, the window regaining focus), not live. The conversation socket repairs a gap on the next notice it does receive; the Project board socket and the user socket have no replay. An Inbox item is announced by the instance that processed its delivery, which may not be the one the person is connected to. Sticky sessions do not help for that reason. What a person may read is the exception: a change to it also raises a counter in the database, and the person's `accessVersion` (at `GET /v1/me` and in `user.ready`) is computed from those counters, so a client that was connected to another instance, or to none, still learns on its next connection that its access-dependent lists are out of date (see [the access version](api.md#the-access-version)).
+- **Live notices.** When something changes (a message, a ticket, an Inbox item, a person's channels), the process that handled it sends a notice on a broadcast in its own memory, and only the sockets connected to that process get it. A person on another instance sees the change when their client next reads (a reload, a reconnect, the window regaining focus), not live. The conversation socket repairs a gap on the next notice it does receive; the Project board socket reads the Ticket changes it was not told of at its next heartbeat (15 seconds); the user socket has no replay. An Inbox item is announced by the instance that processed its delivery, which may not be the one the person is connected to. Sticky sessions do not help for that reason. What a person may read is the exception: a change to it also raises a counter in the database, and the person's `accessVersion` (at `GET /v1/me` and in `user.ready`) is computed from those counters, so a client that was connected to another instance, or to none, still learns on its next connection that its access-dependent lists are out of date (see [the access version](api.md#the-access-version)).
 - **MCP streams** (`subscriptions/listen`) are open connections of one process and listen to that process's notices: a change made through another instance reaches a stream only by the 30-second look at the Project change feed (Ticket changes only). Their limits (4 open per grant, 256 per process) are counted per process too.
 - **The `/mcp` rate limit** is counted per process: with N instances a grant can make N times the calls per minute. (The sign-in throttle is kept in PostgreSQL and is shared.)
+- **An AI app's refresh sent twice** ([Refresh tokens](configuration.md#refresh-tokens)) is answered again only by the process that answered it first. Sent to another one, the second request ends the connection.
 - **Workers** can run on several instances: event consumers claim deliveries with a lease, reminders, scheduled Sprint archives and the unattached-upload sweep take their rows with `SKIP LOCKED`, the trash sweep re-checks each ticket under its row lock, and the MCP retention purge only deletes what is old. Search upkeep has no lock: two instances may build the same index at once, which is harmless (writes carry versions) but does the work twice. `PENFII_WORKER=0` turns the workers off in an instance that should not run them. `/readyz` reports the receipts, which are in PostgreSQL, so every instance says the same.
 
 Carrying the notices between processes (for example through PostgreSQL `LISTEN/NOTIFY`) is not done; it would change the sockets' receive path and the event workers' wake-up (they poll every half second today), and it is the step that would make more than one instance a supported install.
 
 ## Automation: schedule, restart and the permission gate
 
-**One core-api runs the rules.** The automation worker (schedule pass, then the queue of runs) is one loop in the core-api process: it wakes every 10 seconds and runs the queued runs one after another. Several instances are not a supported way to run it (see above): the pieces that make it mostly safe are in PostgreSQL (a run is claimed with `FOR UPDATE SKIP LOCKED` and a 120-second lease; an occurrence is queued once, by its identity; each step has an idempotency key; the permission gate below is a database lock), but the live notices of a step's writes are per process, and a step longer than the lease could be taken again by another instance. Nothing here was run on more than one instance except as an experiment, and no support is claimed.
+**One core-api runs the rules.** The automation worker (schedule pass, then the queue of runs) is one loop in the core-api process: it wakes every 10 seconds, and at once when somebody starts a rule by hand or retries a run, and runs the queued runs one after another. Several instances are not a supported way to run it (see above): the pieces that make it mostly safe are in PostgreSQL (a run is claimed with `FOR UPDATE SKIP LOCKED` and a 120-second lease; an occurrence is queued once, by its identity; each step has an idempotency key; the permission gate below is a database lock), but the live notices of a step's writes are per process, and a step longer than the lease could be taken again by another instance. Nothing here was run on more than one instance except as an experiment, and no support is claimed.
 
 - **Restart.** Stopping core-api (SIGTERM) stops taking requests, stops the workers and closes the pool (each with a time limit); a run that is still unfinished is continued by the next core-api as after a crash. A crash (`kill -9`, power) leaves the run `RUNNING` with its lease. After the lease (120 seconds) the next core-api continues it: steps that succeeded are not run again, the step that was cut off is run again under its idempotency key. Occurrences that came due while core-api was down are looked at once it is up: the latest one runs when it is at most 24 hours old (`RUN_ONCE`), earlier ones and, with `SKIP`, all of them are recorded as skipped with the reason `missed`. Nothing is run twice.
 - **A slow step holds the queue.** Runs execute one at a time and the schedule pass waits for the queue to empty, so a step that does not finish delays every other run and every schedule in that core-api. Every step is one database transaction bounded by the runtime role's `lock_timeout` (5 seconds) and `statement_timeout` (30 seconds); a core-api started with a role that lacks them (not the provisioned one) has no bound. A lateness caused by a long queue is judged as a missed occurrence by the 10-minute rule above, exactly like a restart.
@@ -412,6 +552,8 @@ A private channel is open only to the people in it. Its creator is its first man
 
 The API does not let a channel lose its last manager: making the last manager a member, taking them out, or the last manager leaving, is refused with `409 last_manager`, so hand the role to someone else first. A manager counts only while they are an active member of the workspace with an account that is not disabled **and** still take part in the Project of a Project's channel, so a manager who is disabled or who lost the Project does not keep the channel run. (Such a manager can leave the channel without one.) A person who is added, made a manager, taken out or leaves sees their channel list change without reloading. The changes are also recorded as domain events (`channel.member_added`, `channel.member_role_changed`, `channel.member_removed`). Removing a person from the workspace takes their channel memberships, so it can leave a private channel without a manager; that is never refused for it. Before you do it, and before disabling an account, the confirmation lists the private channels that would be left without a manager (`admin-cli user-disable` prints them as warnings), and the audit entry `member.removed` records how many channels were cleared and which were left without a manager.
 
+**Names.** Whoever may change a channel's description may rename it (*Channel settings* > *Name*). A new channel, or a new name, may not be one another channel of the same Project already has (for Workspace-wide channels: another Workspace-wide one), compared without outer spaces, letter case, runs of spaces and Unicode form (`409 channel_name_taken`). Archived channels count, channels in the trash do not. Only channels the person may already know are compared (those they can read, and all of a Project they administer), so a refusal never tells of a private channel; two channels can therefore share a name, and names that already did stay as they are: their description can be edited and they can be unarchived or restored. Links, webhooks, subscriptions and notification settings follow the channel, `#oldname` typed into a message stays as written, and nothing is posted. The audit log records `channel.renamed`, with the old and new name for a public channel only.
+
 **Visibility.** Making a private channel public is the manager's alone: it shows what was said before to people who could not read it. Making a channel private is for the people who run it (a Project's admin, the manager, and a workspace owner or admin for a public workspace-wide channel); whoever does it and is not in the channel loses it themself. A change of visibility neither makes nor removes a membership: people who are in the channel stay, a public channel's other readers (its Project's people, or the workspace) read it only by the public rule, so turning it private closes it to them and turning it public opens it to them. They see the change without reloading, and the audit log records it as `channel.visibility_changed` with who did it and whether they were in the channel. A channel's Project and Team are fixed when it is created.
 
 **Projects and the channels in them.** The access to a Project's channels follows the person's part in the Project. When a person stops taking part (their direct role is removed, the Team that gave them the role is unlinked or loses its role, or they leave the Team), their memberships of the Project's channels, private and public, and with them any manager role, are taken away in the same change; if they still take part another way they keep them. Taking part again brings none of it back: a private channel has to be opened to them again, a public one is open by the Project. A channel membership left by an older version for a person who does not take part is not a way in either: it grants no reading, writing or role, and the upgrade removes it. This can leave a private channel without a manager; it is never refused for that and the channel is listed below. The audit entry of the change (`project.grant_removed`, `project.team_unlinked`, `project.team_participation_set`, `team.member_removed`) records how many channels were cleared and which were left without a manager.
@@ -420,10 +562,12 @@ A private channel with no active manager, whatever the cause (it never had one, 
 
 The audit log covers membership and role changes, account disabling and enabling, invitations, team membership, ticket trash, restore and purge, and project designation and OAuth entries. Invitation tokens are never written to it. An entry made through an MCP client is the person's, and says which client: its data has `via: "mcp"` with the grant, client and call ids, and the web app shows the client's name next to the person.
 
+A refresh of an AI app's tokens that was sent twice and answered with the same tokens again (see [Refresh tokens](configuration.md#refresh-tokens)) writes the log line `oauth refresh token sent twice` at `WARN` with `in_a_row`, and an entry `oauth.refresh_repeated` with the connection's id and the same number. The entry belongs to a person's connection and not to a Workspace, so it is read in the database only. One now and then is an app that refreshes twice at once; `in_a_row` of 2 or 3 is an app that always does, or a copy of its token in use. `oauth refresh token reuse; token family revoked` is the end of the connection, with one entry `oauth.refresh_reused`.
+
 ## Archived and trashed Projects and channels
 
 - **The write guard (migration 0009).** A row trigger `project_write_guard` on every Project-bound table (Tickets, comments, Sprints, Milestones, labels, workflow, calendar, rules, pins, mirrors, dependencies, schedules and the rest of the list in `database/migrations/0009_after_v0_6_0.sql`) calls `penfii.require_project_writable`, which takes a shared advisory lock on the Project and raises `PA409` (archived) or `PA410` (trashed); the server answers `409 project_archived` or `409 project_trashed`. The lifecycle command takes the same lock exclusively (retrying for up to five seconds, so it never queues writers behind it), so a write is either before the command or refused after it; no write lands in a Project that was archived a moment earlier. A test (`every_table_with_a_project_is_guarded_or_reviewed`) fails when a table with a `project_id` has neither the trigger nor a reviewed reason.
-- **Permanent deletion and the retired prefixes (migration 0010).** A Project or channel is deleted for good in one transaction (`penfii_core::space_purge`): explicit ordered deletes, because the foreign keys do not cascade, and a test (`every_table_below_a_project_is_handled_by_the_purge`) fails when a migration adds a table below a Project, channel or conversation that the purge has not decided about. The purge names its Project in the transaction setting `penfii.purging_project`, which lets `require_project_writable` pass for that one Project only (another Project, or any write outside the transaction, is still refused). A Project's ticket prefix goes to `retired_project_prefixes`, and a trigger refuses it for any later Project, whatever the spelling. The deletion of an object that has no foreign key (favorites, recent visits, subscriptions, reminders, drafts, doc references and automation runs) is part of the same transaction; files are retired only when nothing else names them, and the storage consumer removes the objects after the commit; the search and socket consumers get one event per removed row. The audit log keeps the entry (`project.purged`, `channel.purged`) with the name, the prefix and the counts, and never the name of a private channel.
+- **Permanent deletion and the retired prefixes (migration 0010).** A Project or channel is deleted for good in one transaction (`penfii_core::space_purge`): explicit ordered deletes, because the foreign keys do not cascade, and a test (`every_table_below_a_project_is_handled_by_the_purge`) fails when a migration adds a table below a Project, channel or conversation that the purge has not decided about. The purge names its Project in the transaction setting `penfii.purging_project`, which lets `require_project_writable` pass for that one Project only (another Project, or any write outside the transaction, is still refused). A Project's ticket prefix goes to `retired_project_prefixes`, and a trigger refuses it for any later Project, whatever the spelling. The deletion of an object that has no foreign key (favorites, recent visits, subscriptions, reminders, drafts, doc references and automation runs) is part of the same transaction; files are retired only when nothing else names them, and the storage consumer removes the objects after the commit; the search and socket consumers get one event per removed row. The audit log keeps the entry (`project.purged`, `channel.purged`) with the name, the prefix and the counts, and never the name of a private channel. **Do it at a quiet time for a large Project.** The deletion first locks every Project that is linked with it (one that shows a Mirror of its Tickets, holds a dependency or a pin on them, or had one of them before a move), so until it ends, seconds for tens of thousands of Tickets, writes to Tickets of those Projects wait; one that waits longer than 5 seconds is refused with a `503` that may be tried again. Reading goes on.
 - **The automatic clean-up (migration 0010).** `workspace_trash_settings` has no row until an owner or admin saves one, so an upgrade never turns it on. The sweeper starts shortly after the server and then runs hourly (the setting promises no time); each item is taken with `FOR UPDATE SKIP LOCKED` after the setting is read again under `FOR SHARE`, so a restore in progress, a second server and a setting turned off meanwhile all win over the sweep. It leaves an item whose private channel still has Tickets (counted as held), records the last run in the setting row, and writes the audit entry `workspace.trash_cleanup_failed` when an item failed. `PENFII_TRASH_RETENTION_DAYS` still governs only Tickets.
 - **What the commands write.** Each command writes an audit entry (`project.archived|unarchived|trashed|restored`, `channel.*`; the data names the previous and the new state and, for a private channel, no name) and an event of the same kind, and publishes `Space` notices to the people who see the place and `Access` notices (which end open sockets) to its people on trash and restore. Nothing is removed from the database: a restore returns the same rows.
 - **Background work.** The automation worker cancels a queued run of a closed Project (`CANCELED`, `project_archived` or `project_trashed`) and a step that meets the guard mid-run ends the run the same way, without counting a failure; schedule passes move their position forward without queuing. The Sprint archive scheduler and the ticket trash sweep skip closed Projects and take them up when they are open again.

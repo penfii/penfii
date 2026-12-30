@@ -12,7 +12,7 @@ import { useCloseSettings } from './useOpenSettings'
 import './settings.css'
 
 /** Below this width of the modal's own box the category list and the page take turns (category → page). */
-const STACK_BELOW_PX = 640
+const STACK_BELOW_REM = 40
 
 /**
  * The settings, over the screen the person is working on. The address is `/w/:id/settings/<category>`; the screen behind is
@@ -28,7 +28,8 @@ export function SettingsModal({ workspaceId }: { workspaceId: string }) {
   const managesSpaces = useManagesSpaces(workspaceId)
   const root = useRef<HTMLDivElement>(null)
   const width = useElementWidth(root)
-  const stacked = width > 0 && width < STACK_BELOW_PX
+  // In rem, so a larger text takes turns sooner (PFI-353).
+  const stacked = width > 0 && width < STACK_BELOW_REM * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
   const [listOpen, setListOpen] = useState(false)
 
   const categories = useMemo(() => settingsCategories({ workspaceId, isManager, managesSpaces }), [workspaceId, isManager, managesSpaces])

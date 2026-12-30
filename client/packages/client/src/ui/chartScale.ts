@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { onDisplayChanged } from '../design/display'
 
 /**
  * The reader's text size against the default: the root font size over 16, never below 1 (PFI-146). A chart drawn in pixels
@@ -10,13 +11,18 @@ export function rootScale(): number {
   return Math.max(1, (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16)
 }
 
-/** `rootScale`, kept current when the window changes (a text size set in the browser is seen on a resize in most engines). */
+/** `rootScale`, kept current when the window changes (a text size set in the browser is seen on a resize in most engines) and
+ *  when the interface text size of Settings does. */
 export function useChartScale(): number {
   const [scale, setScale] = useState(rootScale)
   useEffect(() => {
     const update = () => setScale(rootScale())
     window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
+    const stop = onDisplayChanged(update)
+    return () => {
+      stop()
+      window.removeEventListener('resize', update)
+    }
   }, [])
   return scale
 }

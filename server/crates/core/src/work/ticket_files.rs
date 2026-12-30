@@ -50,12 +50,14 @@ async fn readable_ticket(
     actor: Uuid,
     ticket_id: Uuid,
     allow_archived: bool,
+    lock: bool,
 ) -> Result<LiveTicket, CoreError> {
-    let row = sqlx::query(
+    // A read in a snapshot takes no lock: a row lock is no guarantee of a right, and a read-only transaction refuses it.
+    let row = sqlx::query(&format!(
         "SELECT workspace_id, project_id, channel_id FROM penfii.tickets
-         WHERE id = $1 AND ($2 OR archived_at IS NULL) AND trashed_at IS NULL AND purged_at IS NULL
-         FOR SHARE",
-    )
+         WHERE id = $1 AND ($2 OR archived_at IS NULL) AND trashed_at IS NULL AND purged_at IS NULL{}",
+        if lock { " FOR SHARE" } else { "" }
+    ))
     .bind(ticket_id)
     .bind(allow_archived)
     .fetch_optional(&mut *conn)
@@ -78,8 +80,9 @@ pub async fn list_body(
     actor: Uuid,
     ticket_id: Uuid,
 ) -> Result<Vec<TicketAttachment>, CoreError> {
-    let mut tx = pool.begin().await?;
-    readable_ticket(&mut tx, actor, ticket_id, true).await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    readable_ticket(&mut tx, actor, ticket_id, true, false).await?;
     let rows = sqlx::query(&format!(
         "SELECT {COLUMNS} {FROM}
          WHERE a.ticket_id = $1 AND a.comment_id IS NULL AND f.deleted_at IS NULL
@@ -102,7 +105,7 @@ pub async fn attach_body(
 ) -> Result<(TicketAttachment, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
     crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
-    let ticket = readable_ticket(&mut tx, actor, ticket_id, false).await?;
+    let ticket = readable_ticket(&mut tx, actor, ticket_id, false, true).await?;
     project_role::require_project_role(&mut tx, ticket.project_id, actor, true).await?;
     let existing = sqlx::query(&format!(
         "SELECT {COLUMNS} {FROM}
@@ -152,7 +155,7 @@ pub async fn detach_body(
 ) -> Result<ChangeNotice, CoreError> {
     let mut tx = pool.begin().await?;
     crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
-    let ticket = readable_ticket(&mut tx, actor, ticket_id, false).await?;
+    let ticket = readable_ticket(&mut tx, actor, ticket_id, false, true).await?;
     let (_, role) =
         project_role::require_project_role(&mut tx, ticket.project_id, actor, true).await?;
     let row = sqlx::query(
@@ -331,7 +334,7 @@ pub(crate) async fn locate(
     else {
         return Ok(None);
     };
-    readable_ticket(conn, actor, row.try_get("ticket_id")?, true).await?;
+    readable_ticket(conn, actor, row.try_get("ticket_id")?, true, false).await?;
     if row
         .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("deleted_at")?
         .is_some()

@@ -30,6 +30,7 @@ import { withTexts } from '../i18n/withTexts'
 import { SettingsHost } from './SettingsHost'
 import { SettingsBoundary } from '../shell/settings/SettingsBoundary'
 import { watchOwnWrites } from '../data/ownWrites'
+import { stepBeforeLinkedHistory } from '../modules/history/historyAddress'
 
 /** A page loaded on first visit, so the first screen does not wait for every other page. */
 function page<M>(load: () => Promise<M>, name: keyof M) {
@@ -197,6 +198,8 @@ function AppRoutes() {
 
 // A data router, so that a page holding unsaved work can ask to be told before any navigation (links,
 // buttons, back and forward) leaves it. All routing stays in `AppRoutes`.
+// Before the router reads the address (PFI-347).
+stepBeforeLinkedHistory()
 const router = createBrowserRouter([{ path: '*', element: <AppRoutes />, errorElement: <RenderFailure /> }])
 
 /** The app proper. It is mounted only where the browser offers a secure context (see `App`). */

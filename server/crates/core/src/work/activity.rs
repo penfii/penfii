@@ -1,14 +1,15 @@
 //! A Ticket's activity feed and its revision history.
 
 use penfii_contracts::{
-    ActivityPage, RestorableField, RevisionDetail, RevisionPage, RevisionSummary, TicketActivity,
+    ActivityPage, NamedRef, RestorableField, RevisionDetail, RevisionPage, RevisionSnapshot,
+    RevisionSummary, SnapshotParent, SnapshotSchedule, TicketActivity, TicketEstimate,
 };
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use super::changes::{snapshot_value, status_names};
+use super::changes::{history_row, snapshot_value, status_names};
 use super::restore::{live_ticket, restore_blocker};
 use super::{PAGE_DEFAULT, PAGE_MAX, read_access};
 use crate::error::CoreError;
@@ -85,6 +86,12 @@ async fn views_of(
         };
         described.push((revision, snapshot, viewer));
     }
+    // A parent the person cannot read is named by neither its id nor its key, and is not shown as no parent.
+    let parents: Vec<Uuid> = described
+        .iter()
+        .filter_map(|(_, snapshot, _)| uuid_at(snapshot, "parentId"))
+        .collect();
+    let readable = crate::visibility::tickets_in_any_state(conn, actor, &parents).await?;
     // L23: the people, Tickets and Docs the previews name, looked up once.
     let workspace_id: Option<Uuid> =
         sqlx::query_scalar("SELECT workspace_id FROM penfii.tickets WHERE id = $1")
@@ -109,19 +116,224 @@ async fn views_of(
         {
             field.display = work_history::description_text(labels.excerpt(&viewer, usize::MAX));
         }
+        if uuid_at(&snapshot, "parentId").is_some_and(|parent| !readable.contains(&parent))
+            && let Some(field) = fields.iter_mut().find(|field| field.field == "parent")
+        {
+            field.display = work_history::HIDDEN_TICKET.into();
+        }
         views.insert(revision, fields);
     }
     Ok(views)
 }
 
-fn with_previous(revisions: impl Iterator<Item = i64>) -> Vec<i64> {
-    let mut all: Vec<i64> = revisions
-        .flat_map(|n| [n, n - 1])
-        .filter(|n| *n > 0)
+/// The stored fields of a revision as this person may read them: the description is projected like any other body, and a
+/// parent they cannot read is told without its id or key (PFI-306).
+async fn snapshot_as_read(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ticket_id: Uuid,
+    project_id: Uuid,
+    revision: i64,
+    snapshot: &Value,
+    status_names: &HashMap<Uuid, String>,
+) -> Result<RevisionSnapshot, CoreError> {
+    let text = |key: &str| snapshot[key].as_str().map(str::to_owned);
+    let named = |id: &str, name: &str| {
+        uuid_at(snapshot, id).map(|id| NamedRef {
+            id: Some(id),
+            name: text(name),
+        })
+    };
+    let description_md = crate::restricted::viewer_text(
+        conn,
+        actor,
+        crate::restricted::Body::new("ticket_revision", ticket_id, revision),
+        snapshot["description"].as_str().unwrap_or_default(),
+    )
+    .await?;
+    let parent = match uuid_at(snapshot, "parentId") {
+        None => None,
+        Some(id) => {
+            let readable = crate::visibility::tickets_in_any_state(conn, actor, &[id])
+                .await?
+                .contains(&id);
+            Some(SnapshotParent {
+                id: readable.then_some(id),
+                key: text("parentKey").filter(|_| readable),
+                hidden: !readable,
+            })
+        }
+    };
+    let mut status = named("statusId", "statusName");
+    if let Some(status) = status.as_mut()
+        && status.name.is_none()
+    {
+        status.name = status.id.and_then(|id| status_names.get(&id).cloned());
+    }
+    let labels = snapshot["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| {
+            Some(NamedRef {
+                id: Some(uuid_at(label, "id")?),
+                name: label["name"].as_str().map(str::to_owned),
+            })
+        })
         .collect();
-    all.sort_unstable();
-    all.dedup();
-    all
+    let mut labels: Vec<NamedRef> = labels;
+    let mut ticket_type = named("typeId", "typeName");
+    // A state, type and labels of a Project the person may not read (the Ticket has moved since) are told by name
+    // only, as the Activity of the move leaves their ids out.
+    if let Some(stored_in) = uuid_at(snapshot, "projectId")
+        && stored_in != project_id
+        && !reads_project(conn, actor, stored_in).await?
+    {
+        for named in status.iter_mut().chain(&mut ticket_type).chain(&mut labels) {
+            named.id = None;
+        }
+    }
+    let schedule = snapshot["schedule"].as_object().map(|_| SnapshotSchedule {
+        planned_start_at: snapshot["schedule"]["plannedStartAt"]
+            .as_str()
+            .and_then(|at| at.parse().ok()),
+        duration_minutes: snapshot["schedule"]["durationMinutes"].as_i64(),
+        is_schedule_milestone: snapshot["schedule"]["isScheduleMilestone"] == true,
+    });
+    Ok(RevisionSnapshot {
+        title: text("title").unwrap_or_default(),
+        description_md,
+        status,
+        ticket_type,
+        priority: text("priority"),
+        assignee: named("assigneeId", "assigneeName"),
+        requester: named("requesterId", "requesterName"),
+        due_on: text("dueOn"),
+        labels,
+        parent,
+        estimate: text("estimateValue")
+            .zip(text("estimateUnit"))
+            .map(|(value, unit)| TicketEstimate { value, unit }),
+        schedule,
+    })
+}
+
+/// Whether the person holds a role in the Project; one that is gone is not readable.
+async fn reads_project(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    project: Uuid,
+) -> Result<bool, CoreError> {
+    match crate::project_role::project_role(conn, project, actor).await {
+        Ok((_, role)) => Ok(role.is_some()),
+        Err(CoreError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn uuid_at(value: &Value, key: &str) -> Option<Uuid> {
+    value[key].as_str().and_then(|id| Uuid::parse_str(id).ok())
+}
+
+/// The `data` of the Activity rows as this person may see it. An entry names other Tickets and Projects as they were
+/// stored; what the person cannot read is left out of the answer, and the stored row stays as it is.
+///
+/// - A dependency on an unreadable predecessor keeps neither its id and key nor its State category and the free text of
+///   a waiver, which can name the Ticket (the dependency list hides the whole edge).
+/// - A copy does not name an unreadable source.
+/// - A move does not name an unreadable Project or its State, nor unreadable Tickets of the moved set. The keys the
+///   Ticket itself had stay: every old key leads to it.
+async fn readable_data(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<Vec<Value>, CoreError> {
+    let mut data = rows
+        .iter()
+        .map(|row| row.try_get::<Value, _>("data"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut tickets: Vec<Uuid> = Vec::new();
+    let mut projects: HashMap<Uuid, bool> = HashMap::new();
+    for data in &data {
+        tickets.extend(uuid_at(data, "predecessorId"));
+        tickets.extend(uuid_at(data, "copiedFromTicketId"));
+        for id in data["subtreeIds"].as_array().into_iter().flatten() {
+            tickets.extend(id.as_str().and_then(|id| Uuid::parse_str(id).ok()));
+        }
+        for key in ["fromProjectId", "toProjectId"] {
+            if let Some(id) = uuid_at(data, key) {
+                projects.insert(id, false);
+            }
+        }
+    }
+    let tickets = crate::visibility::tickets_in_any_state(conn, actor, &tickets).await?;
+    for (project, readable) in &mut projects {
+        *readable = reads_project(conn, actor, *project).await?;
+    }
+    for data in &mut data {
+        let predecessor = uuid_at(data, "predecessorId");
+        let source = uuid_at(data, "copiedFromTicketId");
+        let moved = [
+            (
+                "fromProjectId",
+                "fromStatusId",
+                uuid_at(data, "fromProjectId"),
+            ),
+            ("toProjectId", "toStatusId", uuid_at(data, "toProjectId")),
+        ];
+        let Some(data) = data.as_object_mut() else {
+            continue;
+        };
+        if predecessor.is_some_and(|id| !tickets.contains(&id)) {
+            for key in [
+                "predecessorId",
+                "predecessorKey",
+                "predecessorCategory",
+                "reason",
+            ] {
+                data.remove(key);
+            }
+        }
+        if source.is_some_and(|id| !tickets.contains(&id)) {
+            data.remove("copiedFromTicketId");
+        }
+        for (project_key, state_key, project) in moved {
+            if project.is_some_and(|id| !projects[&id]) {
+                data.remove(project_key);
+                data.remove(state_key);
+            }
+        }
+        if let Some(Value::Array(ids)) = data.get_mut("subtreeIds") {
+            ids.retain(|id| {
+                id.as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .is_some_and(|id| tickets.contains(&id))
+            });
+        }
+    }
+    Ok(data)
+}
+
+/// The revision before each of `revisions` in the Ticket's history: the greatest number below it, which is not always one
+/// less (see [`history_row`]). The first revision has none.
+async fn previous_revisions(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+    revisions: &[i64],
+) -> Result<HashMap<i64, i64>, CoreError> {
+    if revisions.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let pairs: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT n, previous.revision_no FROM unnest($2::bigint[]) AS asked(n)
+         CROSS JOIN LATERAL (SELECT r.revision_no FROM penfii.ticket_revisions r WHERE r.ticket_id=$1 AND r.revision_no<n
+                             ORDER BY r.revision_no DESC LIMIT 1) previous",
+    )
+    .bind(ticket_id)
+    .bind(revisions)
+    .fetch_all(conn)
+    .await?;
+    Ok(pairs.into_iter().collect())
 }
 
 /// Activity: what happened to this Ticket, newest first. Field changes are derived from the
@@ -142,38 +354,6 @@ pub(super) fn is_link_activity(kind: &str) -> bool {
             | "ticket.milestones_changed"
     )
 }
-
-/// Which OAuth client made each change that came through MCP. The Activity row or revision is the
-/// person's own; what names the client is the MCP call that wrote it ([`crate::origin`]): the row's
-/// `command_id` is that call's `mcp_call_log` id. A change made in the web app has a command id of
-/// its own and no client; a change whose log row has been purged has no marker either.
-///
-/// Rows written before command ids named the call are matched the old way, by the log's
-/// (Ticket, revision) or the comment a `ticket_comment` call created. Only those rows are looked up
-/// so: a row whose command is a known call never falls back.
-struct McpClients {
-    by_call: HashMap<Uuid, String>,
-    earlier: HashMap<Earlier, String>,
-}
-
-impl McpClients {
-    fn via(&self, command_id: Uuid, earlier: Option<&Earlier>) -> Option<String> {
-        self.by_call
-            .get(&command_id)
-            .or_else(|| earlier.and_then(|key| self.earlier.get(key)))
-            .cloned()
-    }
-}
-
-/// What a row was matched by before command ids named the call.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Earlier {
-    Revision(Uuid, i64),
-    Comment(String),
-}
-
-/// Each row's command id and its earlier key, in the rows' order.
-type ClientKeys = Vec<(Uuid, Option<Earlier>)>;
 
 /// The name of the AI app behind each of these commands that was an MCP call, while its call is still logged: the
 /// command id of an event made inside a call is the call's id (`origin::command_id`).
@@ -196,93 +376,32 @@ pub(crate) async fn client_names(
     .collect())
 }
 
-async fn mcp_clients(conn: &mut PgConnection, keys: &ClientKeys) -> Result<McpClients, CoreError> {
-    let mut found = McpClients {
-        by_call: HashMap::new(),
-        earlier: HashMap::new(),
-    };
-    if keys.is_empty() {
-        return Ok(found);
-    }
-    let commands: Vec<Uuid> = keys.iter().map(|(command, _)| *command).collect();
-    found.by_call = client_names(conn, &commands).await?;
-    let (mut tickets, mut numbers, mut comments) = (Vec::new(), Vec::new(), Vec::new());
-    for (command, earlier) in keys {
-        match earlier {
-            _ if found.by_call.contains_key(command) => {}
-            Some(Earlier::Revision(ticket, no)) => {
-                tickets.push(ticket.to_string());
-                numbers.push(*no);
-            }
-            Some(Earlier::Comment(id)) => comments.push(id.clone()),
-            None => {}
+/// The names behind the history rows that do not hold one themselves (`via`, PFI-356). The Activity row or revision is the
+/// person's own; what names the app is the MCP call that wrote it ([`crate::origin`]), found by the row's command id
+/// alone. Migration 0013 filled `via` for everything older, so this finds only what a v0.8.0 server that is still
+/// running beside the upgrade writes. A row without a name was not made through an app, or it can no longer be told.
+async fn unnamed(
+    conn: &mut PgConnection,
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<HashMap<Uuid, String>, CoreError> {
+    let mut commands = Vec::new();
+    for row in rows {
+        if row.try_get::<Option<String>, _>("via")?.is_none() {
+            commands.push(row.try_get("command_id")?);
         }
     }
-    if tickets.is_empty() && comments.is_empty() {
-        return Ok(found);
-    }
-    let rows = sqlx::query(
-        "SELECT DISTINCT ON (l.resource_type, l.resource_id, l.resource_revision)
-                l.resource_type, l.resource_id, l.resource_revision, c.client_name
-         FROM penfii.mcp_call_log l JOIN penfii.oauth_clients c ON c.id = l.client_pk
-         WHERE l.outcome = 'ok'
-           AND ((l.resource_type = 'ticket'
-                 AND (l.resource_id, l.resource_revision) IN
-                     (SELECT x.t, x.r FROM unnest($1::text[], $2::bigint[]) AS x(t, r)))
-             OR (l.resource_type = 'ticket_comment' AND l.operation = 'ticket.comment'
-                 AND l.resource_id = ANY($3)))
-         ORDER BY l.resource_type, l.resource_id, l.resource_revision, l.at",
-    )
-    .bind(&tickets)
-    .bind(&numbers)
-    .bind(&comments)
-    .fetch_all(&mut *conn)
-    .await?;
-    for row in rows {
-        let id: String = row.try_get("resource_id")?;
-        let key = match row.try_get::<Option<i64>, _>("resource_revision")? {
-            Some(revision) => match Uuid::parse_str(&id) {
-                Ok(ticket) => Earlier::Revision(ticket, revision),
-                Err(_) => continue,
-            },
-            None => Earlier::Comment(id),
-        };
-        found.earlier.insert(key, row.try_get("client_name")?);
-    }
-    Ok(found)
+    client_names(conn, &commands).await
 }
 
-/// The key an Activity row had in the earlier matching: its comment, or the revision it produced
-/// (link kinds other than creation only point at whatever revision was current, so they had none).
-fn earlier_key(row: &sqlx::postgres::PgRow) -> Result<Option<Earlier>, sqlx::Error> {
-    let kind: String = row.try_get("activity_kind")?;
-    if kind == "ticket.commented" {
-        let data: Value = row.try_get("data")?;
-        return Ok(data
-            .get("commentId")
-            .and_then(Value::as_str)
-            .map(|id| Earlier::Comment(id.to_string())));
-    }
-    if is_link_activity(&kind) && kind != "ticket.created" {
-        return Ok(None);
-    }
-    let ticket_id: Uuid = row.try_get("ticket_id")?;
-    Ok(row
-        .try_get::<Option<i64>, _>("ticket_revision_no")?
-        .map(|no| Earlier::Revision(ticket_id, no)))
-}
-
-fn activity_keys(rows: &[sqlx::postgres::PgRow]) -> Result<ClientKeys, sqlx::Error> {
-    rows.iter()
-        .map(|row| Ok((row.try_get("command_id")?, earlier_key(row)?)))
-        .collect()
-}
-
-fn activity_via(
-    clients: &McpClients,
+/// The app's name of one history row: its own, or the one [`unnamed`] found.
+fn row_via(
+    names: &HashMap<Uuid, String>,
     row: &sqlx::postgres::PgRow,
 ) -> Result<Option<String>, sqlx::Error> {
-    Ok(clients.via(row.try_get("command_id")?, earlier_key(row)?.as_ref()))
+    if let Some(stored) = row.try_get("via")? {
+        return Ok(Some(stored));
+    }
+    Ok(names.get(&row.try_get::<Uuid, _>("command_id")?).cloned())
 }
 
 pub async fn ticket_activity(
@@ -299,7 +418,7 @@ pub async fn ticket_activity(
     let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = read_access(&mut tx, actor_id, ticket_id).await?;
     let mut rows = sqlx::query(
-        "SELECT a.id,a.ticket_id,a.ticket_revision_no,a.actor_user_id,u.display_name AS actor_name,a.activity_kind,a.data,a.command_id,a.occurred_at
+        "SELECT a.id,a.ticket_id,a.ticket_revision_no,a.actor_user_id,u.display_name AS actor_name,a.activity_kind,a.data,a.command_id,a.via,a.occurred_at
          FROM penfii.activity_entries a LEFT JOIN penfii.users u ON u.id=a.actor_user_id
          WHERE a.ticket_id=$1 AND ($2::timestamptz IS NULL OR (a.occurred_at,a.id) < ($2::timestamptz,$3::uuid))
          ORDER BY a.occurred_at DESC,a.id DESC LIMIT $4",
@@ -320,10 +439,12 @@ pub async fn ticket_activity(
             with_revision.push(no);
         }
     }
-    let revisions = with_previous(with_revision.into_iter());
+    let previous = previous_revisions(&mut tx, ticket_id, &with_revision).await?;
+    with_revision.extend(previous.values());
     let names = status_names(&mut tx, access.project_id).await?;
-    let views = revision_views(&mut tx, actor_id, ticket_id, &revisions, &names).await?;
-    let clients = mcp_clients(&mut tx, &activity_keys(&rows)?).await?;
+    let views = revision_views(&mut tx, actor_id, ticket_id, &with_revision, &names).await?;
+    let clients = unnamed(&mut tx, &rows).await?;
+    let data = readable_data(&mut tx, actor_id, &rows).await?;
     tx.commit().await?;
     let next_cursor = if more {
         match rows.last() {
@@ -338,20 +459,23 @@ pub async fn ticket_activity(
     };
     let items = rows
         .into_iter()
-        .map(|row| -> Result<_, sqlx::Error> {
+        .zip(data)
+        .map(|(row, data)| -> Result<_, sqlx::Error> {
             Ok({
                 let kind: String = row.try_get("activity_kind")?;
                 let revision_no: Option<i64> = row.try_get("ticket_revision_no")?;
                 let changes = match (kind.as_str(), revision_no) {
                     (kind, _) if is_link_activity(kind) => Vec::new(),
                     (_, None) => Vec::new(),
-                    (_, Some(n)) => match (views.get(&(n - 1)), views.get(&n)) {
+                    (_, Some(n)) => match (
+                        previous.get(&n).and_then(|before| views.get(before)),
+                        views.get(&n),
+                    ) {
                         (Some(from), Some(to)) => work_history::diff(from, to),
                         _ => Vec::new(),
                     },
                 };
-                let via = activity_via(&clients, &row)?;
-                let data: Value = row.try_get("data")?;
+                let via = row_via(&clients, &row)?;
                 TicketActivity {
                     id: row.try_get("id")?,
                     ticket_id: row.try_get("ticket_id")?,
@@ -380,18 +504,18 @@ pub async fn activity(
     crate::db::make_instance_key(&mut conn).await;
     let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let _ = require_project_role(&mut tx, project_id, actor_id, false).await?;
-    let rows=sqlx::query("SELECT a.id,a.ticket_id,a.origin_channel_id,a.ticket_revision_no,a.actor_user_id,u.display_name AS actor_name,a.activity_kind,a.data,a.command_id,a.occurred_at FROM penfii.activity_entries a JOIN penfii.tickets t ON t.id=a.ticket_id AND t.trashed_at IS NULL AND t.purged_at IS NULL LEFT JOIN penfii.users u ON u.id=a.actor_user_id WHERE a.origin_project_id=$1 AND (t.project_id=a.origin_project_id OR a.activity_kind='ticket.moved_out') ORDER BY a.occurred_at DESC,a.id DESC LIMIT 100").bind(project_id).fetch_all(&mut *tx).await?;
-    let clients = mcp_clients(&mut tx, &activity_keys(&rows)?).await?;
+    let rows=sqlx::query("SELECT a.id,a.ticket_id,a.origin_channel_id,a.ticket_revision_no,a.actor_user_id,u.display_name AS actor_name,a.activity_kind,a.data,a.command_id,a.via,a.occurred_at FROM penfii.activity_entries a JOIN penfii.tickets t ON t.id=a.ticket_id AND t.trashed_at IS NULL AND t.purged_at IS NULL LEFT JOIN penfii.users u ON u.id=a.actor_user_id WHERE a.origin_project_id=$1 AND (t.project_id=a.origin_project_id OR a.activity_kind='ticket.moved_out') ORDER BY a.occurred_at DESC,a.id DESC LIMIT 100").bind(project_id).fetch_all(&mut *tx).await?;
+    let clients = unnamed(&mut tx, &rows).await?;
+    let data = readable_data(&mut tx, actor_id, &rows).await?;
     let mut out = Vec::new();
-    for row in rows {
+    for (row, data) in rows.into_iter().zip(data) {
         let channel: Option<Uuid> = row.try_get("origin_channel_id")?;
         if !channel_allowed(&mut tx, channel, actor_id).await? {
             continue;
         }
         let kind: String = row.try_get("activity_kind")?;
         let revision_no: Option<i64> = row.try_get("ticket_revision_no")?;
-        let via = activity_via(&clients, &row)?;
-        let data: Value = row.try_get("data")?;
+        let via = row_via(&clients, &row)?;
         out.push(TicketActivity {
             id: row.try_get("id")?,
             ticket_id: row.try_get("ticket_id")?,
@@ -424,7 +548,7 @@ pub async fn revisions(
     let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = read_access(&mut tx, actor_id, ticket_id).await?;
     let mut rows = sqlx::query(
-        "SELECT r.revision_no,r.actor_user_id,u.display_name AS actor_name,r.recorded_at,r.restore_source_revision_no,r.command_id
+        "SELECT r.revision_no,r.actor_user_id,u.display_name AS actor_name,r.recorded_at,r.restore_source_revision_no,r.command_id,r.via
          FROM penfii.ticket_revisions r LEFT JOIN penfii.users u ON u.id=r.actor_user_id
          WHERE r.ticket_id=$1 AND ($2::bigint IS NULL OR r.revision_no < $2)
          ORDER BY r.revision_no DESC LIMIT $3",
@@ -440,19 +564,11 @@ pub async fn revisions(
     for row in &rows {
         listed.push(row.try_get::<i64, _>("revision_no")?);
     }
-    let numbers = with_previous(listed.into_iter());
+    let previous = previous_revisions(&mut tx, ticket_id, &listed).await?;
+    listed.extend(previous.values());
     let names = status_names(&mut tx, access.project_id).await?;
-    let views = revision_views(&mut tx, actor_id, ticket_id, &numbers, &names).await?;
-    let keys = rows
-        .iter()
-        .map(|row| {
-            Ok((
-                row.try_get("command_id")?,
-                Some(Earlier::Revision(ticket_id, row.try_get("revision_no")?)),
-            ))
-        })
-        .collect::<Result<ClientKeys, sqlx::Error>>()?;
-    let clients = mcp_clients(&mut tx, &keys).await?;
+    let views = revision_views(&mut tx, actor_id, ticket_id, &listed, &names).await?;
+    let clients = unnamed(&mut tx, &rows).await?;
     tx.commit().await?;
     let next_before = if more {
         match rows.last() {
@@ -467,8 +583,8 @@ pub async fn revisions(
         .map(|row| -> Result<_, sqlx::Error> {
             Ok({
                 let revision_no: i64 = row.try_get("revision_no")?;
-                let changed_fields = match (views.get(&(revision_no - 1)), views.get(&revision_no))
-                {
+                let before = previous.get(&revision_no).and_then(|no| views.get(no));
+                let changed_fields = match (before, views.get(&revision_no)) {
                     (Some(from), Some(to)) => work_history::diff(from, to)
                         .into_iter()
                         .map(|change| change.field)
@@ -482,10 +598,7 @@ pub async fn revisions(
                     recorded_at: row.try_get("recorded_at")?,
                     changed_fields,
                     restore_source_revision_no: row.try_get("restore_source_revision_no")?,
-                    via: clients.via(
-                        row.try_get("command_id")?,
-                        Some(&Earlier::Revision(ticket_id, revision_no)),
-                    ),
+                    via: row_via(&clients, &row)?,
                 }
             })
         })
@@ -494,33 +607,38 @@ pub async fn revisions(
 }
 
 /// One revision opened on demand: what changed in it, and how it differs from the current
-/// Ticket, with the fields that could be restored.
+/// Ticket, with the fields that could be restored. The answer names the history row it shows (see [`history_row`]).
 pub async fn revision_detail(
     pool: &PgPool,
     actor_id: Uuid,
     ticket_id: Uuid,
     revision_no: i64,
+    include_snapshot: bool,
 ) -> Result<RevisionDetail, CoreError> {
     let mut conn = pool.acquire().await?;
     crate::db::make_instance_key(&mut conn).await;
     let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let access = read_access(&mut tx, actor_id, ticket_id).await?;
+    let revision_no = history_row(&mut tx, ticket_id, revision_no)
+        .await?
+        .ok_or(CoreError::NotFound)?;
     let row = sqlx::query(
-        "SELECT r.snapshot,r.actor_user_id,u.display_name AS actor_name,r.recorded_at,r.restore_source_revision_no
+        "SELECT r.snapshot,r.actor_user_id,u.display_name AS actor_name,r.recorded_at,r.restore_source_revision_no,r.command_id,r.via
          FROM penfii.ticket_revisions r LEFT JOIN penfii.users u ON u.id=r.actor_user_id
          WHERE r.ticket_id=$1 AND r.revision_no=$2",
     )
     .bind(ticket_id)
     .bind(revision_no)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(CoreError::NotFound)?;
+    .fetch_one(&mut *tx)
+    .await?;
     let snapshot: Value = row.try_get("snapshot")?;
     let names = status_names(&mut tx, access.project_id).await?;
-    let previous = revision_views(&mut tx, actor_id, ticket_id, &[revision_no - 1], &names).await?;
+    let before = previous_revisions(&mut tx, ticket_id, &[revision_no]).await?;
+    let before: Vec<i64> = before.into_values().collect();
+    let previous = revision_views(&mut tx, actor_id, ticket_id, &before, &names).await?;
     let at_revision =
         revision_view(&mut tx, actor_id, ticket_id, revision_no, &snapshot, &names).await?;
-    let changes_from_previous = match previous.get(&(revision_no - 1)) {
+    let changes_from_previous = match previous.values().next() {
         Some(before) => work_history::diff(before, &at_revision),
         None => Vec::new(),
     };
@@ -548,8 +666,27 @@ pub async fn revision_detail(
             reason: reason.map(str::to_owned),
         });
     }
+    let clients = unnamed(&mut tx, std::slice::from_ref(&row)).await?;
+    let via = row_via(&clients, &row)?;
+    let snapshot = match include_snapshot {
+        true => Some(
+            snapshot_as_read(
+                &mut tx,
+                actor_id,
+                ticket_id,
+                access.project_id,
+                revision_no,
+                &snapshot,
+                &names,
+            )
+            .await?,
+        ),
+        false => None,
+    };
     tx.commit().await?;
     Ok(RevisionDetail {
+        via,
+        snapshot,
         revision_no,
         current_revision_no: current.revision_no,
         actor_user_id: row.try_get("actor_user_id")?,

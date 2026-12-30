@@ -8,6 +8,7 @@ import { Button, Dialog, Field } from '../../design/ui'
 import { isArchived } from '../spaces/lifecycle'
 import { useChartScale } from '../../ui/chartScale'
 import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
+import { noAnswer } from '../../ui/lostAnswer'
 import { notify } from '../../design/notices'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
@@ -81,7 +82,7 @@ function WorkflowEditorBody({ workspaceId, projectId }: { workspaceId: string; p
   const stacked = useWidth(STACKED_MAX_WIDTH)
   const phone = useWidth(MOBILE_MAX_WIDTH)
   const [restored, setRestored] = useState(false)
-  const [draftNote, setDraftNote] = useState<'saved' | 'failed' | null>(null)
+  const [draftNote, setDraftNote] = useState<'saved' | 'failed' | 'lost' | null>(null)
   const [savingDraft, setSavingDraft] = useState(false)
   const [review, setReview] = useState<Review | null>(null)
   const [conflict, setConflict] = useState<WorkflowDefinition | null>(null)
@@ -140,7 +141,7 @@ function WorkflowEditorBody({ workspaceId, projectId }: { workspaceId: string; p
       return true
     } catch (cause) {
       if (editingEnded(errorCode(cause))) setLocked(true)
-      else setDraftNote('failed')
+      else setDraftNote(noAnswer(cause) ? 'lost' : 'failed')
       return false
     } finally {
       setSavingDraft(false)
@@ -225,7 +226,7 @@ function WorkflowEditorBody({ workspaceId, projectId }: { workspaceId: string; p
         void open()
         return
       }
-      setReview((current) => (current ? { ...current, applying: false, failed: true } : current))
+      setReview((current) => (current ? { ...current, applying: false, failed: noAnswer(cause) ? 'lost' : true } : current))
     }
   }
 
@@ -279,7 +280,7 @@ function WorkflowEditorBody({ workspaceId, projectId }: { workspaceId: string; p
         <h2>{title}</h2>
         {draftTab ? (
           <span className="wfe-status" role="status">
-            {draftNote === 'saved' ? t('wfe.draft.saved') : draftNote === 'failed' ? t('wfe.draft.failed') : draftUnsaved ? t('wfe.dirty') : changed ? '' : t('wfe.clean')}
+            {draftNote === 'saved' ? t('wfe.draft.saved') : draftNote === 'failed' ? t('wfe.draft.failed') : draftNote === 'lost' ? t('lost.save') : draftUnsaved ? t('wfe.dirty') : changed ? '' : t('wfe.clean')}
           </span>
         ) : null}
         {manage && draftTab ? (
@@ -733,7 +734,7 @@ function Settings({ mode, stored, manage, onMode }: { mode: 'FLEXIBLE' | 'CONTRO
 
 // ---- Review (validate and apply) and conflict --------------------------------------------------
 
-type Review = { state: 'checking' | 'ready'; report: WorkflowValidation | null; acknowledged: Set<string>; applying: boolean; failed: boolean }
+type Review = { state: 'checking' | 'ready'; report: WorkflowValidation | null; acknowledged: Set<string>; applying: boolean; failed: boolean | 'lost' }
 
 function ReviewDialog({ review, body, states, onChange, onApply, onClose, onAddExits }: { review: Review; body: WorkflowDraftBody; states: WorkflowState[]; onChange: (next: Review) => void; onApply: () => void; onClose: () => void; onAddExits: (ends: WorkflowState[]) => void }) {
   const { t } = useI18n()
@@ -768,7 +769,6 @@ function ReviewDialog({ review, body, states, onChange, onApply, onClose, onAddE
   return (
     <Dialog open title={t('wfe.review.title')} onClose={() => { if (!review.applying) onClose() }} size="md">
       {review.state === 'checking' ? <p className="hint" role="status">{t('wfe.review.checking')}</p> : null}
-      {review.failed ? <p className="form-error" role="alert">{t('wfe.apply.failed')}</p> : null}
       {report ? (
         <div className="wfe-review">
           <p>{t('wfe.review.impact', { added: report.impact.added, removed: report.impact.removed, changed: report.impact.changed })}</p>
@@ -838,6 +838,7 @@ function ReviewDialog({ review, body, states, onChange, onApply, onClose, onAddE
         </div>
       ) : null}
       <div className="dialog-actions">
+        {review.failed ? <p className="form-error" role="alert">{t(review.failed === 'lost' ? 'lost.done' : 'wfe.apply.failed')}</p> : null}
         <Button variant="secondary" onClick={onClose} disabled={review.applying}>{t('wfe.review.close')}</Button>
         <Button onClick={onApply} disabled={!ready}>{review.applying ? t('wfe.review.applying') : t('wfe.review.apply')}</Button>
       </div>

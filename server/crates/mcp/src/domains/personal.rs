@@ -128,7 +128,10 @@ async fn me_get(ctx: &McpContext, principal: &Principal, op: &Operation) -> Resu
     async {
         require_policy(ctx, principal, op.risk).await?;
         let me = penfii_core::identity::load_user(pool, user).await?;
-        Ok(done(to_value(&me)?))
+        let mut answer = to_value(&me)?;
+        answer["notificationLocale"] =
+            json!(penfii_core::identity::notification_locale(pool, user).await?);
+        Ok(done(answer))
     }
     .await
 }
@@ -791,7 +794,8 @@ fn schema_profile_update() -> Value {
             "timeZone": {"type": ["string", "null"], "description": "IANA zone."},
             "statusEmoji": {"type": ["string", "null"]},
             "statusText": {"type": ["string", "null"]},
-            "statusClearAt": {"type": ["string", "null"], "format": "date-time"}
+            "statusClearAt": {"type": ["string", "null"], "format": "date-time"},
+            "locale": {"type": "string", "enum": ["ko-KR", "en-US"], "description": "The language of e-mail and push notifications. The web app's screen language is each browser's own."}
         }),
         &[],
     )
@@ -819,6 +823,15 @@ async fn me_update_profile(
                 Some(_) => Err(Failure::invalid(format!("{name} must be text or null"))),
             }
         };
+        // Checked before anything is written, so a wrong value changes nothing.
+        let locale = match given.get("locale") {
+            None => None,
+            Some(Value::String(locale)) => {
+                penfii_core::identity::require_locale(locale)?;
+                Some(locale.clone())
+            }
+            Some(_) => return Err(Failure::invalid("locale must be ko-KR or en-US")),
+        };
         let status_clear_at = match given.get("statusClearAt") {
             None => current.status_clear_at,
             Some(Value::Null) => None,
@@ -839,6 +852,10 @@ async fn me_update_profile(
             },
         )
         .await?;
+        // Written last: a call the profile refuses leaves the language as it was too.
+        if let Some(locale) = &locale {
+            penfii_core::identity::set_locale(pool, user, locale).await?;
+        }
         Ok(done(to_value(&updated)?))
     }
     .await
@@ -1207,7 +1224,7 @@ pub static OPS: &[Operation] = &[
         "me.update_profile",
         "me_update_profile",
         "Change my public profile",
-        "Change your display name, job title, time zone or status. Fields you leave out stay as they are; null clears one. E-mail, password and avatar are changed in the web app.",
+        "Change your display name, job title, time zone, status, or the language of your e-mail and push notifications. Fields you leave out stay as they are; null clears one. E-mail, password and avatar are changed in the web app.",
         W,
         RiskClass::Write,
         NONE,

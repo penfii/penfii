@@ -26,6 +26,15 @@ pub const STALE_AFTER_SECONDS: i64 = 300;
 pub struct ConsumerWait {
     pub consumer: String,
     pub oldest_waiting_seconds: i64,
+    /// How many are due and not yet done.
+    pub due: i64,
+}
+
+/// Events whose deliveries are not made yet, of those that are due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Undispatched {
+    pub events: i64,
+    pub oldest_seconds: i64,
 }
 
 /// One reading.
@@ -36,6 +45,9 @@ pub struct Snapshot {
     pub consumers: Vec<ConsumerWait>,
     /// Receipts a consumer gave up on (`DEAD`).
     pub dead: i64,
+    pub outbox: Undispatched,
+    /// When the last backup that succeeded ended, if one is recorded.
+    pub last_backup: Option<DateTime<Utc>>,
 }
 
 impl Snapshot {
@@ -101,7 +113,7 @@ pub async fn read(pool: &PgPool) -> Result<Snapshot, CoreError> {
     // for an outage (`held_since`). Each arm is within the
     // predicate of one of the claim indexes.
     let rows = sqlx::query(
-        "SELECT consumer,
+        "SELECT consumer, count(*) AS due,
                 extract(epoch FROM now() - min(COALESCE(held_since, CASE WHEN state = 'PENDING' THEN available_at ELSE lease_until END)))::bigint AS waited
          FROM penfii.consumer_receipts
          WHERE (state = 'PENDING' AND NOT waiting AND available_at <= now()) OR (waiting AND (available_at <= now() OR held_since IS NOT NULL))
@@ -116,16 +128,33 @@ pub async fn read(pool: &PgPool) -> Result<Snapshot, CoreError> {
         consumers.push(ConsumerWait {
             consumer: row.try_get("consumer")?,
             oldest_waiting_seconds: row.try_get::<Option<i64>, _>("waited")?.unwrap_or(0).max(0),
+            due: row.try_get("due")?,
         });
     }
     let dead: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.consumer_receipts WHERE state = 'DEAD'")
             .fetch_one(pool)
             .await?;
+    // What is due at a later time (the clean-up of an upload) is not waiting.
+    let (events, oldest_seconds): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), coalesce(extract(epoch FROM now() - min(available_at)), 0)::bigint
+         FROM penfii.outbox WHERE dispatched_at IS NULL AND available_at <= now()",
+    )
+    .fetch_one(pool)
+    .await?;
+    let last_backup: Option<Option<DateTime<Utc>>> =
+        sqlx::query_scalar("SELECT last_ok_at FROM penfii.operator_records WHERE kind = 'backup'")
+            .fetch_optional(pool)
+            .await?;
     Ok(Snapshot {
         taken_at: Utc::now(),
         consumers,
         dead,
+        outbox: Undispatched {
+            events,
+            oldest_seconds,
+        },
+        last_backup: last_backup.flatten(),
     })
 }
 

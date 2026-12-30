@@ -1,9 +1,9 @@
 import { ApiError } from '@penfii/api-client'
 import { finishPendingLogout, pendingLogout, readMe } from './pendingLogout'
-import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
+import { infiniteQueryOptions, queryOptions, type Query } from '@tanstack/react-query'
 import { meAnswered, ownerStamp } from './pushOwner'
-import { COVERED_STALE_MS, currentFor } from './freshness'
-import type { ArchiveSort, LaterState, ProjectSchedule, RecentVisitKind, ScopeLens, TrashSort, WatchTargetKind } from '@penfii/contracts'
+import { COVERED_STALE_MS, currentFor, noticesCome } from './freshness'
+import type { ArchiveSort, DocNode, LaterState, ProjectSchedule, RecentVisitKind, ScopeLens, TrashSort, WatchTargetKind } from '@penfii/contracts'
 import { withSignal } from '@penfii/api-client'
 import { api } from '../api'
 import { queryKeys } from './queryKeys'
@@ -49,6 +49,10 @@ type Scope = { kind: 'TEAM'; teamId: string } | { kind: 'WORKSPACE' }
  */
 /** Rows per page of the archive and the trash lists. */
 const LIFECYCLE_PAGE = 100
+
+/** Whether another reader on screen holds a current answer: one that reads at every notice, while notices come. */
+const keptByAnother = (query: Query<DocNode[], Error, DocNode[], ReturnType<typeof queryKeys.docTree>>) => noticesCome() && query.state.status === 'success' && !query.state.isInvalidated
+  && query.observers.filter((observer) => observer.options.enabled !== false).length > 1
 
 export const queries = {
   // Session and server
@@ -212,6 +216,8 @@ export const queries = {
   ticketComments: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticketComments(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketComments(ticketId)) }),
   ticketAttachments: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticketAttachments(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketAttachments(ticketId)) }),
   ticketDependencies: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticketDependencies(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketDependencies(ticketId)) }),
+  ticketSnapshot: (ticketId: string, revisionNo: number) =>
+    queryOptions({ queryKey: queryKeys.ticketSnapshot(ticketId, revisionNo), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketRevision(ticketId, revisionNo, { snapshot: true })) }),
   ticketRevision: (ticketId: string, revisionNo: number) =>
     queryOptions({ queryKey: queryKeys.ticketRevision(ticketId, revisionNo), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketRevision(ticketId, revisionNo)) }),
 
@@ -224,10 +230,13 @@ export const queries = {
         return withSignal(signal, () => api.getDocTree(workspaceId, projectId ?? undefined))
       },
       // A Project's side list starts this read before its Docs chunk is there (PFI-176) and watches it as long as the Project is open;
-      // the tree it then mounts uses that answer, unless the read was marked old. The Workspace's tree has no such watcher: what is
-      // in the cache may come from a screen that was still mounted while the next one loaded (the Doc home, then the Docs list on a
-      // phone) and from before a page was made, so every list that mounts reads it again, however recent ('always').
-      refetchOnMount: projectId ? (query) => query.getObserversCount() <= 1 || query.state.isInvalidated : 'always',
+      // the tree it then mounts uses that answer, unless the read was marked old. The Workspace's tree may be in the cache from a
+      // screen that is gone and from before a page was made, so a list that mounts reads it again, however recent ('always'). Not
+      // beside another list that is on screen and reading: every notice is read for that one, and the parts of one Doc screen mount
+      // one after the other (side list, tree, path of the page), which read the tree once each (PFI-344).
+      refetchOnMount: projectId
+        ? (query) => query.getObserversCount() <= 1 || query.state.isInvalidated
+        : (query) => (keptByAnother(query) ? false : 'always'),
       staleTime: currentFor(COVERED_STALE_MS),
     }),
   doc: (docId: string) => queryOptions({ queryKey: queryKeys.doc(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDoc(docId)) }),

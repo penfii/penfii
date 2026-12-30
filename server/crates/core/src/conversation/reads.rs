@@ -123,6 +123,24 @@ pub async fn manual_thread_unread(
     manual_unread(pool, Kind::Thread, cmd).await
 }
 
+/// The read position [`ensure_conversation_read`] made, without its lock.
+pub(super) async fn conversation_read(
+    conn: &mut PgConnection,
+    conversation_id: Uuid,
+    user_id: Uuid,
+) -> Result<ReadState, CoreError> {
+    let row = sqlx::query_as::<_, ReadRow>(
+        "SELECT generation, read_through_seq, manual_unread_from_seq
+         FROM penfii.conversation_reads
+         WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(conversation_id)
+    .bind(user_id)
+    .fetch_one(conn)
+    .await?;
+    Ok(state_from(row))
+}
+
 pub(crate) async fn ensure_conversation_read(
     conn: &mut PgConnection,
     conversation_id: Uuid,
@@ -295,16 +313,7 @@ pub(crate) async fn lock_reader(
     target_id: Uuid,
     delivery: bool,
 ) -> Result<(), CoreError> {
-    let sql = if delivery {
-        "SELECT pg_advisory_xact_lock_shared(hashtextextended('penfii.read:' || $1::text || ':' || $2::text, 0))"
-    } else {
-        "SELECT pg_advisory_xact_lock(hashtextextended('penfii.read:' || $1::text || ':' || $2::text, 0))"
-    };
-    sqlx::query(sql)
-        .bind(user_id)
-        .bind(target_id)
-        .execute(&mut *conn)
-        .await?;
+    crate::locks::read_marker(conn, user_id, target_id, delivery).await?;
     Ok(())
 }
 

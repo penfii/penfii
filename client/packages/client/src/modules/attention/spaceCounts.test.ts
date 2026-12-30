@@ -107,11 +107,32 @@ describe('counting conversations into the Space', () => {
     expect(spaceReads).toHaveLength(3)
   })
 
-  it('reads the Space instead while a read of it is on the wire', async () => {
+  it('counts after a read of the Space that is on the wire, and does not start it over', async () => {
     await onScreen()
     void client.invalidateQueries({ queryKey: KEY })
     applyCounts(client, 'w', ['c'])
+    unreadChanged(client, ['a'])
     expect(asked).toEqual([])
+    // Answered as before the message.
+    await spaceReads[1]?.({ ...seeded(), channels: [channel('c', 1)] })
+    expect(asked.map((item) => item.ids)).toEqual([['c']])
+    await asked[0]?.answer([count('c', 2)])
+    expect(asked.map((item) => item.ids)).toEqual([['c'], ['a']])
+    expect(held().channels[0]?.unreadCount).toBe(2)
+    expect(spaceReads).toHaveLength(2)
+  })
+
+  it('waits for the read that took the place of the one on the wire, and counts once', async () => {
+    await onScreen()
+    void client.invalidateQueries({ queryKey: KEY })
+    applyCounts(client, 'w', ['c'])
+    void client.invalidateQueries({ queryKey: KEY })
+    await settle()
+    await spaceReads[2]?.({ ...seeded(), channels: [channel('c', 4)] })
+    expect(held().channels[0]?.unreadCount).toBe(4)
+    expect(asked.map((item) => item.ids)).toEqual([['c']])
+    await asked[0]?.answer([count('c', 5)])
+    expect(held().channels[0]?.unreadCount).toBe(5)
     expect(spaceReads).toHaveLength(3)
   })
 

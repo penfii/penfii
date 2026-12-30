@@ -30,7 +30,7 @@ export function TeamArchiveSection({ workspaceId, team, canArchive, channelCount
     <section className="card settings-card team-archive" aria-labelledby="team-archive-title">
       <h2 id="team-archive-title">{t('teams.archive.title')}</h2>
       <p className="hint">{canArchive ? t('teams.archive.who') : t('teams.archive.disabled')}</p>
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {error && !open ? <p className="form-error" role="alert">{error}</p> : null}
       <Button type="button" variant="danger" disabled={!canArchive || busy} onClick={() => setOpen(true)}>{t('teams.archive.button')}</Button>
       <Dialog open={open} title={t('teams.archive.confirmTitle', { name: team.name })} onClose={() => setOpen(false)}>
         <p>{t('teams.archive.confirmLead')}</p>
@@ -50,6 +50,7 @@ export function TeamArchiveSection({ workspaceId, team, canArchive, channelCount
           <p className="hint">{t('teams.archive.projectsWarn')}</p>
         </div>
         <div className="dialog-actions">
+          {error ? <p className="form-error" role="alert">{error}</p> : null}
           <Button type="button" variant="secondary" onClick={() => setOpen(false)}>{t('message.cancel')}</Button>
           <Button
             type="button"

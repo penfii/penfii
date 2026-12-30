@@ -33,8 +33,8 @@ function ClosePanel() {
   return selectedId ? <button type="button" onClick={close}>close panel</button> : null
 }
 
-function mount() {
-  return renderWithProviders(<><TimelinePage workspaceId="w" projectId="p" /><ClosePanel /></>, { route: '/w/w/projects/p/timeline', path: '/w/:workspaceId/projects/:projectId/timeline' })
+function mount(search = '') {
+  return renderWithProviders(<><TimelinePage workspaceId="w" projectId="p" /><ClosePanel /></>, { route: `/w/w/projects/p/timeline${search}`, path: '/w/:workspaceId/projects/:projectId/timeline' })
 }
 
 beforeEach(() => {
@@ -45,6 +45,85 @@ beforeEach(() => {
   api.getProjectPlanning.mockResolvedValue({ canManage: false, sprints: [], milestones: [] })
 })
 afterEach(cleanup)
+
+const many = (count: number, unplannedFrom = count) =>
+  schedule({
+    items: Array.from({ length: count }, (_, at) => item(String(at + 1), at < unplannedFrom ? plan('2026-11-02T00:00:00Z', '2026-11-02T09:00:00Z', 540) : null)),
+    edges: [
+      { id: 'near', predecessorId: '1', successorId: '2', waived: false, predecessorCategory: 'NOT_STARTED' },
+      { id: 'far', predecessorId: '2', successorId: String(count), waived: false, predecessorCategory: 'NOT_STARTED' },
+    ],
+  })
+const labels = () => within(screen.getByRole('list', { name: 'Tickets' })).getAllByRole('listitem')
+
+describe('Timeline of a large Project (PFI-326)', () => {
+  it('draws the first 200 lines, says the whole count, and gives the focus to the first new line on "Show more"', async () => {
+    api.getProjectSchedule.mockResolvedValue(many(600))
+    mount()
+    await screen.findByRole('button', { name: 'Show more (200/600)' })
+    expect(labels()).toHaveLength(200)
+    expect(document.querySelectorAll('[data-gantt-bar]')).toHaveLength(200)
+    expect(labels()[0]!.getAttribute('aria-setsize')).toBe('600')
+    expect(document.querySelector('.record-table')!.getAttribute('aria-rowcount')).toBe('601')
+    // An arrow whose other end is not drawn is left out.
+    expect(document.querySelectorAll('path.edge')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Show more (200/600)' }))
+    expect(labels()).toHaveLength(300)
+    expect(document.activeElement?.getAttribute('data-gantt-label')).toBe('201')
+  })
+
+  it('draws the lines with a bar first when there are more than 200, so it never opens without bars', async () => {
+    const late = many(1000, 0).items.map((entry, at) => (at < 960 ? entry : { ...entry, schedule: plan('2026-11-02T00:00:00Z', '2026-11-02T09:00:00Z', 540) }))
+    api.getProjectSchedule.mockResolvedValue(schedule({ items: late, edges: [] }))
+    mount()
+    await screen.findByRole('button', { name: 'Show more (200/1,000)' })
+    expect(document.querySelectorAll('[data-gantt-bar]')).toHaveLength(40)
+    expect(labels()[0]!.querySelector('[data-gantt-label]')?.getAttribute('data-gantt-label') ?? labels()[0]!.getAttribute('data-gantt-label')).toBe('961')
+  })
+
+  it('holds the limit with more than 200 planned lines: the first 200 are planned ones', async () => {
+    const items = many(500, 0).items.map((entry, at) => (at < 100 ? entry : { ...entry, schedule: plan('2026-11-02T00:00:00Z', '2026-11-02T09:00:00Z', 540) }))
+    api.getProjectSchedule.mockResolvedValue(schedule({ items, edges: [] }))
+    mount()
+    await screen.findByRole('button', { name: 'Show more (200/500)' })
+    expect(labels()).toHaveLength(200)
+    expect(document.querySelectorAll('[data-gantt-bar]')).toHaveLength(200)
+    expect(document.querySelector('[data-gantt-label]')!.getAttribute('data-gantt-label')).toBe('101')
+  })
+
+  it('keeps the order of 200 lines or fewer, and changes it from 201', async () => {
+    for (const [count, first] of [[200, '1'], [201, '201']] as const) {
+      api.getProjectSchedule.mockResolvedValue(schedule({ items: many(count, 0).items.map((entry, at) => (at === count - 1 ? { ...entry, schedule: plan('2026-11-02T00:00:00Z', '2026-11-02T09:00:00Z', 540) } : entry)), edges: [] }))
+      mount()
+      await waitFor(() => expect(document.querySelector('[data-gantt-label]')).toBeTruthy())
+      expect(document.querySelector('[data-gantt-label]')!.getAttribute('data-gantt-label')).toBe(first)
+      cleanup()
+    }
+  })
+
+  it('draws the line of the Ticket a link opens, apart from the first 200, with its place', async () => {
+    api.getProjectSchedule.mockResolvedValue(many(600))
+    mount('?panel=ticket:500')
+    await screen.findByRole('button', { name: 'Show more (200/600)' })
+    expect(labels()).toHaveLength(201)
+    expect(labels()[200]!.getAttribute('aria-posinset')).toBe('500')
+    expect(screen.getByText('500 / 600')).toBeTruthy()
+    // Opened from its line, it keeps the line when the panel closes, and the focus goes back to it.
+    fireEvent.click(document.querySelector('[data-gantt-label="500"]')!)
+    fireEvent.click(screen.getByRole('button', { name: 'close panel' }))
+    expect(document.querySelector('[data-gantt-bar="500"]')).toBeTruthy()
+    expect([document.activeElement?.getAttribute('data-gantt-bar'), document.activeElement?.getAttribute('data-gantt-label')]).toContain('500')
+  })
+
+  it('cuts the unplanned list on its own and focuses its first new entry', async () => {
+    api.getProjectSchedule.mockResolvedValue(many(450, 100))
+    mount()
+    const region = await screen.findByRole('region', { name: 'Unplanned' })
+    fireEvent.click(within(region).getByRole('button', { name: 'Show more (200/350)' }))
+    expect(within(region).getAllByRole('listitem')).toHaveLength(300)
+    expect(document.activeElement?.textContent).toContain('PFI-301')
+  })
+})
 
 describe('Timeline', () => {
   it('draws a bar for each planned Ticket, an arrow for each dependency, and lists the unplanned work with its reason', async () => {
@@ -133,6 +212,14 @@ describe('Timeline', () => {
     mount()
     fireEvent.keyDown(await screen.findByRole('button', { name: /^PFI-1 Task 1, / }), { key: 'ArrowRight', altKey: true })
     await screen.findAllByText(/changed|conflict/i)
+    await waitFor(() => expect(api.getProjectSchedule.mock.calls.length).toBeGreaterThan(1))
+  })
+
+  it('does not say that a change failed when its answer was lost, and reads the plan again', async () => {
+    api.updateTicket.mockRejectedValue(new TypeError('Failed to fetch'))
+    mount()
+    fireEvent.keyDown(await screen.findByRole('button', { name: /^PFI-1 Task 1, / }), { key: 'ArrowRight', altKey: true })
+    expect((await screen.findAllByText(/we do not know whether it was done/)).length).toBeGreaterThan(0)
     await waitFor(() => expect(api.getProjectSchedule.mock.calls.length).toBeGreaterThan(1))
   })
 

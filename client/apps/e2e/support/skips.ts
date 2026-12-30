@@ -25,6 +25,12 @@ const NO_KEY = 'the stack has no VAPID key (PENFII_VAPID_PRIVATE_KEY)'
 
 export const SKIPS: readonly SkipEntry[] = [
   {
+    reason: 'set E2E_MEASURE_TICKETS to the number of Tickets to measure the screens with',
+    kind: 'environment',
+    coveredBy: 'a run of that spec alone on a quiet machine: E2E_MEASURE_TICKETS=1000 apps/e2e/run.sh pfi326-measure; large-project.spec.ts holds the node limits',
+    gap: 'no time, request size or memory is measured in the suite',
+  },
+  {
     reason: 'set E2E_FAULTS=1 (run.sh then stops and starts services of its stack)',
     kind: 'environment',
     coveredBy: 'a run of that spec alone: E2E_FAULTS=1 apps/e2e/run.sh pfi271-5-storage-down.spec.ts; server tests of the 503 and of doctor',
@@ -62,6 +68,13 @@ export const SKIPS: readonly SkipEntry[] = [
     kind: 'engine',
     coveredBy: 'Chromium with the real service worker; the unit tests of sw.js and of the sign-out and sign-in around it',
     gap: 'a push reaching the worker in Firefox and Safari',
+  },
+  {
+    reason: 'a browser font size is set through a Chromium DevTools command',
+    kind: 'engine',
+    coveredBy: 'Chromium with a 24px browser font; the zoomed screen and the text spacing of the same spec, which run in all three engines; pfi094-responsive with a root font size of 200 %',
+    gap: 'a browser font size setting in Firefox and Safari over the Ticket, a Doc and a chat at very large text',
+    ticket: 'PFI-116',
   },
   { reason: 'Playwright does not emulate a mobile device in Firefox', ...PHONE_FIREFOX },
   {

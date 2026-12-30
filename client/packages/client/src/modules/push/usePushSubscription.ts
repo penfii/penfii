@@ -5,6 +5,7 @@ import type { PushSubscriptionInfo } from '@penfii/contracts'
 import { api } from '../../api'
 import { subscribeThisDevice, withPushLock } from './pushDevice'
 import { currentEnvironment, pushSupport, type PushSupport } from './pushSupport'
+import { noAnswer } from '../../ui/lostAnswer'
 
 export type PushState =
   | { kind: 'loading' }
@@ -64,7 +65,7 @@ export function usePushSubscription() {
   const [endpoint, setEndpoint] = useState<string | null>(null)
   const [permission, setPermission] = useState<NotificationPermission>(() => (typeof Notification === 'undefined' ? 'default' : Notification.permission))
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'lost.done' | 'push.error'>(false)
 
   // This browser's own subscription, if it has one. A subscription cannot exist before the person gave the permission, so the
   // browser is not asked before: WebKit freezes the whole page inside pushManager.getSubscription() while the permission is
@@ -125,8 +126,8 @@ export function usePushSubscription() {
       if (!subscription) return
       setEndpoint(subscription.endpoint)
       await queryClient.invalidateQueries({ queryKey: KEY })
-    } catch {
-      setFailed(true)
+    } catch (error) {
+      setFailed(noAnswer(error) ? 'lost.done' : 'push.error')
     } finally {
       setBusy(false)
     }
@@ -145,8 +146,8 @@ export function usePushSubscription() {
         }
         await api.unsubscribePush(device.id)
         await queryClient.invalidateQueries({ queryKey: KEY })
-      } catch {
-        setFailed(true)
+      } catch (error) {
+        setFailed(noAnswer(error) ? 'lost.done' : 'push.error')
       } finally {
         setBusy(false)
       }

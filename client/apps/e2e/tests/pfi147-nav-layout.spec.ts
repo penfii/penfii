@@ -5,7 +5,7 @@ import { expect, test } from '../support/test'
 // PFI-147, PFI-155: the rail and the sidebar keep their widths in px at 200 % text and wrap inside; a folded sidebar section stays
 // folded after a reload; "Restore defaults" opens it again.
 
-test('at 200 % text the rail and the sidebar keep their width and their text stays inside', async ({ page, request }) => {
+test('at 200 % text the rail widens for its labels, the sidebar keeps its width and their text stays inside', async ({ page, request }) => {
   await page.setViewportSize({ width: 1600, height: 900 })
   const owner = await apiAs(request, accountA.email)
   const workspace = await owner.workspaceId()
@@ -19,8 +19,10 @@ test('at 200 % text the rail and the sidebar keep their width and their text sta
   const before = await widths()
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
   const after = await widths()
-  // Widths are in px: larger text does not widen the rail or the sidebar.
-  expect(Math.abs(after.rail - before.rail)).toBeLessThanOrEqual(1)
+  // The rail is 76px, or 6.9 times its label font (0.68rem) once that is more, so a label fits whole (PFI-352 item 4). The
+  // sidebar's width is in px: larger text does not widen it.
+  expect(Math.abs(before.rail - 76)).toBeLessThanOrEqual(1)
+  expect(Math.abs(after.rail - 0.68 * 32 * 6.9)).toBeLessThanOrEqual(1)
   expect(Math.abs(after.nav - before.nav)).toBeLessThanOrEqual(1)
   const overflowing = await page.evaluate(() => {
     const rail = document.querySelector('.rail')?.getBoundingClientRect()

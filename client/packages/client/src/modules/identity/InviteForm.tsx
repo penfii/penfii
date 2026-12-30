@@ -19,6 +19,7 @@ import { signOutOfServer } from '../push/pushDevice'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { LABEL_MAX } from '../../ui/labelRule'
 import { QueryError, lostRead } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * A link that opens no invitation: it ran out, was cancelled, was replaced by a newer link, or is not
@@ -82,7 +83,7 @@ export function InviteForm({ token }: { token: string }) {
       setJoined(accepted.workspaceId)
     } catch (caught) {
       const reason = passwordReasonKey(caught)
-      setError(reason ? t(reason) : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      setError(reason ? t(reason) : noAnswer(caught) ? t('lost.done') : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
     } finally {
       setBusy(false)
     }

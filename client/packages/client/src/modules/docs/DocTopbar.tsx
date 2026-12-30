@@ -29,7 +29,7 @@ function SavedAt({ text, time }: { text: string; time: string }) {
  * page as it is read.
  */
 export function DocTopbar({
-  topbar, data, workspaceId, scopeProjectId, actions, aside, setAccessOpen, setHistoryOpen, setPlaceAction, session,
+  topbar, data, workspaceId, scopeProjectId, actions, aside, setAccessOpen, onHistory, setPlaceAction, session,
 }: {
   /** The bar itself: its height and its bottom edge are measured. */
   topbar: RefObject<HTMLDivElement | null>
@@ -39,7 +39,7 @@ export function DocTopbar({
   workspaceId: string
   scopeProjectId: string | undefined
   setAccessOpen: (open: boolean) => void
-  setHistoryOpen: (open: boolean) => void
+  onHistory: () => void
   setPlaceAction: (action: PlaceAction) => void
   session: ReturnType<typeof useDocEditSession>
 }) {
@@ -54,12 +54,12 @@ export function DocTopbar({
         {editing ? (
           <>
             <span id="doc-edit-status" role={problem !== null && problem !== 'markers' ? 'alert' : 'status'} className={['doc-status', titleDraft.trim() && problem === null && uploads.failed === 0 && !behind ? '' : 'is-warning'].filter(Boolean).join(' ')}>
-              {!titleDraft.trim() ? t('docs.save.needsTitle') : saving ? t('docs.edit.savingStatus') : problem !== null && problem !== 'markers' ? t('docs.edit.failedStatus') : uploads.failed > 0 ? t('composer.failedBlocksSave') : dirty ? t('docs.edit.unsaved') : <SavedAt text={t(behind ? 'docs.edit.newerSaved' : 'docs.edit.savedAt', { time: SAVED_AT_MARK })} time={formatMessageTime(data.updatedAt, locale)} />}
+              {!titleDraft.trim() ? t('docs.save.needsTitle') : saving ? t('docs.edit.savingStatus') : problem !== null && problem !== 'markers' ? t(problem === 'lost' ? 'docs.edit.lostStatus' : 'docs.edit.failedStatus') : uploads.failed > 0 ? t('composer.failedBlocksSave') : dirty ? t('docs.edit.unsaved') : <SavedAt text={t(behind ? 'docs.edit.newerSaved' : 'docs.edit.savedAt', { time: SAVED_AT_MARK })} time={formatMessageTime(data.updatedAt, locale)} />}
             </span>
             <span className="doc-actions">
               <Button variant="ghost" onClick={finish} disabled={saving}>{t('docs.edit.finish')}</Button>
               {/* A press keeps the focus in the text, so the writing goes on where it was (M39). */}
-              <Button onMouseDown={(event) => event.preventDefault()} onClick={() => void save()} disabled={!canSave} title={titleDraft.trim() ? undefined : t('docs.save.needsTitle')}>{saving ? t('docs.saving') : problem === 'error' ? t('docs.save.retry') : t('docs.save')}</Button>
+              <Button onMouseDown={(event) => event.preventDefault()} onClick={() => void save()} disabled={!canSave} title={titleDraft.trim() ? undefined : t('docs.save.needsTitle')}>{saving ? t('docs.saving') : problem === 'error' || problem === 'lost' ? t('docs.save.retry') : t('docs.save')}</Button>
               {canEdit ? (
                 <Popover label={t('docs.more')} icon={<MoreIcon />} iconOnly align="end">
                   {(close) => <div className="menu-list"><LayoutToggle wide={data.fullWidth === true} busy={actions.layoutBusy} onChange={(next) => { close(); void actions.changeLayout(next) }} /></div>}
@@ -80,7 +80,7 @@ export function DocTopbar({
             </Button>
             {trash ? null : <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={data.id} />}
             {trash ? null : <Button variant="secondary" onClick={() => setAccessOpen(true)}>{t('docs.access.open')}</Button>}
-            <Button variant="secondary" onClick={() => setHistoryOpen(true)}>{t('docs.history')}</Button>
+            <Button variant="secondary" data-history-open onClick={onHistory}>{t('docs.history')}</Button>
             {canEdit ? (
               <Button variant="secondary" disabled={!data.hasUnversionedChanges || !data.title.trim() || actions.versioning} onClick={() => void actions.createVersion()}>{t('docs.version.create')}</Button>
             ) : null}

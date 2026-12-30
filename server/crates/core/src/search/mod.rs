@@ -7,7 +7,9 @@
 mod results;
 use results::{FileLink, display, visible_candidates};
 mod request;
-use request::{Asked, SearchPlan, kind_query, narrow_by_project_and_team, plan_search, resolve};
+use request::{
+    Asked, SearchPlan, kind_query, narrow_by_project_and_team, plan_search, readable, resolve,
+};
 pub mod client;
 pub mod docs;
 pub mod drift;
@@ -16,8 +18,10 @@ pub mod index;
 pub mod korean;
 pub mod mapping;
 pub mod query;
+mod upkeep;
+pub mod verify;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use reqwest::Method;
@@ -221,6 +225,13 @@ fn candidates_from(response: &Value) -> Vec<Candidate> {
         .unwrap_or_default()
 }
 
+/// Whether some shard did not answer: the hits are then only part of what matches, and must not pass for all of it.
+fn has_holes(answer: &Value) -> bool {
+    answer["_shards"]["failed"]
+        .as_u64()
+        .is_some_and(|failed| failed > 0)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Search
 // ---------------------------------------------------------------------------------------------
@@ -261,6 +272,14 @@ pub async fn search(
     } else {
         Vec::new()
     };
+    let readable = readable(
+        &mut conn,
+        workspace_id,
+        actor,
+        &requested,
+        params.include_archived,
+    )
+    .await?;
     drop(conn);
 
     // The directory kinds (people) are served elsewhere; this function is the index path.
@@ -290,6 +309,7 @@ pub async fn search(
                 state_ids: &params.state_ids,
                 include_archived: params.include_archived,
                 identified: &identified,
+                readable: &readable,
             },
         ) {
             should.push(q);
@@ -330,11 +350,17 @@ pub async fn search(
     } else {
         json!([{"createdAt": "desc"}, {"id": "asc"}])
     };
-    let size = (limit * 3 + 5).min(100);
+    // Messages and Tickets are narrowed to what the person can read before they are candidates, so a search of only
+    // those needs few spare ones. The other kinds are checked afterwards only.
+    let narrowed = requested.iter().all(|k| matches!(*k, "message" | "ticket"));
+    let size = if narrowed {
+        (limit * 3).clamp(8, 100)
+    } else {
+        (limit * 3 + 5).min(100)
+    };
     let mut cursor_sort = after;
     let mut collected: Vec<(Candidate, Option<String>, Option<FileLink>)> = Vec::new();
     let mut examined = 0usize;
-    let mut archived_ids: HashSet<Uuid> = HashSet::new();
     let mut exhausted = false;
     let mut stopped_at: Option<Value> = None;
 
@@ -356,7 +382,7 @@ pub async fn search(
         }
         let path = format!("/{}/_search?ignore_unavailable=true", aliases.join(","));
         let (status, response) = engine.indexer.client.search_request(&path, &body).await?;
-        if status >= 400 {
+        if status >= 400 || has_holes(&response) {
             return Err(SearchError::Unavailable);
         }
         let batch = candidates_from(&response);
@@ -367,8 +393,10 @@ pub async fn search(
         let full = batch.len() >= size;
         let last_sort = batch.last().map(|c| c.sort.clone());
         examined += batch.len();
-        let visible = visible_candidates(pool, actor, &batch, params.include_archived).await?;
-        archived_ids.extend(visible.archived.iter().copied());
+        let mut conn = pool.acquire().await?;
+        let found: Vec<&Candidate> = batch.iter().collect();
+        let visible = visible_candidates(&mut conn, actor, &found, params.include_archived).await?;
+        drop(conn);
         let mut stop = false;
         for candidate in batch {
             if !visible
@@ -401,6 +429,7 @@ pub async fn search(
             break;
         }
     }
+    tracing::debug!(examined, returned = collected.len(), "search candidates");
     let next_cursor = if let Some(sort) = stopped_at {
         Some(encode_cursor(&hash, &sort))
     } else if !exhausted {
@@ -413,10 +442,15 @@ pub async fn search(
         .iter()
         .map(|number| (number.ticket_id, number.key.clone()))
         .collect();
-    let mut results = display(pool, actor, workspace_id, collected, &matched).await?;
-    for result in &mut results {
-        result.archived = archived_ids.contains(&result.id);
-    }
+    let results = display(
+        pool,
+        actor,
+        workspace_id,
+        collected,
+        &matched,
+        params.include_archived,
+    )
+    .await?;
     let stale = {
         let oldest: Option<i64> = sqlx::query_scalar(&format!(
             "SELECT extract(epoch FROM now() - min(COALESCE(held_since, updated_at)))::bigint FROM penfii.consumer_receipts
@@ -477,4 +511,20 @@ pub fn spawn_maintenance(engine: SearchEngine) -> tokio::task::JoinHandle<()> {
             crate::lifecycle::pause(std::time::Duration::from_secs(wait)).await;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_with_a_failed_shard_has_holes() {
+        let answer =
+            json!({"_shards": {"total": 6, "successful": 4, "failed": 2}, "hits": {"hits": []}});
+        assert!(has_holes(&answer));
+        assert!(!has_holes(
+            &json!({"_shards": {"total": 6, "successful": 6, "failed": 0}})
+        ));
+        assert!(!has_holes(&json!({"hits": {"hits": []}})));
+    }
 }

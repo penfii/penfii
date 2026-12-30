@@ -8,8 +8,12 @@ import { instantToLocalInput, localInputToInstant } from './zonedTime'
 
 export type GanttRow = { item: GanttItem; depth: number; hasChildren: boolean }
 
-/** Tickets in tree order: each parent followed by its children, in the order the server listed them. */
-export function ganttRows(items: GanttItem[]): GanttRow[] {
+/**
+ * Tickets in tree order: each parent followed by its children, in the order the server listed them. With `barsFirst`, among
+ * the children of one parent (and among the roots) those with a bar, themselves or somewhere below, come first; otherwise
+ * the order stays (PFI-326: a Timeline that draws only its first lines must not open without any bar).
+ */
+export function ganttRows(items: GanttItem[], barsFirst = false): GanttRow[] {
   const ids = new Set(items.map((item) => item.ticket.id))
   const children = new Map<string, GanttItem[]>()
   const roots: GanttItem[] = []
@@ -17,13 +21,24 @@ export function ganttRows(items: GanttItem[]): GanttRow[] {
     if (item.parentId && ids.has(item.parentId)) children.set(item.parentId, [...(children.get(item.parentId) ?? []), item])
     else roots.push(item)
   }
+  const barred = new Map<string, boolean>()
+  const hasBar = (item: GanttItem): boolean => {
+    let found = barred.get(item.ticket.id)
+    if (found === undefined) {
+      // Every child is asked, so that each has its answer before its siblings are ordered.
+      found = (children.get(item.ticket.id) ?? []).map(hasBar).includes(true) || planBar(item) !== null
+      barred.set(item.ticket.id, found)
+    }
+    return found
+  }
+  const ordered = (list: GanttItem[]) => (barsFirst ? [...list.filter(hasBar), ...list.filter((item) => !hasBar(item))] : list)
   const rows: GanttRow[] = []
   const walk = (item: GanttItem, depth: number) => {
     const kids = children.get(item.ticket.id) ?? []
     rows.push({ item, depth, hasChildren: kids.length > 0 })
-    for (const kid of kids) walk(kid, depth + 1)
+    for (const kid of ordered(kids)) walk(kid, depth + 1)
   }
-  for (const root of roots) walk(root, 0)
+  for (const root of ordered(roots)) walk(root, 0)
   return rows
 }
 

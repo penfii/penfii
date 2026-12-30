@@ -6,17 +6,15 @@ import { Button, Tabs } from '../../design/ui'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import { queries } from '../../data/queries'
 import { useProjectLive } from './live'
-import { errorCode } from './ticketModel'
 import { afterOwnWrite } from '../../data/ownWrites'
 import { isAccessRefusal } from '../../ui/accessRefusal'
 import { noteUnsent, planningScope, unsentTextsUnder, useStoredTexts, type UnsentText } from '../../app/unsent'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { QueryError } from '../../ui/QueryError'
 import { type Mode, shownAfterPlanning } from './planning/shared'
+import { failureText } from './planning/command'
 import { SprintSection } from './planning/SprintSection'
 import { MilestoneSection } from './planning/MilestoneSection'
-
-type Failure = 'generic' | 'conflict' | 'state' | null
 
 /**
  * Planning: the Sprints and Milestones of one Project. A Sprint's Tickets are a List of the Work
@@ -35,21 +33,23 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
   const [mode, setMode] = useState<Mode>('sprints')
   const [search, setSearch] = useSearchParams()
   const mobile = useIsMobile()
-  const [failure, setFailure] = useState<Failure>(null)
+  const [failure, setFailure] = useState<{ cause: unknown } | null>(null)
   const planning = useQuery(queries.projectPlanning(projectId))
   useProjectLive(projectId)
 
   const shown = shownAfterPlanning(projectId)
 
+  // The Project socket's frame of this command does not read again what is read here after the answer.
+  const command = async (action: () => Promise<unknown>) => { await afterOwnWrite(queryClient, shown, action) }
+
+  /** What is pressed on the page itself; a dialog shows its own failure (planning/command.tsx). */
   async function run(action: () => Promise<unknown>): Promise<boolean> {
     setFailure(null)
     try {
-      // The Project socket's frame of this command does not read again what is read here after the answer.
-      await afterOwnWrite(queryClient, shown, action)
+      await command(action)
       return true
     } catch (cause) {
-      const code = errorCode(cause)
-      setFailure(code === 'version_conflict' ? 'conflict' : code === 'invalid_sprint_state' ? 'state' : 'generic')
+      setFailure({ cause })
       return false
     }
   }
@@ -65,7 +65,7 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
     return <AccessEnded title={t(texts.length > 0 ? 'planning.unsent.title' : 'draft.closed.title')} body={t(texts.length > 0 ? 'planning.unsent.body' : 'draft.closed.body')} texts={texts} />
   }
   if (!data) {
-    return planning.isError ? <QueryError query={planning} message={t('planning.error.generic')} compact /> : <p className="hint" role="status">{t('loading')}</p>
+    return planning.isError ? <QueryError query={planning} message={t('draft.readFailed')} compact /> : <p className="hint" role="status">{t('loading')}</p>
   }
   // Text that was being written for a Sprint or Milestone somebody else has deleted: its card is gone, the text is not.
   const orphaned = texts
@@ -99,13 +99,13 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
         />
       )}
       {planning.isError ? <QueryError query={planning} message={t('draft.readFailed')} compact /> : null}
-      {failure ? <p className="board-error" role="alert">{t(failure === 'conflict' ? 'planning.error.conflict' : failure === 'state' ? 'planning.error.state' : 'planning.error.generic')}</p> : null}
+      {failure ? <p className="board-error" role="alert">{failureText(t, failure.cause)}</p> : null}
       {gone}
       {!data.canManage ? <p className="board-note" role="note">{t('planning.readOnly')}</p> : null}
       {mode === 'sprints' || detail ? (
-        <SprintSection projectId={projectId} workspaceId={workspaceId} planning={data} run={run} detail={detail} />
+        <SprintSection projectId={projectId} workspaceId={workspaceId} planning={data} run={run} command={command} detail={detail} />
       ) : (
-        <MilestoneSection projectId={projectId} workspaceId={workspaceId} planning={data} run={run} />
+        <MilestoneSection projectId={projectId} workspaceId={workspaceId} planning={data} run={run} command={command} />
       )}
     </div>
   )

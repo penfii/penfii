@@ -8,6 +8,7 @@ import type { MessageKey } from '../../i18n/messages'
 import { queries } from '../../data/queries'
 import { queryKeys } from '../../data/queryKeys'
 import type { ProjectMember } from '@penfii/contracts'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * Who follows the Ticket. Anyone who can read it sees the list; a Project editor adds and removes people. A person
@@ -33,7 +34,7 @@ export function TicketWatchers({ ticketId, members }: { ticketId: string; member
       setPick('')
       await queryClient.invalidateQueries({ queryKey: queryKeys.ticketWatchers(ticketId) })
     } catch (cause) {
-      setError(isApiError(cause) && cause.code === 'watcher_not_addable' ? 'work.watchers.error.watcher_not_addable' : 'work.watchers.error.generic')
+      setError(isApiError(cause) && cause.code === 'watcher_not_addable' ? 'work.watchers.error.watcher_not_addable' : noAnswer(cause) ? 'lost.done' : 'work.watchers.error.generic')
     } finally {
       setBusy(false)
     }

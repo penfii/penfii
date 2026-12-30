@@ -315,7 +315,46 @@ pub async fn run(targets: &Targets) -> Report {
     }
 }
 
-/// The last `scripts/backup-run.sh` of this install, and its last rehearsal.
+/// What `admin-cli backup-record` keeps for a backup made by another tool (PFI-304). The meaning is that of
+/// `scripts/backup-run.sh`: a failure keeps the time of the last success, and the detail holds fixed words only.
+pub async fn record_backup(
+    pool: &PgPool,
+    ok: bool,
+    verified: bool,
+    offsite: Offsite,
+) -> Result<(), sqlx::Error> {
+    let class = if verified {
+        "external"
+    } else {
+        "external-unverified"
+    };
+    let offsite = match offsite {
+        Offsite::Ok => "ok",
+        Offsite::Failed => "failed",
+        Offsite::Off => "off",
+    };
+    sqlx::query(
+        "INSERT INTO penfii.operator_records (kind, ok, finished_at, last_ok_at, detail)
+         VALUES ('backup', $1, now(), CASE WHEN $1 THEN now() END, $2)
+         ON CONFLICT (kind) DO UPDATE SET ok = excluded.ok, finished_at = excluded.finished_at,
+           last_ok_at = coalesce(excluded.last_ok_at, operator_records.last_ok_at), detail = excluded.detail",
+    )
+    .bind(ok)
+    .bind(json!({"class": class, "offsite": offsite}))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The off-site copy of a recorded backup; `Off` when there is none.
+#[derive(Clone, Copy)]
+pub enum Offsite {
+    Ok,
+    Failed,
+    Off,
+}
+
+/// The last backup of this install (`scripts/backup-run.sh` or `admin-cli backup-record`), and its last rehearsal.
 async fn backup(pool: &PgPool, max_age_hours: u64) -> Result<Check, Unread> {
     let rows = sqlx::query(
         "SELECT kind, ok, finished_at, last_ok_at, detail,
@@ -344,6 +383,14 @@ async fn backup(pool: &PgPool, max_age_hours: u64) -> Result<Check, Unread> {
             let success: Option<DateTime<Utc>> = row.try_get("last_ok_at")?;
             let word = |key: &str| detail[key].as_str().unwrap_or_default().to_owned();
             let offsite = word("offsite");
+            let class = word("class");
+            // A backup another tool made is run again with that tool, and reported again.
+            let external = class.starts_with("external");
+            let run = if external {
+                "back up again, then admin-cli backup-record --ok --verified"
+            } else {
+                run
+            };
             let mut check = if !row.try_get::<bool, _>("ok")? {
                 Check::fail("backup", "the last backup failed", run)
             } else if age.is_none_or(|age| age >= i64::try_from(max_age_hours).unwrap_or(i64::MAX))
@@ -351,6 +398,14 @@ async fn backup(pool: &PgPool, max_age_hours: u64) -> Result<Check, Unread> {
                 Check::warn("backup", "the last backup is old", run)
             } else if offsite == "failed" {
                 Check::warn("backup", "the off-site copy failed", run)
+            } else if class == "external-unverified" {
+                Check::warn(
+                    "backup",
+                    "the last backup was not verified",
+                    "verify the backup, then admin-cli backup-record --ok --verified",
+                )
+            } else if external {
+                Check::ok("backup", "recent (reported by another tool)")
             } else {
                 Check::ok("backup", "recent")
             };
@@ -360,9 +415,7 @@ async fn backup(pool: &PgPool, max_age_hours: u64) -> Result<Check, Unread> {
             if let Some(age) = age {
                 check = check.value("ageHours", age);
             }
-            check
-                .value("class", word("class"))
-                .value("offsite", offsite)
+            check.value("class", class).value("offsite", offsite)
         }
     };
     // What is wrong with the backup itself is said first.

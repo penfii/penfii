@@ -10,11 +10,13 @@ import { UnsavedBlocker } from '../../ui/UnsavedBlocker'
 import { ShareScopePicker, startScope, type ShareScope } from './ShareScopePicker'
 import { DocPlaceField, useDocPlace } from './DocPlaceField'
 import { useScopeLabel } from './useScopeLabel'
-import { discardNewDocDraft, legacyDraftText, oldNewDocKey, readNewDocDraft, settleNewDocDraft, writeNewDocDraft, type NewDocAttempt } from './newDocDraft'
+import { useMarkDraftSeen } from './draftExpiry'
+import { discardNewDocDraft, legacyDraftText, newDocDraftBase, oldNewDocKey, readNewDocDraft, settleNewDocDraft, writeNewDocDraft, type NewDocAttempt } from './newDocDraft'
 import { useDocTree } from './useDocs'
 import { CountedInput } from '../../ui/countedInput'
 import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
 import { shortLength } from '../../ui/shortCount'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const DocEditor = lazy(() => import('./DocEditor'))
 
@@ -59,7 +61,7 @@ export function DraftDoc({
   const [askScope, setAskScope] = useState(false)
   const [scope, setScope] = useState<ShareScope>(() => startScope(projectId))
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState<false | 'docs.new.error' | 'docs.draft.parentGone'>(false)
+  const [failed, setFailed] = useState<false | 'docs.new.error' | 'docs.draft.parentGone' | 'lost.again'>(false)
   /** A page an earlier save already made that this one could not be applied to without overwriting or re-sharing it. */
   const [earlier, setEarlier] = useState<string | null>(null)
   const [legacyAttempt, setLegacyAttempt] = useState(false)
@@ -96,6 +98,8 @@ export function DraftDoc({
     setOldFormat(saved?.oldFormat === true)
     setReady(true)
   }, [userId, workspaceId])
+
+  useMarkDraftSeen(userId ? newDocDraftBase(userId, workspaceId) : null)
 
   // Also a draft that is opened without the parent it had ("Continue here" when that place is not available). Apart from
   // the loading above, so that a change of the address never reads the text from storage again.
@@ -251,7 +255,7 @@ export function DraftDoc({
       setAskScope(false)
       onCreated(page.id)
     } catch (cause) {
-      setFailed(isApiError(cause) && cause.code === 'doc_parent_invalid' ? 'docs.draft.parentGone' : 'docs.new.error')
+      setFailed(isApiError(cause) && cause.code === 'doc_parent_invalid' ? 'docs.draft.parentGone' : noAnswer(cause) ? 'lost.again' : 'docs.new.error')
     } finally {
       busyNow.current = false
       setBusy(false)

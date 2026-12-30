@@ -408,7 +408,7 @@ for (const scheme of ['light', 'dark'] as const) {
       const button = (name: string) => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first()
       // A ticket: saving it (rows with a hint and a chosen one) and its other actions.
       await page.goto(`${w}/tickets/${seed.overdueKey}`)
-      await sheet('Save', button('Save'))
+      await sheet('Favorite or save for later', button('Favorite or save for later'))
       await sheet('More actions', button('More actions'))
       // A channel: a message's actions (with the reactions) and attaching a file.
       await page.goto(`${w}/c/${seed.channelId}`)

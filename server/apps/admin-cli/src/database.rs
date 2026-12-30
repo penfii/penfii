@@ -1,6 +1,7 @@
-//! `migrate` and `db-provision`: the commands that change the database itself, with their own credentials.
+//! `migrate` and `db-provision`, the commands that change the database itself, with their own credentials, and
+//! `after-restore`, the step a restored one needs.
 
-use super::fail;
+use super::{DRY_RUN_NOTE, explain, fail};
 use penfii_core::{apply_migrations, connect};
 use sqlx::Connection;
 
@@ -187,5 +188,19 @@ pub(crate) async fn run_db_provision(owner_role: String, runtime_role: String) {
             );
         }
         Err(error) => fail(format!("db-provision: {error}")),
+    }
+}
+
+pub(crate) async fn after_restore(pool: &sqlx::PgPool, apply: bool) {
+    let counted = penfii_core::after_restore::run(pool, apply)
+        .await
+        .unwrap_or_else(|error| fail(format!("after-restore: {}", explain(&error))));
+    for (counter, rows) in counted {
+        println!("{counter}: {rows}");
+    }
+    if apply {
+        println!("moved on; the search index follows with `search-reindex`");
+    } else {
+        println!("{DRY_RUN_NOTE}");
     }
 }

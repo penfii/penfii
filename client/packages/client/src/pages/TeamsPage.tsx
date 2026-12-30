@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useRef, useEffect, useMemo, useState } from 'react'
 import { FavoriteButton } from '../modules/personal/SavedButtons'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Department, Team, WorkspacePerson } from '@penfii/contracts'
+import { isApiError } from '@penfii/api-client'
 import { api } from '../api'
 import { Badge, Button, Select, Tabs, useConfirm } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
@@ -339,6 +340,7 @@ function MembersDirectory() {
   const [assigning, setAssigning] = useState(false)
   // The selection stays while the result is on screen, and is cleared when the dialog closes after a run.
   const [finished, setFinished] = useState(false)
+  const selectAll = useRef<HTMLInputElement>(null)
   const everyone = people.data ?? []
   const view: 'all' | 'none' | 'removed' = manager && params.get('state') === 'removed' ? 'removed' : params.get('team') === 'none' ? 'none' : 'all'
   const roleFilter = manager ? params.get('role') ?? '' : ''
@@ -408,6 +410,7 @@ function MembersDirectory() {
         <div className="batch-bar" role="group" aria-label={t('batch.assign')}>
           <label className="switch-line">
             <input
+              ref={selectAll}
               type="checkbox"
               aria-label={t('batch.selectAll')}
               checked={selectableRows.length > 0 && selectableRows.every((person) => picked.has(person.userId))}
@@ -418,7 +421,7 @@ function MembersDirectory() {
           {chosen.length > 0 ? (
             <>
               <Button type="button" onClick={() => setAssigning(true)}>{t('batch.assign')}</Button>
-              <Button type="button" variant="secondary" onClick={() => setPicked(new Set())}>{t('batch.clear')}</Button>
+              <Button type="button" variant="secondary" onClick={() => { setPicked(new Set()); selectAll.current?.focus() }}>{t('batch.clear')}</Button>
             </>
           ) : null}
         </div>
@@ -439,7 +442,14 @@ function MembersDirectory() {
         workspaceId={workspaceId}
         people={chosen}
         teams={assignable}
-        onClose={() => { setAssigning(false); if (finished) { setPicked(new Set()); setFinished(false) } }}
+        onClose={() => {
+          setAssigning(false)
+          if (!finished) return
+          setPicked(new Set())
+          setFinished(false)
+          // The button that opened it goes with the selection: the keyboard stays at the list, on "select all".
+          setTimeout(() => selectAll.current?.focus())
+        }}
         onDone={() => setFinished(true)}
       />
     </div>
@@ -581,13 +591,24 @@ function AddToTeam({ workspaceId, person }: { workspaceId: string; person: Works
   const space = useQuery(queries.space(workspaceId))
   const queryClient = useQueryClient()
   const [teamId, setTeamId] = useState('')
+  // The Team somebody else put the person in first: its role stays, and the sentence says so after the list is read again.
+  const [keptIn, setKeptIn] = useState('')
   const { perform, busy, error, dialog } = useAdminAction()
   const teams = useMemo(() => activeTeams(space.data?.teams ?? []).filter((team) => !person.teams.some((item) => item.id === team.id)), [space.data, person.teams])
-  if (!isWorkspaceManager(role) || person.state !== 'ACTIVE' || teams.length === 0) return null
+  if (!isWorkspaceManager(role) || person.state !== 'ACTIVE' || (teams.length === 0 && !keptIn)) return null
   // Nothing is chosen for the person: a Team can give access to Projects.
   const picked = teams.some((team) => team.id === teamId) ? teamId : ''
+  const name = teams.find((team) => team.id === picked)?.name ?? ''
   const add = () => void perform(
-    () => api.addTeamMember(workspaceId, picked, person.userId, 'MEMBER'),
+    async () => {
+      setKeptIn('')
+      try {
+        await api.addTeamMember(workspaceId, picked, person.userId, 'MEMBER', null)
+      } catch (caught) {
+        if (!isApiError(caught) || caught.code !== 'version_conflict') throw caught
+        setKeptIn(name)
+      }
+    },
     async () => {
       setTeamId('')
       await queryClient.invalidateQueries({ queryKey: queryKeys.people(workspaceId) })
@@ -596,13 +617,14 @@ function AddToTeam({ workspaceId, person }: { workspaceId: string; person: Works
   )
   return (
     <>
-      <span className="row-actions">
+      {keptIn ? <p className="callout" role="status">{t('teams.addTo.kept', { team: keptIn })}</p> : null}
+      {teams.length > 0 ? <span className="row-actions">
         <Select aria-label={t('teams.addTo')} value={picked} disabled={busy} onChange={(event) => setTeamId(event.target.value)}>
           <option value="">{t('teams.addTo.choose')}</option>
           {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
         </Select>
         <Button type="button" variant="secondary" disabled={busy || !picked} onClick={add}>{t('teams.addTo')}</Button>
-      </span>
+      </span> : null}
       {picked ? <AddImpact workspaceId={workspaceId} teamId={picked} /> : null}
       {/* Somebody else's change is not a failure of this one: the yellow note of board E4. */}
       {error ? <p className={error === t('conflict.reloaded') ? 'conflict' : 'form-error'} role="alert">{error}</p> : null}

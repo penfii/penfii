@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 import type { QueryClient } from '@tanstack/react-query'
+import { RouterProvider, createMemoryRouter } from 'react-router'
 import type { DocPage } from '@penfii/contracts'
 
 const api = vi.hoisted(() => ({
@@ -22,7 +23,7 @@ import { claimTab } from '../../app/tabDrafts'
 
 const page = (over: Partial<DocPage> = {}): DocPage => ({
   id: 'p1', workspaceId: 'w', projectId: null, parentId: null, title: '회의록', visibility: 'WORKSPACE', scopeProjectId: null, scopeTeamId: null, position: 1,
-  contentMd: '', revisionNo: 3, latestVersionNo: 2, hasUnversionedChanges: true, materializedAt: '', updatedAt: '', updatedBy: null, createdBy: 'u1',
+  contentMd: '', revisionNo: 3, latestVersionNo: 2, hasUnversionedChanges: true, materializedAt: '', updatedAt: '2026-10-22T00:00:00Z', updatedBy: null, createdBy: 'u1',
   liveEditing: false, myRole: 'MANAGER', rights: { edit: true, manage: true }, ...over,
 })
 const STORED = 'penfii.doc.editDraft.v2:u1:p1:me'
@@ -248,7 +249,7 @@ describe('leaving the tab', () => {
 
 describe('full width', () => {
   it('goes back to what it was, and says so, when the change is refused and the page cannot be read again', async () => {
-    api.updateDoc.mockRejectedValue(new Error('down'))
+    api.updateDoc.mockRejectedValue(new ApiError(403, 'forbidden', 'x'))
     mount()
     await screen.findByRole('button', { name: '편집' })
     api.getDoc.mockRejectedValue(new Error('down'))
@@ -276,11 +277,19 @@ describe('what is done with the page as it is read, when the server says no', ()
   })
 
   it('says that a Version could not be made, and can be asked again', async () => {
-    api.createDocVersion.mockRejectedValue(new Error('down'))
+    api.createDocVersion.mockRejectedValue(new ApiError(403, 'forbidden', 'x'))
     await read()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '버전 만들기' })) })
     expect(await screen.findByText('버전을 만들지 못했습니다')).toBeTruthy()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '버전 만들기' }).disabled).toBe(false)
+  })
+
+  it('claims nothing about a Version whose answer was lost', async () => {
+    api.createDocVersion.mockRejectedValue(new TypeError('Failed to fetch'))
+    await read()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '버전 만들기' })) })
+    expect(await screen.findByText(/처리되었는지 알 수 없습니다/)).toBeTruthy()
+    expect(screen.queryByText('버전을 만들지 못했습니다')).toBeNull()
   })
 
   it('closes the template question when the template was made, and says so and stays when it was not', async () => {
@@ -290,19 +299,51 @@ describe('what is done with the page as it is read, when the server says no', ()
     fireEvent.click(screen.getByRole('button', { name: '템플릿으로 저장' }))
     const create = () => act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '만들기' })) })
     await create()
-    expect(await screen.findByText('템플릿을 만들지 못했습니다')).toBeTruthy()
+    expect(await screen.findByText(/만들어졌는지 알 수 없습니다.*먼저 목록에서 확인해 주세요/)).toBeTruthy()
     await create()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.createDocTemplate).toHaveBeenCalledTimes(2)
   })
 
   it('says that a Version could not be restored', async () => {
-    api.restoreDocVersion.mockRejectedValue(new Error('down'))
+    api.restoreDocVersion.mockRejectedValue(new ApiError(409, 'other', 'x'))
+    api.getDocVersion.mockResolvedValue({ versionNo: 1, title: '첫 제목', contentMd: 'old', sourceRevisionNo: 1, createdBy: 'u1', createdByName: 'Alice', createdAt: '2026-01-01T00:00:00Z', isCurrent: false })
     api.getDocVersions.mockResolvedValue({ items: [{ versionNo: 1, title: '첫 제목', sourceRevisionNo: 1, createdBy: 'u1', createdByName: 'Alice', createdAt: '2026-01-01T00:00:00Z', isCurrent: false }], nextBefore: null })
     await read()
     fireEvent.click(screen.getByRole('button', { name: '기록' }))
-    fireEvent.click(await screen.findByRole('button', { name: '복원' }))
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: '복원' })) })
-    expect(await screen.findByText('버전을 복원하지 못했습니다')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: /버전 1/, hidden: true }))
+    fireEvent.click(await screen.findByRole('button', { name: '이 버전 복원…', hidden: true }))
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: '버전 1로 복원', hidden: true })) })
+    expect(await screen.findByText('복원하지 못했습니다. 문서는 바뀌지 않았습니다. 이 화면은 그대로 남습니다.')).toBeTruthy()
+  })
+})
+
+describe('leaving an edit through the app (PFI-307)', () => {
+  /** A data router: the question before a navigation needs one. */
+  let router: ReturnType<typeof createMemoryRouter>
+  function mountRoutes() {
+    router = createMemoryRouter([
+      { path: '/w/:workspaceId/docs', element: <DocPageView workspaceId="w" docId="p1" /> },
+      { path: '/elsewhere', element: <p>elsewhere</p> },
+    ], { initialEntries: ['/w/w/docs'] })
+    renderWithProviders(<RouterProvider router={router} />)
+  }
+  it('drops this tab\'s draft when the person chooses to discard it, and leaves another tab\'s', async () => {
+    mountRoutes()
+    fireEvent.click(await screen.findByRole('button', { name: '편집' }))
+    await screen.findByRole('textbox', { name: '문서 본문' })
+    // Written after this edit began, so it is not the one this tab took over.
+    localStorage.setItem('penfii.doc.editDraft.v2:u1:p1:other', JSON.stringify({ v: 2, markdown: 'other tab', title: '회의록', baseRevision: 3, restoredFrom: null, staleRestricted: 0, savedAt: Date.now() }))
+    type(body(), 'mine, to be discarded')
+    expect(stored()?.markdown).toBe('mine, to be discarded')
+    await act(async () => { await router.navigate('/elsewhere') })
+    fireEvent.click(await screen.findByRole('button', { name: '버리고 이동' }))
+    await screen.findByText('elsewhere')
+    expect(stored()).toBeNull()
+    expect(localStorage.getItem('penfii.doc.editDraft.v2:u1:p1:other')).toContain('other tab')
+    // Going back does not offer what was discarded.
+    await act(async () => { await router.navigate(-1) })
+    await screen.findByRole('button', { name: '편집' })
+    expect(stored()).toBeNull()
   })
 })

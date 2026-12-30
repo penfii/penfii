@@ -22,6 +22,7 @@ import { purgeQueries } from './purgeQueries'
 import { rowKey, rowLabel, rowPlace, rowProjectId, type LifecycleRow, type RowKind } from './lifecycleRows'
 import { useLifecycleLists, type LifecycleFilters, type LifecycleMode } from './useLifecycleLists'
 import './lifecycle.css'
+import { noAnswer } from '../../ui/lostAnswer'
 
 type Action = 'restore' | 'unarchive' | 'trash'
 
@@ -142,7 +143,7 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
         if (code === 'ticket_trashed') return { ok: false, text: t('life.archive.error.ticketTrashed') }
         if (code === 'not_trashed' || code === 'not_archived' || (isApiError(caught) && caught.status === 404)) return { ok: false, text: t('life.error.changed') }
         if (isApiError(caught) && caught.status === 403) return { ok: false, text: t('life.error.forbidden') }
-        return { ok: false, text: t('life.error.generic', { name: rowLabel(row) }) }
+        return { ok: false, text: noAnswer(caught) ? t('life.failed.unknown') : t('life.error.generic', { name: rowLabel(row) }) }
       }
     }
     const kind = row.kind
@@ -153,7 +154,7 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
     if (result.failure === 'changed' || result.failure === 'same' || result.failure === 'gone') return { ok: false, text: t('life.error.changed') }
     if (result.failure === 'forbidden') return { ok: false, text: t('life.error.forbidden') }
     if (result.failure === 'trashed') return { ok: false, text: t('life.archive.error.trashed') }
-    return { ok: false, text: t('life.error.generic', { name: rowLabel(row) }) }
+    return { ok: false, text: result.failure === 'uncertain' ? t('life.failed.unknown') : t('life.error.generic', { name: rowLabel(row) }) }
   }
 
   const done = (action: Action, row: LifecycleRow) => {
@@ -213,12 +214,13 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
     if (!ok) return
     own.current.add(row.key)
     setWorking(new Map([[row.key, 'purging']]))
-    const done = await performAdmin(() => api.purgeTicket(row.id), () => touchTickets(row))
+    let lost = false
+    const done = await performAdmin(() => api.purgeTicket(row.id).catch((caught: unknown) => { lost = noAnswer(caught); throw caught }), () => touchTickets(row))
     setWorking(new Map())
     if (done) notify({ message: t('life.purge.done', { name: row.ticket.key }) })
     else {
       own.current.delete(row.key)
-      setMessage(t('life.error.generic', { name: row.ticket.key }))
+      setMessage(lost ? t('life.failed.unknown') : t('life.error.generic', { name: row.ticket.key }))
       await touchTickets(row)
     }
   }

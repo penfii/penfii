@@ -48,6 +48,10 @@ pub struct FieldView {
     pub display: Value,
 }
 
+/// What a Ticket reference shows to a person who cannot read that Ticket: not null, which means no Ticket. A string as
+/// a key is, so every client shows it; no key can read like this, and the web app puts it into the person's language.
+pub(crate) const HIDDEN_TICKET: &str = "a ticket you cannot see";
+
 pub(crate) fn description_preview(markdown: &str) -> Value {
     description_text(crate::mdderive::excerpt(markdown, usize::MAX))
 }

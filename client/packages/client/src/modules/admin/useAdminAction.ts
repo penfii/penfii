@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { isApiError } from '@penfii/api-client'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useReauth } from '../identity'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * Runs an administrative call: asks for a recent sign-in when the server wants one, then reports a
@@ -47,5 +48,5 @@ function failureText(caught: unknown, t: ReturnType<typeof useI18n>['t']): strin
     if (caught.code === 'ticket_has_children') return t('admin.trash.hasChildren')
     if (caught.code === 'ticket_has_dependencies') return t('admin.trash.hasDependencies')
   }
-  return t('admin.actionError')
+  return t(noAnswer(caught) ? 'lost.done' : 'admin.actionError')
 }

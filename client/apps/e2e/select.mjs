@@ -16,7 +16,7 @@ const testsDir = join(here, 'tests')
 
 // Paths that need no E2E: they are checked by make ci (unit, server and contract tests, lint) or change no product behaviour.
 const NO_E2E = [
-  [/^(docs\/|[^/]+\.md$|LICENSE$|\.github\/|\.forgejo\/|scripts\/ci\/)/, 'documentation or CI scripts (make ci)'],
+  [/^(docs\/|[^/]+\.md$|LICENSE$|\.github\/|scripts\/ci\/)/, 'documentation or CI scripts (make ci)'],
   [/^server\/tests\//, 'server tests only (make ci: server-test)'],
   [/^client\/.*\.test\.tsx?$/, 'client unit tests only (make ci: client-check)'],
   [/^client\/THIRD-PARTY-NOTICES\.md$|^server\/THIRD-PARTY-NOTICES\.md$/, 'notices'],

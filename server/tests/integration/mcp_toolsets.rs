@@ -95,7 +95,7 @@ async fn a_selection_narrows_the_list_and_nothing_else(pool: PgPool) {
     });
     assert_eq!(
         expected.len(),
-        36,
+        37,
         "every core tool is in the standard list"
     );
     assert_eq!(tool_names(&core), expected);

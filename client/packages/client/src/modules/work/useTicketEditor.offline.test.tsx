@@ -42,6 +42,6 @@ describe('ticket edits refused offline (SI-11)', () => {
     await act(async () => { await result.current.save({ priority: 'HIGH' }) })
     setOnline(false)
     setOnline(true)
-    expect(result.current.failure).toBe('save')
+    expect(result.current.failure).toBe('lost')
   })
 })

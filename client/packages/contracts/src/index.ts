@@ -116,7 +116,7 @@ export type ServerInfo = {
  * optional here because other answers that replace this one in the cache (a profile save) do not carry it; the server
  * always sends it from `GET /v1/me`.
  */
-export type Me = User & { accessVersion?: string; sessionId?: string }
+export type Me = User & { accessVersion?: string; sessionId?: string; notificationLocale?: string }
 
 /** A workspace member as every other member may see them. */
 export type WorkspacePerson = {
@@ -429,6 +429,8 @@ export type BoardCards = {
 export type ProjectBoard = {
   projectId: string
   workflowVersion: number
+  /** The last change of the Project's feed these cards show (PFI-294); an older server says none. */
+  changeSeq?: number
   /** The Project's estimate unit; Task estimates are written in it. */
   estimateUnit?: EstimateUnit
   canEdit: boolean
@@ -474,6 +476,10 @@ export type RevisionPage = { items: RevisionSummary[]; nextBefore: number | null
 export type RestorableField = Narrow<Schema<'RestorableField'>, { field: TicketField }>
 
 export type RevisionDetail = Omit<Schema<'RevisionDetail'>, 'changesFromPrevious' | 'changesToCurrent' | 'restorable'> & { changesFromPrevious: FieldChange[]; changesToCurrent: FieldChange[]; restorable: RestorableField[] }
+/** A revision's stored fields (`include=snapshot`). */
+export type RevisionSnapshot = Schema<'RevisionSnapshot'>
+/** The Ticket after a restore, and what was done with each asked field (absent from an older server's replay). */
+export type RestoredTicket = Ticket & { restore?: { applied: string[]; skipped: { field: string; reason: string }[] } }
 
 export type ChannelVisibility = 'PUBLIC' | 'PRIVATE'
 
@@ -1229,8 +1235,15 @@ export type DocVersionSummary = {
   isCurrent: boolean
   /** The AI app that made it. */
   via: string | null
+  /** Absent for a Version made before it was recorded, and from an older server. */
+  origin?: 'manual' | 'beforeRestore'
 }
 export type DocVersion = DocVersionSummary & { contentMd: string }
+
+/** An automatic record: what a save replaced, for those who may edit the Doc (PFI-355). */
+export type DocRecordSummary = Schema<'DocRecordSummary'>
+export type DocRecord = DocRecordSummary & { contentMd: string }
+export type DocRecordList = Schema<'DocRecordList'>
 
 export type DocParticipant = Schema<'DocParticipant'>
 

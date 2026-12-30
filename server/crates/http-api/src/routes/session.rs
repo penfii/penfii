@@ -37,6 +37,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/v1/auth/email-change/confirm", post(email_change_confirm))
         .route("/v1/me/profile", patch(update_public_profile))
+        .route("/v1/me/locale", put(put_locale))
         .route("/v1/me/avatar", put(put_avatar).delete(delete_avatar))
         .route("/v1/users/{id}/avatar", get(get_avatar))
         .route("/v1/me/reauth/password", post(reauth_password))
@@ -195,11 +196,31 @@ async fn me(
     // Read after the person, so a change between the two is in the version and not in the person (the client then reads
     // again when `user.ready` says the version moved).
     let access_version = penfii_core::platform::access_version(&state.pool, user.id).await?;
+    let notification_locale = identity::notification_locale(&state.pool, user.id).await?;
     Ok(Json(penfii_contracts::Me {
         user,
         access_version,
+        notification_locale,
         session_id: Some(session.id),
     }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocaleRequest {
+    locale: String,
+}
+
+/// The language of e-mail and push alone: unlike `PATCH /v1/me` it carries no name or address, so a page with old
+/// values cannot change them by saving a language.
+async fn put_locale(
+    State(state): State<AppState>,
+    Actor(user_id): Actor,
+    Body(body): Body<LocaleRequest>,
+) -> Result<Json<penfii_contracts::MeLocale>, ApiError> {
+    Ok(Json(
+        identity::set_locale(&state.pool, user_id, &body.locale).await?,
+    ))
 }
 
 #[derive(serde::Deserialize)]

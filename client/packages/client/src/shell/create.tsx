@@ -30,6 +30,7 @@ import { focusFirstOver } from '../ui/countedInput'
 import { TICKET_PREFIX_MAX } from '../ui/fieldLimits'
 import { LABEL_MAX } from '../ui/labelRule'
 import { QueryError } from '../ui/QueryError'
+import { noAnswer } from '../ui/lostAnswer'
 
 export type CreateKind = 'team' | 'project' | 'channel' | 'dm' | 'group' | 'invite' | 'task' | 'document'
 
@@ -91,7 +92,7 @@ function CreateDialogs({
   const teams = space?.teams ?? []
   const offerTeams = activeTeams(teams)
 
-  // A channel name is not unique, so a retry is told apart by its key: sending the same form again (after no answer
+  // A retry is told apart by its key, or its own channel would refuse the name: sending the same form again (after no answer
   // came back) reuses the key and gets the channel the first request made; a changed form, or a new dialog, gets a new one.
   const channelAttempt = useRef<{ body: string; key: string } | null>(null)
 
@@ -124,6 +125,11 @@ function CreateDialogs({
     if (result.status === 'done') onClose()
     else if (result.status === 'failed') {
       if (onFailure) await onFailure(result.error)
+      else if (noAnswer(result.error)) {
+        // These have no key: a repeat may make a second one. The lists behind the dialog are read again, to be looked at.
+        await refresh().catch(() => undefined)
+        setNotice(t('lost.check'))
+      }
       else setNotice(isNotFound(result.error) ? t('notFound') : errorText(result.error, t('error.generic'), t('error.dbUnavailable')))
     }
   }
@@ -132,6 +138,7 @@ function CreateDialogs({
   async function channelFailure(caught: unknown): Promise<string | null> {
     const failure: CreateFailure = classifyCreateFailure(caught)
     if (failure === 'name') return t('channel.nameRejected')
+    if (failure === 'nameTaken') return t('channel.nameTaken')
     if (failure === 'uncertain') await refresh().catch(() => undefined)
     setNotice(t(`channel.failed.${failure}`))
     return null
@@ -158,7 +165,7 @@ function CreateDialogs({
                   : ''
 
   return (
-    <TypedDialog open={kind != null} title={title} guard={!busy} onClose={() => { if (!isWorking()) onClose() }} presentation="full">
+    <TypedDialog open={kind != null} title={title} guard={!busy} onClose={() => { if (!isWorking()) onClose() }} presentation="full" size={kind === 'invite' ? 'md' : undefined}>
       {notice ? <p className="form-error" role="alert">{notice}</p> : null}
       {unavailable ? (
         <>
@@ -235,7 +242,10 @@ function CreateDialogs({
               await queryClient.invalidateQueries({ queryKey: queryKeys.all.adminAudit(workspaceId) })
               return true
             } catch (caught) {
-              if (isApiError(caught) && caught.code === 'already_member') setNotice(t('admin.invite.alreadyMember'))
+              if (noAnswer(caught)) {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.adminInvitations(workspaceId) })
+                setNotice(t('lost.invite'))
+              } else if (isApiError(caught) && caught.code === 'already_member') setNotice(t('admin.invite.alreadyMember'))
               else if (isApiError(caught) && caught.code === 'invitation_open') setNotice(t('admin.invite.open'))
               else if (isApiError(caught) && caught.code === 'team_archived') setNotice(t('invite.teamArchived'))
               else if (isApiError(caught) && caught.status === 403) setNotice(t('admin.invite.roleNotAllowed'))
@@ -607,7 +617,7 @@ function InviteDialog({
     )
   }
   return (
-    <form className="stack"
+    <form className="stack invite-form"
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         setSent(false)
@@ -649,7 +659,10 @@ function InviteDialog({
           {teamProjects.data && withRole.length === 0 ? <p className="hint">{t('invite.teamProjectsNone', { team: picked.name })}</p> : null}
         </div>
       ) : null}
-      <Button type="submit">{t('create.invite')}</Button>
+      <div className="row-actions invite-done">
+        <Button type="button" variant="secondary" onClick={onClose}>{t('invite.cancel')}</Button>
+        <Button type="submit">{t('invite.send')}</Button>
+      </div>
     </form>
   )
 }

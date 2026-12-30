@@ -80,6 +80,12 @@ pub async fn create_webhook(
         None => None,
     };
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Conversation(channel_id),
+        Some(actor_id),
+    )
+    .await?;
     let channel = conversation::require_webhook_access(&mut tx, actor_id, channel_id, true).await?;
     let actor = match existing_actor {
         Some(actor) => load_actor(&mut tx, channel.workspace_id, actor).await?,
@@ -149,7 +155,8 @@ pub async fn list_webhooks(
     actor_id: Uuid,
     channel_id: Uuid,
 ) -> Result<WebhookList, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     conversation::require_webhook_access(&mut tx, actor_id, channel_id, false).await?;
     let items = sqlx::query_as::<_, WebhookRecord>(
         "SELECT w.id, w.channel_id, w.name, w.auth_mode,
@@ -176,6 +183,13 @@ pub async fn rotate_webhook(
     kek: Option<&[u8; 32]>,
 ) -> Result<WebhookCreated, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Webhook(webhook_id),
+        Some(actor_id),
+    )
+    .await?;
+    require_webhook_rights(&mut tx, actor_id, webhook_id, true).await?;
     let Some(row) = lock_webhook(&mut tx, webhook_id).await? else {
         return Err(CoreError::NotFound);
     };
@@ -232,6 +246,13 @@ pub async fn revoke_webhook(
     webhook_id: Uuid,
 ) -> Result<Webhook, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Webhook(webhook_id),
+        Some(actor_id),
+    )
+    .await?;
+    require_webhook_rights(&mut tx, actor_id, webhook_id, false).await?;
     let Some(row) = lock_webhook(&mut tx, webhook_id).await? else {
         return Err(CoreError::NotFound);
     };
@@ -857,6 +878,23 @@ async fn load_actor(
             "actorId is not an integration actor in this workspace",
         )),
     }
+}
+
+/// PFI-334: the rights before the webhook's row, which a long deletion may hold; checked again under its lock.
+async fn require_webhook_rights(
+    conn: &mut PgConnection,
+    actor_id: Uuid,
+    webhook_id: Uuid,
+    issuing: bool,
+) -> Result<(), CoreError> {
+    let channel_id: Uuid =
+        sqlx::query_scalar("SELECT channel_id FROM penfii.webhooks WHERE id = $1")
+            .bind(webhook_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(CoreError::NotFound)?;
+    conversation::require_webhook_access(conn, actor_id, channel_id, issuing).await?;
+    Ok(())
 }
 
 async fn lock_webhook(

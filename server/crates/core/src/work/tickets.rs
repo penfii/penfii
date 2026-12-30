@@ -521,6 +521,7 @@ pub async fn create_ticket(
             ticket_revision_no: 1,
             change_kind: "ticket.created".into(),
             write_id: None,
+            shown_in: Default::default(),
         }),
     ))
 }
@@ -883,6 +884,7 @@ pub async fn update_ticket(
             ticket_revision_no: expected_revision + 1,
             change_kind: "ticket.updated".into(),
             write_id: None,
+            shown_in: Default::default(),
         }),
     ))
 }
@@ -917,14 +919,17 @@ async fn check_reopen_under_archived_parent(
     tx: &mut PgConnection,
     ticket: &Ticket,
     target_category: &str,
+    lock: bool,
 ) -> Result<(), CoreError> {
     if target_category != "DONE"
         && target_category != "CANCELED"
         && let Some(parent_id) = ticket.parent_id
     {
-        let parent_archived: Option<bool> = sqlx::query_scalar(
-            "SELECT archived_at IS NOT NULL FROM penfii.tickets WHERE id=$1 AND purged_at IS NULL FOR SHARE",
-        )
+        // A command holds the parent as it is; a read in a snapshot cannot lock, and needs not.
+        let parent_archived: Option<bool> = sqlx::query_scalar(&format!(
+            "SELECT archived_at IS NOT NULL FROM penfii.tickets WHERE id=$1 AND purged_at IS NULL{}",
+            if lock { " FOR SHARE" } else { "" }
+        ))
         .bind(parent_id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -972,9 +977,10 @@ pub async fn check_system_rules(
     tx: &mut PgConnection,
     ticket: &Ticket,
     target_category: &str,
+    lock: bool,
 ) -> Result<(), CoreError> {
     check_open_subtasks(&mut *tx, ticket, target_category).await?;
-    check_reopen_under_archived_parent(&mut *tx, ticket, target_category).await?;
+    check_reopen_under_archived_parent(&mut *tx, ticket, target_category, lock).await?;
     check_open_blockers(&mut *tx, ticket, target_category).await
 }
 
@@ -1089,7 +1095,7 @@ pub(crate) async fn apply_status_change(
     if status_id == old.status_id {
         return Ok(StatusOutcome::Unchanged(old));
     }
-    check_reopen_under_archived_parent(&mut *tx, &old, &target_category).await?;
+    check_reopen_under_archived_parent(&mut *tx, &old, &target_category, true).await?;
     check_open_blockers(&mut *tx, &old, &target_category).await?;
     let resolution =
         resolution.ok_or_else(|| CoreError::Internal("no path was resolved".into()))?;
@@ -1311,6 +1317,7 @@ pub async fn transition_ticket(
                 ticket_revision_no: updated.revision_no,
                 change_kind: "ticket.status_changed".into(),
                 write_id: None,
+                shown_in: Default::default(),
             };
             (updated, Some(notice))
         }
@@ -1413,6 +1420,7 @@ pub async fn move_ticket_with(
                 ticket_revision_no: updated.revision_no,
                 change_kind: "ticket.status_changed".into(),
                 write_id: None,
+                shown_in: Default::default(),
             });
             current = updated;
         }
@@ -1435,6 +1443,7 @@ pub async fn move_ticket_with(
             ticket_revision_no: current.revision_no,
             change_kind: "ticket.reordered".into(),
             write_id: None,
+            shown_in: Default::default(),
         });
     }
     attach_derived(&mut tx, &mut current, actor_id).await?;

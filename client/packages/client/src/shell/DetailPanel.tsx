@@ -16,6 +16,7 @@ import { useLeaveOverlay } from './overlayTrail'
 import { RenderBoundary, RenderFailure } from '../ui/RenderBoundary'
 import { CREATE_KEYS, chatSourceFromParams, createContextFromParams, docSourceFromParams, isCreatePanel, ticketIdFromPanel } from '../modules/work/panelParam'
 import { withTexts } from '../i18n/withTexts'
+import { noAnswer } from '../ui/lostAnswer'
 
 // The Ticket panels and everything they pull in (sections, dialogs, the editor) load when a panel is opened, not with the shell.
 const loadTicketPanel = withTexts(() => import('../modules/work/TicketPanel'), 'TicketPanel')
@@ -156,9 +157,9 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
     const created = source
       ? async (ticket: Ticket) => {
           const postNotice = () => announceTicket(source, ticket, t('work.create.announced'))
-          const showNoticeFailure = () => notify({
+          const showNoticeFailure = (cause: unknown) => notify({
             kind: 'error',
-            message: t('work.create.announcementFailed'),
+            message: t(noAnswer(cause) ? 'lost.done' : 'work.create.announcementFailed'),
             action: {
               label: t('work.create.retryAnnouncement'),
               run: () => {
@@ -188,7 +189,7 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
             openMade(ticket)
             // A person who is not in the channel may not write to its thread: that is a rule, not a failure, and a retry would be refused again.
             if (error instanceof NotInChannel || (isApiError(error) && (error.status === 403 || error.status === 404))) notify({ message: t('work.create.noThreadNotice', { key: ticket.key }), sticky: true })
-            else showNoticeFailure()
+            else showNoticeFailure(error)
           }
         }
       : (ticket: Ticket) => {

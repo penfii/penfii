@@ -6,6 +6,7 @@ import { useSession } from '../identity/useSession'
 import { useI18n } from '../../i18n/I18nProvider'
 import { CHANNEL_DESCRIPTION_MAX } from '../../shell/channelName'
 import { ShortMarkdownEdit } from '../markdown-editor/ShortEdit'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** A channel's description in its settings: read by everyone who opens them, edited in place by who may change the channel (PFI-106). */
 export default function ChannelDescription({ channel, canEdit, onChanged, reread }: { channel: Channel; canEdit: boolean; onChanged: () => void; reread: () => Promise<unknown> }) {
@@ -30,7 +31,7 @@ export default function ChannelDescription({ channel, canEdit, onChanged, reread
       }}
       keepOrDiscard={reread}
       kept={{ base: keptBase, part: 'description' }}
-      errorText={(caught) => (isApiError(caught) && caught.code === 'validation' ? t('channel.descriptionInvalid') : t('error.generic'))}
+      errorText={(caught) => (isApiError(caught) && caught.code === 'validation' ? t('channel.descriptionInvalid') : t(noAnswer(caught) ? 'lost.save' : 'error.generic'))}
     />
   )
 }

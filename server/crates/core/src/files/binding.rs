@@ -26,7 +26,8 @@ pub(crate) async fn bound_anywhere(
         "SELECT file_id FROM penfii.message_attachments WHERE file_id = ANY($1)
          UNION SELECT file_id FROM penfii.doc_page_files WHERE file_id = ANY($1)
          UNION SELECT file_id FROM penfii.ticket_attachments WHERE file_id = ANY($1)
-         UNION SELECT file_id FROM penfii.doc_comment_files WHERE file_id = ANY($1)",
+         UNION SELECT file_id FROM penfii.doc_comment_files WHERE file_id = ANY($1)
+         UNION SELECT file_id FROM penfii.doc_record_files WHERE file_id = ANY($1)",
     )
     .bind(ids)
     .fetch_all(&mut *conn)
@@ -118,6 +119,7 @@ pub(crate) async fn retire_unreferenced(
            AND NOT EXISTS (SELECT 1 FROM penfii.doc_page_files WHERE file_id = f)
            AND NOT EXISTS (SELECT 1 FROM penfii.doc_comment_files WHERE file_id = f)
            AND NOT EXISTS (SELECT 1 FROM penfii.doc_version_files WHERE file_id = f)
+           AND NOT EXISTS (SELECT 1 FROM penfii.doc_record_files WHERE file_id = f)
            AND NOT EXISTS (SELECT 1 FROM penfii.message_version_files WHERE file_id = f)",
     )
     .bind(candidates)

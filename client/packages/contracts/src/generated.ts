@@ -291,6 +291,77 @@ export interface paths {
         patch: operations["updateMe"];
         trace?: never;
     };
+    "/v1/me/locale": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose the language of e-mail and push
+         * @description Saves the person's own language and nothing else; the same value again changes nothing. Push notifications already queued keep the language they were made in. The web app's screen language is each browser's own.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutLocaleRequest"];
+                };
+            };
+            responses: {
+                /** @description saved */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MeLocale"];
+                    };
+                };
+                /** @description validation */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description unauthenticated */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                503: components["responses"]["DbUnavailable"];
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/profile": {
         parameters: {
             query?: never;
@@ -1747,7 +1818,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
-                    /** @description Channel names are not unique. With a key, a retry of the same request returns the channel the first one created (201) and the same key with a different request is refused (409 idempotency_conflict); without one every request creates a channel. */
+                    /** @description A name another channel of the same Project (or of the Workspace-wide channels) has is refused (409 channel_name_taken). With a key, a retry of the same request returns the channel the first one created (201) and the same key with a different request is refused (409 idempotency_conflict); without one every request asks for a new channel. */
                     "Idempotency-Key"?: string;
                 };
                 path: {
@@ -1797,7 +1868,7 @@ export interface paths {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
-                /** @description idempotency_conflict (the Idempotency-Key was used with a different request) */
+                /** @description idempotency_conflict (the Idempotency-Key was used with a different request); channel_name_taken (another channel of the same place has this name, PFI-360) */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -4874,7 +4945,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Search a Workspace. With `kind` it searches the index (OpenSearch) and re-checks access to every hit in PostgreSQL; without it, the people and organization directory. */
+        /** Search a Workspace. With `kind` it searches the index (OpenSearch) and re-checks access to every hit in PostgreSQL; without it, the older directory contract: people and organizations only, the index is not searched. A page of results can hold fewer than `limit`, or none, and still give `nextCursor`: that is not the end. */
         get: operations["searchWorkspace"];
         put?: never;
         post?: never;
@@ -5389,7 +5460,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Change a channel's visibility, description or member-invitation switch. The channel's MANAGER or the admin of its Project (a Workspace owner or admin for a public Workspace-wide channel). Private to public: only the channel's MANAGER. A change of visibility makes or removes no membership; people who read it only through its public rule are told. Recorded in the audit log. */
+        /** Change a channel's name, visibility, description or member-invitation switch. A name another channel of the same Project (or of the Workspace-wide channels) has is refused; compared without outer spaces, letter case, runs of spaces and Unicode form, and only against channels the caller may know. The channel's MANAGER or the admin of its Project (a Workspace owner or admin for a public Workspace-wide channel). Private to public: only the channel's MANAGER. A change of visibility makes or removes no membership; people who read it only through its public rule are told. Recorded in the audit log. */
         patch: operations["updateChannel"];
         trace?: never;
     };
@@ -6076,6 +6147,58 @@ export interface paths {
         put?: never;
         /** Restore a Version as a new revision of the page (edit right). The Version's stored text is restored by the server: references the person cannot read stay as stored and are not shown, files the person cannot read are not newly attached. A saved page that equals no Version is first frozen as the next Version (keptVersionNo). Answers the page as a save does, plus restoredVersionNo and keptVersionNo. History is not changed. */
         post: operations["restoreDocVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The automatic records of a page, newest first (edit right): what saves replaced, kept without anybody asking. Not Versions. */
+        get: operations["listDocRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/records/{recordId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One automatic record with its title and content (edit right); hidden references are placeholders, restore it with restoreDocRecord */
+        get: operations["getDocRecord"];
+        put?: never;
+        post?: never;
+        /** Delete one automatic record for good (manage right): its title, content and the files only it held are removed. The same text in other records, Versions and backups stays. */
+        delete: operations["deleteDocRecord"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/records/{recordId}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore an automatic record as a new revision of the page (edit right), with the rules of restoreDocVersion. Answers the page as a save does, plus restoredRecordId and keptVersionNo. */
+        post: operations["restoreDocRecord"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9790,6 +9913,14 @@ export interface components {
                 manage: boolean;
             };
             trash?: components["schemas"]["DocTrash"];
+            /** @description Where the Projects of the page (projectId, scopeProjectId) stand. An ARCHIVED or TRASHED one takes no writes. name is null for someone who does not take part in the Project. */
+            projects?: {
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                state: "ACTIVE" | "ARCHIVED" | "TRASHED";
+                name: string | null;
+            }[];
         };
         DocTrash: {
             /** Format: date-time */
@@ -9802,7 +9933,7 @@ export interface components {
             canRestore: boolean;
             canPurge: boolean;
             /** @enum {string|null} */
-            restoreBlocked: "project_archived" | null;
+            restoreBlocked: "project_archived" | "project_trashed" | null;
             /** Format: int64 */
             restorePages: number;
             restoreTo: {
@@ -9829,6 +9960,10 @@ export interface components {
             rights: {
                 edit: boolean;
                 manage: boolean;
+            };
+            /** @description Only when the page's Project is in the trash. name is null for someone who does not take part in it. */
+            trashedProject?: {
+                name: string | null;
             };
         };
         DocTree: {
@@ -10227,6 +10362,47 @@ export interface components {
             changesFromPrevious: components["schemas"]["FieldChange"][];
             changesToCurrent: components["schemas"]["FieldChange"][];
             restorable: components["schemas"]["RestorableField"][];
+            /** @description The AI app that did it for the person; absent without one. */
+            via?: string;
+            snapshot?: components["schemas"]["RevisionSnapshot"];
+        };
+        NamedRef: {
+            /**
+             * Format: uuid
+             * @description Absent for a state, type or label of a Project this person may not read.
+             */
+            id?: string;
+            name: string | null;
+        };
+        /** @description The stored fields of one revision with the names of that time. Only with include=snapshot. Comments, attachments, dependencies, Sprints and Milestones are not part of a revision. */
+        RevisionSnapshot: {
+            title: string;
+            /** @description As this person may read it. */
+            descriptionMd: string;
+            status: components["schemas"]["NamedRef"] | null;
+            type: components["schemas"]["NamedRef"] | null;
+            priority: string | null;
+            assignee: components["schemas"]["NamedRef"] | null;
+            requester?: components["schemas"]["NamedRef"];
+            dueOn: string | null;
+            labels: components["schemas"]["NamedRef"][];
+            /** @description A parent the person cannot read is {hidden: true}, without id or key. */
+            parent: {
+                /** Format: uuid */
+                id?: string;
+                key?: string;
+                hidden?: boolean;
+            } | null;
+            estimate: {
+                value: string;
+                unit: string;
+            } | null;
+            schedule: {
+                /** Format: date-time */
+                plannedStartAt: string | null;
+                durationMinutes: number | null;
+                isScheduleMilestone: boolean;
+            } | null;
         };
         TransitionBlocked: {
             code: string;
@@ -10382,10 +10558,50 @@ export interface components {
             isCurrent: boolean;
             /** @description The AI app it was done through; null without one, and once the call is no longer logged (365 days by default). */
             via: string | null;
+            /**
+             * @description manual: someone chose Create Version. beforeRestore: a restore kept the page as it was. Absent for a Version made before this was recorded.
+             * @enum {string}
+             */
+            origin?: "manual" | "beforeRestore";
         };
         DocVersionList: {
             items: components["schemas"]["DocVersionSummary"][];
             nextBefore: number | null;
+        };
+        DocRecordSummary: {
+            /** Format: uuid */
+            id: string;
+            title: string;
+            sourceRevisionNo: number;
+            /** Format: uuid */
+            writtenBy: string | null;
+            writtenByName: string | null;
+            /** @description The AI app that wrote this state; null without one. */
+            writtenVia: string | null;
+            /** Format: date-time */
+            writtenAt: string;
+            /** Format: uuid */
+            replacedBy: string;
+            replacedByName: string;
+            replacedVia: string | null;
+            /** Format: date-time */
+            replacedAt: string;
+            /**
+             * @description Why the state was kept: another writer (a person, or an AI app for them), ten minutes into one writer's saves, or a rename.
+             * @enum {string}
+             */
+            reason: "writer" | "interval" | "title";
+        };
+        DocRecordList: {
+            items: components["schemas"]["DocRecordSummary"][];
+            nextBefore: string | null;
+            /**
+             * Format: date-time
+             * @description Records exist from this time on: the start of automatic records, or the start of the retention period if later.
+             */
+            recordedSince: string;
+            /** @description Days a record is kept; 0 for ever. */
+            retentionDays: number;
         };
         PlanningDeletePreview: {
             /** Format: int64 */
@@ -10441,6 +10657,8 @@ export interface components {
             inputs?: {
                 [key: string]: unknown;
             };
+            /** @description `ko-KR` or `en-US`: the language of the comments, messages, button and field names the rule writes, and of its name and description when they are left out. Without it they are English; the account's language is not used. */
+            locale?: string | null;
         };
         AutomationRunSummary: {
             /** Format: uuid */
@@ -10849,6 +11067,8 @@ export interface components {
         ProjectBoard: {
             /** Format: uuid */
             projectId: string;
+            /** @description The newest number of the Project's Ticket changes, read in one snapshot with the cards: the changes after it (`afterChangeSeq` of the Project socket) are all that this answer does not show. */
+            changeSeq?: number;
             workflowVersion: number;
             estimateUnit?: string;
             /** @description Whether the person may create and edit Tickets here: an editor or admin of a Project that is not archived. */
@@ -11042,11 +11262,21 @@ export interface components {
         /** @description What `GET /v1/me` returns: the person (every field of `User`) and `accessVersion`, the version of what they may read. It is a digest of the access counters of every Workspace the person belongs to, opaque and only to be compared for equality. The user socket's `user.ready` frame carries the version at the time the socket opened (`accessVersion`); the same value means nothing that decides what the person may read or write changed between the two, so what a client read after this response is still right. A frame without it means the version could not be read: read what depends on access again. */
         Me: components["schemas"]["User"] & {
             accessVersion: string;
+            /** @description The language of e-mail and push: `locale`, or the server's default when the person chose none. */
+            notificationLocale: string;
             /**
              * Format: uuid
              * @description The web session that asked. Present only in an answer to a session cookie.
              */
             sessionId?: string;
+        };
+        MeLocale: {
+            locale: string;
+            notificationLocale: string;
+        };
+        PutLocaleRequest: {
+            /** @enum {string} */
+            locale: "ko-KR" | "en-US";
         };
         WorkspaceStorage: {
             /** Format: date-time */
@@ -11914,6 +12144,8 @@ export interface components {
         OffboardingImpact: {
             projects: components["schemas"]["ProjectImpact"][];
             channels: components["schemas"]["ChannelImpact"][];
+            /** @description Open Tickets assigned to the person that the reader can read (not done, canceled, archived or in the trash, in a Project that is neither). Tickets the reader cannot read are never counted. */
+            openAssignedTicketsVisible: number;
         };
         FormerAdmin: {
             /** Format: uuid */
@@ -12506,6 +12738,11 @@ export interface components {
             role: components["schemas"]["ProjectRole"];
         };
         ProjectTeamRoleBody: {
+            /**
+             * @description The Team's participation role the client had read; null: none (PFI-308). A role changed since is refused with 409 version_conflict. Absent compares nothing.
+             * @enum {string|null}
+             */
+            expectedRole?: "ADMIN" | "EDITOR" | "VIEWER" | null;
             role: components["schemas"]["ProjectRole"] | null;
         };
         CreateWebhookRequest: {
@@ -15374,7 +15611,10 @@ export interface operations {
     };
     ticketRevisionDetail: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description snapshot: also the Ticket's fields and description as this revision stored them. */
+                include?: "snapshot";
+            };
             header?: never;
             path: {
                 id: string;
@@ -16052,7 +16292,7 @@ export interface operations {
                 "application/json": {
                     expectedRevision: number;
                     sourceRevision: number;
-                    fields: ("title" | "description" | "type" | "priority" | "assignee" | "dueOn" | "labels")[];
+                    fields: ("title" | "description" | "type" | "priority" | "assignee" | "dueOn" | "labels" | "estimate" | "schedule")[];
                 };
             };
         };
@@ -16063,7 +16303,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Ticket"];
+                    "application/json": components["schemas"]["Ticket"] & {
+                        /** @description `applied` are the fields that were changed and `skipped` those that could not be put back, with the reason; a field that was equal already is in neither list. Absent only from the replay of a request answered by an earlier release. */
+                        restore?: {
+                            applied: string[];
+                            skipped: {
+                                field: string;
+                                reason: string;
+                            }[];
+                        };
+                    };
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -18147,7 +18396,7 @@ export interface operations {
             query?: {
                 /** @description Words and filters: in: from: assignee: project: team: type: status: label: before: after: has:file mentions:me. status: takes not-started, in-progress, done or canceled. There is no state: key; use stateIds. */
                 q?: string;
-                kind?: "all" | "message" | "ticket" | "file" | "space" | "view" | "person";
+                kind?: "all" | "message" | "ticket" | "doc" | "file" | "space" | "view" | "person";
                 /** @description Comma separated State ids chosen with the State chip */
                 stateIds?: string;
                 limit?: number;
@@ -19852,8 +20101,11 @@ export interface operations {
                 "application/json": {
                     /** @description The values the client had read of what it changes (PFI-239). A named value that is neither the stored one nor the requested one refuses the write with 409 version_conflict and nothing is written. Absent: the write overwrites, as before. */
                     expected?: {
+                        name?: string;
                         description?: string | null;
                     };
+                    /** @description New name, at most 200 characters (PFI-360). */
+                    name?: string;
                     /** @enum {string} */
                     visibility?: "PUBLIC" | "PRIVATE";
                     description?: string;
@@ -19889,7 +20141,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description version_conflict: a value named in `expected` was changed since it was read */
+            /** @description version_conflict: a value named in `expected` was changed since it was read; channel_name_taken: another channel of the same place has this name */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20378,7 +20630,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description not_trashed (someone restored it already), restore_place_required, no_restore_place or project_archived */
+            /** @description not_trashed (someone restored it already), restore_place_required, no_restore_place, project_archived or project_trashed */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20447,7 +20699,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description not_trashed: the page is not in the trash (told only to a person who reads it). */
+            /** @description not_trashed: the page is not in the trash (told only to a person who reads it); project_archived or project_trashed: its Project is closed. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20514,7 +20766,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description not_trashed (someone restored it already) */
+            /** @description not_trashed (someone restored it already), project_archived or project_trashed */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22060,6 +22312,215 @@ export interface operations {
                 };
             };
             /** @description Not available (no access, deleted, or unknown page or Version). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description version_conflict (currentRevision) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description body_too_large, file_unusable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listDocRecords: {
+        parameters: {
+            query?: {
+                /** @description nextBefore of the previous answer. */
+                before?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocRecordList"];
+                };
+            };
+            /** @description before is not a cursor of this list */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description forbidden: the person may read the page but not edit it; answered before any record is looked for */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, expired or unknown page or record). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    getDocRecord: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                recordId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocRecordSummary"] & {
+                        contentMd: string;
+                    };
+                };
+            };
+            /** @description forbidden: the person may read the page but not edit it; answered before any record is looked for */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, expired or unknown page or record). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    deleteDocRecord: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                recordId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description forbidden: only a manager of the page */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, expired or unknown page or record). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    restoreDocRecord: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                recordId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: int64 */
+                    expectedRevisionNo: number;
+                };
+            };
+        };
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        contentMd: string;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description No edit right */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, expired or unknown page or record). Existence is not revealed. */
             404: {
                 headers: {
                     [name: string]: unknown;

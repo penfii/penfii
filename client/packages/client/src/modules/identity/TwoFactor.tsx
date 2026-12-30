@@ -9,6 +9,7 @@ import { queries } from '../../data/queries'
 import { queryKeys } from '../../data/queryKeys'
 import { QueryError } from '../../ui/QueryError'
 import { useReauth } from './reauth'
+import { noAnswer } from '../../ui/lostAnswer'
 
 // The QR encoder is its own chunk: only this screen needs it, and the first load must not carry it.
 const MfaQr = lazy(() => import('./MfaQr'))
@@ -42,7 +43,7 @@ export function TwoFactor() {
   function describe(caught: unknown): string {
     if (isApiError(caught) && caught.code === 'mfa_code_invalid') return t('mfa.wrongCode')
     if (isApiError(caught) && caught.status === 429) return t('mfa.tooMany')
-    return t('error.generic')
+    return t(noAnswer(caught) ? 'lost.done' : 'error.generic')
   }
 
   function leave() {
@@ -62,7 +63,7 @@ export function TwoFactor() {
       setCode('')
       setStep('setup')
     } catch (caught) {
-      setError(isApiError(caught) && caught.code === 'mfa_already_enabled' ? t('mfa.alreadyOn') : t('error.generic'))
+      setError(isApiError(caught) && caught.code === 'mfa_already_enabled' ? t('mfa.alreadyOn') : t(noAnswer(caught) ? 'lost.done' : 'error.generic'))
     } finally {
       setBusy(false)
     }

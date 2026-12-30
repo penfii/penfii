@@ -27,13 +27,15 @@ export function HomePage() {
   const space = useQuery({ ...queries.space(workspaceId), enabled })
   const mine = useQuery({ ...queries.homeWork(workspaceId), enabled })
   const docs = useQuery({ ...queries.docTree(workspaceId), enabled })
+  // Which Channels the person opened lately. What the Space says is shown meanwhile; only "nothing yet" waits, for one try.
+  const visits = useQuery({ ...queries.recentVisits(workspaceId, 'CONVERSATION', 20), enabled })
   const tickets = mine.data?.tickets ?? []
   useKeepRowFocus()
   const todo = toDoList(tickets)
   const today = todayList(tickets, localDay(new Date()))
   const recent = {
     docs: recentDocs(docs.data ?? [], workspaceId, 5),
-    chats: recentChats(space.data?.dms ?? [], space.data?.channels ?? [], workspaceId, 5),
+    chats: recentChats(space.data?.dms ?? [], space.data?.channels ?? [], space.data?.projects ?? [], visits.data?.items ?? [], workspaceId, 5),
     projects: recentProjects(tickets, space.data?.projects ?? [], workspaceId, 5, session.data ? readRecentProjects(workspaceId, session.data.id) : []),
   }
 
@@ -63,7 +65,7 @@ export function HomePage() {
           <RecentColumn items={recent.docs} empty={t('home.recentEmpty')} pending={docs.isPending} failed={docs.isError && !docs.data ? docs : null} locale={locale} fallbackTitle={t('docs.untitled')} />
         </HomeSection>
         <HomeSection title={t('home.recentChats')}>
-          <RecentColumn items={recent.chats} empty={t('home.recentEmpty')} pending={space.isPending} failed={space.isError && !space.data ? space : null} locale={locale} fallbackTitle="" />
+          <RecentColumn items={recent.chats} empty={t('home.recentEmpty')} pending={space.isPending || (visits.isLoading && visits.failureCount === 0)} failed={space.isError && !space.data ? space : null} locale={locale} fallbackTitle="" />
         </HomeSection>
         <HomeSection title={t('home.recentProjects')}>
           <RecentColumn items={recent.projects} empty={t('home.recentEmpty')} pending={mine.isPending || space.isPending} failed={mine.isError && !mine.data ? mine : space.isError && !space.data ? space : null} locale={locale} fallbackTitle="" />
@@ -96,7 +98,7 @@ function TicketRows({ workspaceId, today, tickets, pending, failed, empty }: { w
       {tickets.map((ticket) => (
         <li key={ticket.id} data-ticket-id={ticket.id}>
           <Link className={ticket.dueOn !== null && ticket.dueOn <= today ? 'is-due' : undefined} to={`/w/${workspaceId}/projects/${ticket.projectId}/work?panel=ticket:${ticket.id}`}>
-            <span className="home-row-title"><b>{ticket.key}</b> {ticket.title}</span>
+            <span className="home-row-title" title={`${ticket.key} ${ticket.title}`}><b>{ticket.key}</b> {ticket.title}</span>
             <small className="hint">{ticket.projectName} · {ticket.stateName}</small>
             {ticket.dueOn ? <span className="home-due">{ticket.dueOn === today ? t('home.dueToday') : ticket.dueOn}</span> : null}
           </Link>
@@ -115,7 +117,7 @@ function RecentColumn({ items, empty, pending, failed, locale, fallbackTitle }: 
         {items.map((item) => (
           <li key={item.id}>
             <Link to={item.to}>
-              <span className="home-row-title">{item.title || fallbackTitle}</span>
+              <span className="home-row-title" title={item.title || fallbackTitle}>{item.title || fallbackTitle}</span>
               <small className="hint">{item.hint ? `${item.hint} · ` : ''}{item.at ? formatMessageTime(item.at, locale) : ''}</small>
             </Link>
           </li>

@@ -27,7 +27,7 @@
   height: 20px;
   border-radius: 50%;
   background: var(--bg-muted);
-  font-size: 0.72rem;
+  font-size: max(0.72rem, 10px);
   font-weight: 700;
 }
 .connect-steps li[data-state='current'] .connect-step-mark,

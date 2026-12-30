@@ -1,4 +1,4 @@
-import type { TicketReference, DocBackrefPage, DocAccessRole, DocComment, DocNode, DocPage, DocPurgePreview, DocRestorePlaces, DocRestoreResult, DocTrashPage, DocParticipant, DocTemplate, DocTemplateDetail, DocVersion, DocVersionSummary, DocVisibility, ProjectPins, DocActivityItem, DocProjectConflict, DocActivityKind, DocFeedPage, RecentVisitKind, RecentVisitPage, RecentVisitRetention, RecentVisitSettings, DocHome, DocMovePlan, DocMovePreview, DocRecentItem, DocRecentKind, MarkdownConversion, ResolvedReference, ReferenceKind } from '@penfii/contracts'
+import type { TicketReference, DocBackrefPage, DocAccessRole, DocComment, DocNode, DocPage, DocPurgePreview, DocRecord, DocRecordList, DocRestorePlaces, DocRestoreResult, DocTrashPage, DocParticipant, DocTemplate, DocTemplateDetail, DocVersion, DocVersionSummary, DocVisibility, ProjectPins, DocActivityItem, DocProjectConflict, DocActivityKind, DocFeedPage, RecentVisitKind, RecentVisitPage, RecentVisitRetention, RecentVisitSettings, DocHome, DocMovePlan, DocMovePreview, DocRecentItem, DocRecentKind, MarkdownConversion, ResolvedReference, ReferenceKind } from '@penfii/contracts'
 import { request } from '../transport'
 
 export const docsApi = {
@@ -34,6 +34,21 @@ export const docsApi = {
     /** Restores a Version as a new revision of the page; the answer is the page and says which Version kept the page as it was. */
     restoreDocVersion(docId: string, versionNo: number, expectedRevisionNo: number): Promise<DocPage & { restoredVersionNo: number; keptVersionNo: number | null }> {
       return request(`/v1/docs/${docId}/versions/${versionNo}/restore`, { method: 'POST', body: { expectedRevisionNo } }) as Promise<DocPage & { restoredVersionNo: number; keptVersionNo: number | null }>
+    },
+    /** The automatic records of a page, newest first; only for who may edit it. */
+    getDocRecords(docId: string, before?: string, limit?: number): Promise<DocRecordList> {
+      return request(`/v1/docs/${docId}/records`, { query: { before, limit } }) as Promise<DocRecordList>
+    },
+    getDocRecord(docId: string, recordId: string): Promise<DocRecord> {
+      return request(`/v1/docs/${docId}/records/${recordId}`) as Promise<DocRecord>
+    },
+    /** As `restoreDocVersion`, from an automatic record. */
+    restoreDocRecord(docId: string, recordId: string, expectedRevisionNo: number): Promise<DocPage & { restoredRecordId: string; keptVersionNo: number | null }> {
+      return request(`/v1/docs/${docId}/records/${recordId}/restore`, { method: 'POST', body: { expectedRevisionNo } }) as Promise<DocPage & { restoredRecordId: string; keptVersionNo: number | null }>
+    },
+    /** Deletes one record for good; only a manager of the page may. */
+    deleteDocRecord(docId: string, recordId: string): Promise<void> {
+      return request(`/v1/docs/${docId}/records/${recordId}`, { method: 'DELETE' }).then(() => undefined)
     },
     moveDoc(docId: string, body: { parentId: string | null; beforeId?: string | null; projectId?: string | null }): Promise<DocMovePlan | null> {
       return (request(`/v1/docs/${docId}/move`, { method: 'POST', body }) as Promise<{ plan?: DocMovePlan }>).then((r) => r?.plan ?? null)
@@ -138,8 +153,9 @@ export const docsApi = {
     getDocComments(docId: string, cursor?: string): Promise<{ items: DocComment[]; nextCursor: string | null }> {
       return request(`/v1/docs/${docId}/comments`, { query: { cursor, limit: 100 } }) as Promise<{ items: DocComment[]; nextCursor: string | null }>
     },
-    createDocComment(docId: string, bodyMd: string, fileIds: string[] = []): Promise<DocComment> {
-      return request(`/v1/docs/${docId}/comments`, { method: 'POST', body: fileIds.length > 0 ? { bodyMd, fileIds } : { bodyMd } }) as Promise<DocComment>
+    /** With `idempotencyKey`, sending the same comment again (an answer that was lost) answers the one it made. */
+    createDocComment(docId: string, bodyMd: string, fileIds: string[] = [], idempotencyKey?: string): Promise<DocComment> {
+      return request(`/v1/docs/${docId}/comments`, { method: 'POST', body: fileIds.length > 0 ? { bodyMd, fileIds } : { bodyMd }, idempotencyKey }) as Promise<DocComment>
     },
     editDocComment(docId: string, commentId: string, bodyMd: string, expectedVersion?: number, fileIds: string[] = []): Promise<DocComment> {
       return request(`/v1/docs/${docId}/comments/${commentId}`, { method: 'PATCH', body: { bodyMd, expectedVersion, ...(fileIds.length ? { fileIds } : {}) } }) as Promise<DocComment>

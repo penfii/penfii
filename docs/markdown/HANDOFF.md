@@ -108,7 +108,7 @@ can be rebuilt; no secret is recorded here.
 
 | Tool | Version | Source |
 | --- | --- | --- |
-| Rust (rustfmt, clippy) | 1.99.0 | rustup, pinned by `server/rust-toolchain.toml` |
+| Rust (rustfmt, clippy) | 1.101.0 | rustup, pinned by `server/rust-toolchain.toml` |
 | cargo-deny, cargo-shear, sqlx-cli | 0.20.2, 1.14.0, 0.8.6 | `make -C server tools` (release binaries checked by SHA-256) |
 | Node.js / npm | 24.24.0 (default), 22.24.0 (CI's) | nvm (checksums verified by nvm) |
 | Docker Engine, Compose | 29.10.2, 5.8.1 | download.docker.com apt repository (signed) |

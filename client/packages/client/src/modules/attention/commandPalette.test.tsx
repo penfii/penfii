@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { ApiError } from '@penfii/api-client'
 import { Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ search: vi.fn(), getSpace: vi.fn(), getRecentVisits: vi.fn(), getRecentVisitSettings: vi.fn(), getTicket: vi.fn(), listTicketTemplates: vi.fn() }))
+const api = vi.hoisted(() => ({ search: vi.fn(), getSpace: vi.fn(), getRecentVisits: vi.fn(), getRecentVisitSettings: vi.fn(), getTicket: vi.fn(), listTicketTemplates: vi.fn(), me: vi.fn(), createDm: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
 
 import { CommandPalette } from './CommandPalette'
@@ -210,6 +211,34 @@ describe('Command palette and input methods', () => {
     expect(await screen.findByText(/The search failed/, undefined, { timeout: 3000 })).toBeTruthy()
     expect(screen.getByRole('option', { name: /Inbox/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+  })
+})
+
+describe('Command palette and search hits (PFI-362)', () => {
+  const found = (results: unknown[]) => api.search.mockResolvedValue({ results, nextCursor: null })
+
+  it('shows a message by its text and a person who opens a conversation on Enter', async () => {
+    api.me.mockResolvedValue({ id: 'me', displayName: 'Me', email: 'me@x' })
+    api.getSpace.mockResolvedValue({ projects: [], channels: [], teams: [], dms: [{ id: 'd', conversationId: 'c9', memberIds: ['me', 'u2'] }] })
+    found([
+      { kind: 'person', id: 'u2', title: 'Choi', subtitle: null, snippet: [], createdAt: null, fields: { person: { id: 'u2', displayName: 'Choi' } } },
+      { kind: 'message', id: 'm', title: 'Park', subtitle: 'billing', snippet: [{ text: 'Choi, ', hit: true }, { text: 'see you', hit: false }], createdAt: null, fields: { conversationId: 'c1', conversationKind: 'CHANNEL' } },
+    ])
+    const input = await openPalette()
+    fireEvent.change(input, { target: { value: 'choi' } })
+    const person = await screen.findByRole('option', { name: /Person · Send a message/ })
+    expect(screen.getByRole('option', { name: /Choi, see you.*Message · Park · #billing/ })).toBeTruthy()
+    fireEvent.mouseEnter(within(person).getByRole('button'))
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/w/w/c/c9'))
+  })
+
+  it('says why a filter is wrong, as the Search screen does, with no "try again"', async () => {
+    api.search.mockRejectedValue(new ApiError(400, 'invalid_status', 'no', { token: 'status:doing' }))
+    const input = await openPalette()
+    fireEvent.change(input, { target: { value: 'status:doing' } })
+    expect((await screen.findByRole('alert')).textContent).toContain('“status:doing”')
+    expect(screen.queryByRole('button', { name: /try again/i })).toBeNull()
   })
 })
 

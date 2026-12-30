@@ -16,6 +16,7 @@ import { useSession } from '../modules/identity/useSession'
 import { LABEL_MAX } from '../ui/labelRule'
 import { focusFirstOver } from '../ui/countedInput'
 import { QueryError, lostRead } from '../ui/QueryError'
+import { noAnswer } from '../ui/lostAnswer'
 
 export function WorkspacesPage() {
   const { t } = useI18n()
@@ -83,7 +84,10 @@ function WorkspaceCreateDialog({ open, onClose }: { open: boolean; onClose: () =
             await queryClient.invalidateQueries({ queryKey: queryKeys.workspaceCreation })
             onClose()
             void navigate(`/w/${created.id}`)
-          }).catch((caught: unknown) => setError(errorText(caught, t('error.generic'), t('error.dbUnavailable'))))
+          }).catch((caught: unknown) => {
+            if (noAnswer(caught)) void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces })
+            setError(noAnswer(caught) ? t('lost.check') : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+          })
         }}
       >
         <Field label={t('workspaces.name')} limit={{ value: name, max: LABEL_MAX }}>

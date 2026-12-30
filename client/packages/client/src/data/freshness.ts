@@ -11,7 +11,8 @@
  *   me                       | session events only: sign-in, profile, e-mail, photo, MFA;  | COVERED; the sign-in gate
  *                            | any 401 ends the session                                    | always asks
  *   project-board            | Project socket; user socket when access changed             | COVERED
- *   doc-tree (Workspace)     | own writes; open Doc page's socket; access change           | COVERED; every mount reads it
+ *   doc-tree (Workspace)     | own writes; user socket (docs.changed, ready, access        | COVERED; a mount reads it unless
+ *                            | change); open Doc page's socket                             | another list on screen keeps it
  *   doc-tree (Project)       | the same                                                    | COVERED
  *   server-info              | nothing changes it while the server runs                    | COVERED
  *   space                    | user socket (space/unread changed, ready)                   | DEFAULT: reads from another
@@ -67,5 +68,8 @@ export function setNoticesAliveUntil(deadline: number | null): void {
   aliveUntil = deadline
 }
 
+/** Whether a change would be told now (see above). */
+export const noticesCome = (): boolean => noticesUp && (aliveUntil === null || Date.now() <= aliveUntil)
+
 /** The `staleTime` of an answer that is current for `ms` while a change to it would be told (see above). */
-export const currentFor = (ms: number) => (): number => (noticesUp && (aliveUntil === null || Date.now() <= aliveUntil) ? ms : 0)
+export const currentFor = (ms: number) => (): number => (noticesCome() ? ms : 0)

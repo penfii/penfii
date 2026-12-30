@@ -116,10 +116,7 @@ pub async fn repair(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(CoreError::NotFound)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
-        .bind(workspace)
-        .execute(&mut *tx)
-        .await?;
+    crate::locks::doc_tree(&mut tx, workspace).await?;
     let (_, rights) = super::lock_readable(&mut tx, actor, page_id).await?;
     if !rights.manage {
         return Err(CoreError::forbidden("you cannot repair this page"));

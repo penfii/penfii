@@ -26,12 +26,14 @@ async fn setup(pool: PgPool) -> Env {
 
 impl Env {
     async fn channel(&self, who: &Person, visibility: &str, project: Option<&str>) -> String {
+        // A name of its own each time: a place does not take one twice (PFI-360).
+        let name = format!("leads-{}", Uuid::new_v4());
         let created = self
             .call(
                 who,
                 "POST",
                 &format!("/v1/workspaces/{}/channels", self.ws),
-                Some(json!({"name": "leads", "visibility": visibility, "projectId": project})),
+                Some(json!({"name": name, "visibility": visibility, "projectId": project})),
             )
             .await;
         assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);

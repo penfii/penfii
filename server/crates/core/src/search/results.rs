@@ -72,12 +72,11 @@ pub(super) struct Visible {
 
 /// The shared visibility service decides, per kind, which candidates may be shown.
 pub(super) async fn visible_candidates(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     actor: Uuid,
-    batch: &[Candidate],
+    batch: &[&Candidate],
     include_archived: bool,
 ) -> Result<Visible, SearchError> {
-    let mut conn = pool.acquire().await?;
     let ids_of = |kind: &str, space: Option<&str>| -> Vec<Uuid> {
         batch
             .iter()
@@ -86,9 +85,9 @@ pub(super) async fn visible_candidates(
             .collect()
     };
     let mut visible = Visible::default();
-    let found = visibility::messages(&mut conn, actor, &ids_of("message", None)).await?;
+    let found = visibility::messages(&mut *conn, actor, &ids_of("message", None)).await?;
     for id in archived_filter(
-        &mut conn,
+        &mut *conn,
         include_archived,
         ArchivedKind::Message,
         found,
@@ -98,9 +97,9 @@ pub(super) async fn visible_candidates(
     {
         visible.ids.insert(("message".into(), id));
     }
-    let found = visibility::tickets(&mut conn, actor, &ids_of("ticket", None)).await?;
+    let found = visibility::tickets(&mut *conn, actor, &ids_of("ticket", None)).await?;
     for id in archived_filter(
-        &mut conn,
+        &mut *conn,
         include_archived,
         ArchivedKind::Ticket,
         found,
@@ -111,13 +110,13 @@ pub(super) async fn visible_candidates(
         visible.ids.insert(("ticket".into(), id));
     }
     visible.file_links =
-        readable_files(&mut conn, actor, &ids_of("file", None), include_archived).await?;
+        readable_files(&mut *conn, actor, &ids_of("file", None), include_archived).await?;
     for id in visible.file_links.keys() {
         visible.ids.insert(("file".into(), *id));
     }
-    let found = visibility::views(&mut conn, actor, &ids_of("view", None)).await?;
+    let found = visibility::views(&mut *conn, actor, &ids_of("view", None)).await?;
     for id in archived_filter(
-        &mut conn,
+        &mut *conn,
         include_archived,
         ArchivedKind::View,
         found,
@@ -127,9 +126,9 @@ pub(super) async fn visible_candidates(
     {
         visible.ids.insert(("view".into(), id));
     }
-    let found = visibility::docs(&mut conn, actor, &ids_of("doc", None)).await?;
+    let found = visibility::docs(&mut *conn, actor, &ids_of("doc", None)).await?;
     for id in archived_filter(
-        &mut conn,
+        &mut *conn,
         include_archived,
         ArchivedKind::Doc,
         found,
@@ -139,9 +138,9 @@ pub(super) async fn visible_candidates(
     {
         visible.ids.insert(("doc".into(), id));
     }
-    let found = visibility::channels(&mut conn, actor, &ids_of("space", Some("CHANNEL"))).await?;
+    let found = visibility::channels(&mut *conn, actor, &ids_of("space", Some("CHANNEL"))).await?;
     for id in archived_filter(
-        &mut conn,
+        &mut *conn,
         include_archived,
         ArchivedKind::Channel,
         found,
@@ -151,9 +150,9 @@ pub(super) async fn visible_candidates(
     {
         visible.ids.insert(("space".into(), id));
     }
-    let found = visibility::projects(&mut conn, actor, &ids_of("space", Some("PROJECT"))).await?;
+    let found = visibility::projects(&mut *conn, actor, &ids_of("space", Some("PROJECT"))).await?;
     for id in archived_filter(
-        &mut conn,
+        &mut *conn,
         include_archived,
         ArchivedKind::Project,
         found,
@@ -163,7 +162,7 @@ pub(super) async fn visible_candidates(
     {
         visible.ids.insert(("space".into(), id));
     }
-    for id in visibility::teams(&mut conn, actor, &ids_of("space", Some("TEAM"))).await? {
+    for id in visibility::teams(&mut *conn, actor, &ids_of("space", Some("TEAM"))).await? {
         visible.ids.insert(("space".into(), id));
     }
     Ok(visible)
@@ -284,8 +283,36 @@ async fn rows_by_id(
     Ok(out)
 }
 
+/// The names of the others in each of these conversations that is a DM.
+async fn dm_names(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    conversations: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<String>>, SearchError> {
+    let mut out: HashMap<Uuid, Vec<String>> = HashMap::new();
+    if conversations.is_empty() {
+        return Ok(out);
+    }
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT dm.conversation_id, u.display_name FROM penfii.dm_members dm
+         JOIN penfii.users u ON u.id = dm.user_id
+         WHERE dm.conversation_id = ANY($1) AND dm.user_id <> $2
+         ORDER BY u.display_name, u.id",
+    )
+    .bind(conversations)
+    .bind(actor)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (conversation, name) in rows {
+        out.entry(conversation).or_default().push(name);
+    }
+    Ok(out)
+}
+
 /// Reads what is shown from PostgreSQL. Nothing shown comes from the index except the highlight,
-/// and the highlight is dropped when the index is behind the current version. Each kind is read with
+/// and the highlight is dropped when the index is behind the current version. It is one snapshot, and each hit is
+/// checked again in it: a name, title or text is never read in a state in which the person could not see the hit.
+/// A hit that is no longer theirs is left out, and a file opens where this check says. Each kind is read with
 /// one statement for the whole page, whatever its length; the results keep the order they were found in,
 /// and one that is gone by now is left out.
 pub(super) async fn display(
@@ -294,8 +321,21 @@ pub(super) async fn display(
     workspace_id: Uuid,
     collected: Vec<(Candidate, Option<String>, Option<FileLink>)>,
     matched: &HashMap<Uuid, String>,
+    include_archived: bool,
 ) -> Result<Vec<SearchResult>, SearchError> {
     let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let found: Vec<&Candidate> = collected.iter().map(|(c, _, _)| c).collect();
+    let visible = visible_candidates(&mut tx, actor, &found, include_archived).await?;
+    let collected: Vec<(Candidate, Option<String>, Option<FileLink>)> = collected
+        .into_iter()
+        .filter(|(c, _, _)| visible.ids.contains(&(c.kind.clone(), c.id)))
+        .map(|(c, highlight, _)| {
+            let link = visible.file_links.get(&c.id).copied();
+            (c, highlight, link)
+        })
+        .collect();
     let ids_of = |kind: &str, space: Option<&str>| -> Vec<Uuid> {
         collected
             .iter()
@@ -306,8 +346,9 @@ pub(super) async fn display(
             .collect()
     };
     let messages = rows_by_id(
-        &mut conn,
-        "SELECT m.id, m.conversation_id, m.thread_root_id, m.version, m.body_md, m.created_at, u.display_name, u.kind AS author_kind,
+        &mut tx,
+        "SELECT m.id, m.conversation_id, m.thread_root_id, m.version, m.body_md, m.created_at,
+                COALESCE(m.edited_at, m.created_at) AS updated_at, u.display_name, u.kind AS author_kind,
                 ch.name AS channel_name, c.kind AS conv_kind
          FROM penfii.messages m JOIN penfii.users u ON u.id=m.author_id
          JOIN penfii.conversations c ON c.id=m.conversation_id
@@ -316,8 +357,8 @@ pub(super) async fn display(
     )
     .await?;
     let tickets = rows_by_id(
-        &mut conn,
-        "SELECT t.id, t.public_key, t.title, t.description_md, t.revision_no, t.project_id, t.created_at, p.name AS project_name,
+        &mut tx,
+        "SELECT t.id, t.public_key, t.title, t.description_md, t.revision_no, t.project_id, t.created_at, t.updated_at, p.name AS project_name,
                 ws.name AS status_name, ws.category, au.display_name AS assignee_name
          FROM penfii.tickets t JOIN penfii.projects p ON p.id=t.project_id
          JOIN penfii.workflow_statuses ws ON ws.id=t.status_id
@@ -326,14 +367,14 @@ pub(super) async fn display(
     )
     .await?;
     let mut spaces = rows_by_id(
-        &mut conn,
+        &mut tx,
         "SELECT id, name, NULL::text AS description, id AS project_id, NULL::uuid AS team_id FROM penfii.projects WHERE id = ANY($1)",
         &ids_of("space", Some("PROJECT")),
     )
     .await?;
     spaces.extend(
         rows_by_id(
-            &mut conn,
+            &mut tx,
             "SELECT id, name, NULL::text AS description, NULL::uuid AS project_id, id AS team_id FROM penfii.teams WHERE id = ANY($1)",
             &ids_of("space", Some("TEAM")),
         )
@@ -348,20 +389,20 @@ pub(super) async fn display(
         .map(|(c, _, _)| c.id)
         .collect();
     let channels = rows_by_id(
-        &mut conn,
+        &mut tx,
         "SELECT id, name, description, project_id, team_id FROM penfii.channels WHERE id = ANY($1)",
         &channel_ids,
     )
     .await?;
     let files = rows_by_id(
-        &mut conn,
+        &mut tx,
         "SELECT f.id, f.filename, f.byte_size, f.detected_mime, f.created_at, u.display_name
          FROM penfii.files f JOIN penfii.users u ON u.id=f.created_by WHERE f.id = ANY($1)",
         &ids_of("file", None),
     )
     .await?;
     let pages = rows_by_id(
-        &mut conn,
+        &mut tx,
         "SELECT d.id, d.title, d.content_md, d.revision_no, d.project_id, d.parent_id, d.created_at, d.updated_at, u.display_name
          FROM penfii.doc_pages d JOIN penfii.users u ON u.id = d.created_by
          WHERE d.id = ANY($1) AND d.deleted_at IS NULL",
@@ -369,11 +410,50 @@ pub(super) async fn display(
     )
     .await?;
     let views = rows_by_id(
-        &mut conn,
+        &mut tx,
         "SELECT id, name, scope, target_kind, project_id, team_id, created_at FROM penfii.project_views WHERE id = ANY($1) AND deleted_at IS NULL",
         &ids_of("view", None),
     )
     .await?;
+    // Where each file result opens, by name: only that place, the one the person was found able to open.
+    let links: Vec<FileLink> = collected.iter().filter_map(|(_, _, link)| *link).collect();
+    let linked_conversations: Vec<Uuid> = links
+        .iter()
+        .filter_map(|link| link.message.map(|m| m.1))
+        .collect();
+    let linked_channels = rows_by_id(
+        &mut tx,
+        "SELECT id, name FROM penfii.channels WHERE id = ANY($1)",
+        &linked_conversations,
+    )
+    .await?;
+    let linked_tickets = rows_by_id(
+        &mut tx,
+        "SELECT id, public_key || ' ' || title AS name FROM penfii.tickets WHERE id = ANY($1)",
+        &links
+            .iter()
+            .filter_map(|link| link.ticket.map(|t| t.0))
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    let linked_pages = rows_by_id(
+        &mut tx,
+        "SELECT id, title AS name FROM penfii.doc_pages WHERE id = ANY($1) AND deleted_at IS NULL",
+        &links
+            .iter()
+            .filter_map(|link| link.doc.map(|d| d.0))
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    // Who else is in each DM of the page: the messages found, and the files that open in one.
+    let conversations: Vec<Uuid> = messages
+        .values()
+        .map(|row| row.try_get("conversation_id"))
+        .collect::<Result<Vec<Uuid>, _>>()?
+        .into_iter()
+        .chain(linked_conversations.iter().copied())
+        .collect();
+    let dm_names = dm_names(&mut tx, actor, &conversations).await?;
     // L23: the text of each message, Ticket and Doc as this person may read it, and the names of
     // the people, Tickets and Docs it refers to, looked up once for the whole page.
     let mut bodies: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
@@ -391,7 +471,7 @@ pub(super) async fn display(
         };
         let Some(row) = row else { continue };
         let body = crate::restricted::viewer_text(
-            &mut conn,
+            &mut tx,
             actor,
             crate::restricted::Body::new(body_kind, candidate.id, row.try_get(version_column)?),
             &row.try_get::<String, _>(text_column)?,
@@ -401,7 +481,9 @@ pub(super) async fn display(
     }
     let texts: Vec<&str> = bodies.values().map(String::as_str).collect();
     let labels =
-        crate::message_view::Labels::for_bodies(&mut conn, actor, workspace_id, &texts).await?;
+        crate::message_view::Labels::for_bodies(&mut tx, actor, workspace_id, &texts).await?;
+    // Everything is read. What follows only works on the texts, which takes a while when they are long.
+    tx.commit().await?;
     let named = |id: Uuid| labels.index_text(bodies.get(&id).map_or("", String::as_str), 4096);
     let mut out = Vec::new();
     for (candidate, highlight, file_link) in collected {
@@ -437,6 +519,10 @@ pub(super) async fn display(
                     created_at: Some(created.to_rfc3339()),
                     archived: false,
                     fields: json!({
+                        "dmWith": dm_names.get(&row.try_get::<Uuid, _>("conversation_id")?),
+                        "updatedAt": row
+                            .try_get::<chrono::DateTime<chrono::Utc>, _>("updated_at")?
+                            .to_rfc3339(),
                         "conversationId": row.try_get::<Uuid, _>("conversation_id")?,
                         "threadRootId": row.try_get::<Option<Uuid>, _>("thread_root_id")?,
                         "conversationKind": row.try_get::<String, _>("conv_kind")?,
@@ -474,6 +560,9 @@ pub(super) async fn display(
                     fields: {
                         let mut fields = json!({
                             "key": key,
+                            "updatedAt": row
+                                .try_get::<chrono::DateTime<chrono::Utc>, _>("updated_at")?
+                                .to_rfc3339(),
                             "projectId": row.try_get::<Uuid, _>("project_id")?,
                             "statusName": row.try_get::<String, _>("status_name")?,
                             "statusCategory": row.try_get::<String, _>("category")?,
@@ -517,6 +606,11 @@ pub(super) async fn display(
                 // person can open; a file with none was not collected.
                 let link = file_link.unwrap_or_default();
                 let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
+                let conversation = link.message.map(|l| l.1);
+                let channel = conversation.and_then(|id| linked_channels.get(&id));
+                let place = channel
+                    .or_else(|| link.ticket.and_then(|t| linked_tickets.get(&t.0)))
+                    .or_else(|| link.doc.and_then(|d| linked_pages.get(&d.0)));
                 SearchResult {
                     kind: "file".into(),
                     id: candidate.id,
@@ -528,6 +622,12 @@ pub(super) async fn display(
                     fields: json!({
                         "byteSize": row.try_get::<i64, _>("byte_size")?,
                         "mime": row.try_get::<Option<String>, _>("detected_mime")?,
+                        "placeName": place
+                            .map(|row| row.try_get::<String, _>("name"))
+                            .transpose()?,
+                        "conversationKind": conversation
+                            .map(|_| if channel.is_some() { "CHANNEL" } else { "DM" }),
+                        "dmWith": conversation.and_then(|id| dm_names.get(&id)),
                         "messageId": link.message.map(|l| l.0),
                         "conversationId": link.message.map(|l| l.1),
                         "threadRootId": link.message.and_then(|l| l.2),
@@ -586,7 +686,10 @@ pub(super) async fn display(
             }
             _ => continue,
         };
-        out.push(result);
+        out.push(SearchResult {
+            archived: visible.archived.contains(&result.id),
+            ..result
+        });
     }
     Ok(out)
 }

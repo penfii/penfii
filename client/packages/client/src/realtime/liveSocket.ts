@@ -224,8 +224,13 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
     current.onopen = () => {
       options.onOpen?.(everOpened)
       everOpened = true
+      const say = (hello: unknown) => {
+        if (hello !== undefined && hello !== null && socket === current) current.send(JSON.stringify(hello))
+      }
       const hello = options.hello?.()
-      if (hello !== undefined && hello !== null) current.send(JSON.stringify(hello))
+      // A hello that has to wait for something is sent on the connection it was asked for, or not at all.
+      if (hello instanceof Promise) void hello.then(say)
+      else say(hello)
       stableTimer = window.setTimeout(() => {
         answered = true
         healthy()

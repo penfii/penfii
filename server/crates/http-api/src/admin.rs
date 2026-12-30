@@ -196,10 +196,15 @@ async fn offboarding_impact(
     Path((id, target)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let projects = project_access::offboarding_impact(&state.pool, user_id, id, target).await?;
+    let impact = project_access::offboarding_impact(&state.pool, user_id, id, target).await?;
     let channels =
         conversation::recovery::offboarding_impact(&state.pool, user_id, id, target).await?;
-    Ok(Json(json!({ "projects": projects, "channels": channels })).into_response())
+    Ok(Json(json!({
+        "projects": impact.projects,
+        "channels": channels,
+        "openAssignedTicketsVisible": impact.open_assigned_tickets_visible,
+    }))
+    .into_response())
 }
 
 async fn projects_without_admin(

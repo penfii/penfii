@@ -73,7 +73,8 @@ describe('Mirror dialog', () => {
   it.each([
     [403, 'forbidden', 'You need edit rights in the target project.'],
     [404, 'not_found', 'You need edit rights in the target project.'],
-    [500, 'internal', 'That did not work. Try again in a moment.'],
+    [409, 'other', 'That did not work. Try again in a moment.'],
+    [500, 'internal', 'No answer came back, so we do not know whether it was done. Pressing again unchanged does not do it twice. Check first if you change it or start over.'],
   ])('words a refused mirror (%i %s)', async (status, code, text) => {
     api.getProjectBoard.mockResolvedValue(board(true))
     api.addTicketMirror.mockRejectedValue(new ApiError(status, code, 'x', {}))

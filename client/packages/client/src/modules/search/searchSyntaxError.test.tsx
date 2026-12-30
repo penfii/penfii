@@ -1,4 +1,4 @@
-import { cleanup, screen } from '@testing-library/react'
+import { cleanup, fireEvent, screen } from '@testing-library/react'
 import { Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
@@ -31,5 +31,14 @@ describe('a search the grammar does not read', () => {
   it('says that a quote was left open instead', async () => {
     refused('"final')
     expect((await screen.findByRole('alert')).textContent).toContain('The quotation mark is not closed')
+  })
+})
+
+describe('a search that failed', () => {
+  it('keeps the focus in the search field when it is tried again, as the button goes away', async () => {
+    api.search.mockRejectedValueOnce(new ApiError(500, 'internal', 'x')).mockResolvedValue({ items: [], nextCursor: null })
+    renderWithProviders(<Routes><Route path="/w/:workspaceId/search" element={<SearchPage />} /></Routes>, { route: '/w/w/search?q=payment' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(document.activeElement).toBe(screen.getByDisplayValue('payment'))
   })
 })

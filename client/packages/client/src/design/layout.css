@@ -26,7 +26,7 @@
 .cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
 @media (pointer: coarse) {
-  .form-grid :is(input, select, textarea), .stack :is(input, select, textarea) { min-height: var(--control-h-coarse); font-size: 1rem; }
+  .form-grid :is(input, select, textarea), .stack :is(input, select, textarea) { min-height: var(--control-h-coarse); font-size: max(16px, 1rem); }
 }
 
 /* A sticky row must not hide what takes the focus (UI-1 C-9): a field scrolls clear of the Save rows at a region's bottom edge,

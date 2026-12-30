@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 import type { TicketLabel } from '@penfii/contracts'
 
 const api = vi.hoisted(() => ({ listLabelGroups: vi.fn(), createProjectLabel: vi.fn() }))
@@ -59,5 +60,23 @@ describe('the label picker with groups (PFI-169)', () => {
   it('asks to keep only one when a restored selection holds two of a choose-one group', async () => {
     mount(['a', 'b'])
     expect(await screen.findByText('Customer: keep only one')).toBeTruthy()
+  })
+})
+
+describe('a new label from a Ticket field', () => {
+  it.each([
+    ['no answer came', new TypeError('Failed to fetch'), /we do not know whether it was made/],
+    ['the server refuses', new ApiError(403, 'forbidden', 'no'), /Could not save/],
+  ])('says what is known when %s, and keeps the name', async (_why, cause, text) => {
+    api.createProjectLabel.mockRejectedValue(cause)
+    renderWithProviders(<LabelField projectId="p" labels={labels} selected={[]} onChange={vi.fn()} disabled={false} canCreate />, { route: '/w/w/projects/p/work', path: '/w/:workspaceId/projects/:projectId/work' })
+    const box = await screen.findByRole<HTMLInputElement>('textbox', { name: 'New label name' })
+    fireEvent.change(box, { target: { value: 'New one' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add label' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(text)
+    expect(box.value).toBe('New one')
+    // What is typed next is another wish: the line goes.
+    fireEvent.change(box, { target: { value: 'New two' } })
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })

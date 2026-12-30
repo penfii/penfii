@@ -10,6 +10,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../data/queryKeys'
 import { applyMoves, stageMove, subtreeIds, type OrgMove } from './orgTree'
 import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
+import { noAnswer } from '../../ui/lostAnswer'
 
 type Drag = { kind: 'team' | 'department'; id: string }
 
@@ -21,7 +22,7 @@ function failureReason(caught: unknown, t: ReturnType<typeof useI18n>['t']): str
     if (caught.code === 'department_too_deep') return t('orgEdit.reason.deep')
     if (caught.code === 'team_archived') return t('orgEdit.reason.archived')
   }
-  return t('orgEdit.reason.generic')
+  return t(noAnswer(caught) ? 'lost.done' : 'orgEdit.reason.generic')
 }
 
 /**
@@ -113,7 +114,7 @@ export function OrgStructureEditor({
           await api.placeTeam(workspaceId, move.id, move.to)
         }
       } catch (caught) {
-        failed.push(t('orgEdit.failed', { name: move.name, reason: failureReason(caught, t) }))
+        failed.push(noAnswer(caught) ? `${move.name}: ${t('lost.done')}` : t('orgEdit.failed', { name: move.name, reason: failureReason(caught, t) }))
         left.push(move)
       }
     }
@@ -188,7 +189,10 @@ export function OrgStructureEditor({
           setAddError(null)
           void api.createDepartment(workspaceId, { name: name.trim(), parentId: parentId || null })
             .then(async () => { setName(''); setParentId(''); await refresh() })
-            .catch((caught) => setAddError(failureReason(caught, t)))
+            .catch(async (caught: unknown) => {
+              setAddError(noAnswer(caught) ? t('lost.check') : failureReason(caught, t))
+              if (noAnswer(caught)) await refresh()
+            })
             .finally(() => setBusy(false))
         }}
       >

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 
 // FEA-199: one Favorite state and change path for every star, menu row and Saved row, and the places
 // that list Favorites (chat, docs, views, search).
@@ -70,7 +71,7 @@ describe('A Favorite star (FEA-200)', () => {
   })
 
   it('says a failed change failed and stays as it was', async () => {
-    api.addFavorite.mockRejectedValue(new Error('offline'))
+    api.addFavorite.mockRejectedValue(new ApiError(403, 'forbidden', 'x'))
     renderWithProviders(<><FavoriteButton workspaceId="w" kind="DOC" targetId="d1" /><NoticeHost /></>, { route: '/' })
     const star = await screen.findByRole('button', { name: 'Add to Favorites' }) as HTMLButtonElement
     await waitFor(() => expect(star.disabled).toBe(false))
@@ -163,7 +164,7 @@ describe('Saved (FEA-207, FEA-208)', () => {
       fav('DM', 'dm1', 'Ann', { position: 2048, folderId: 'f1' }),
       fav('DOC', 'd1', 'Handbook', { position: 3072, folderId: 'f1' }),
     ])
-    api.orderFavorites.mockRejectedValueOnce(new Error('offline'))
+    api.orderFavorites.mockRejectedValueOnce(new ApiError(403, 'forbidden', 'x'))
     renderWithProviders(<><SavedPageRoute /><NoticeHost /></>, { route: '/w/w/saved', path: '/w/:workspaceId/saved' })
     const folder = await screen.findByRole('region', { name: 'Daily' })
     expect(within(folder).getByRole('link', { name: /Ann/ }).getAttribute('href')).toBe('/w/w/c/dm1')

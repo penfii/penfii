@@ -267,6 +267,7 @@ async fn draft(env: &Env, who: Uuid, context: &str, text: &str) {
 
 /// What [`scene`] made: the things to erase, and the things that stay.
 struct Scene {
+    record: (String, String),
     ticket: String,
     keyed: (String, String, Value),
     doc: String,
@@ -278,6 +279,22 @@ struct Scene {
     project: String,
     kept_ticket: String,
     kept_doc: String,
+}
+
+/// Replaces the text of a page so that what was there becomes an automatic record; the record's id.
+async fn recorded(env: &Env, doc: &str, revision: i64, title: &str, text: &str) -> String {
+    sqlx::query("UPDATE penfii.doc_pages SET content_run_started_at = NULL WHERE id = $1::uuid")
+        .bind(doc)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    env.ok(
+        "PUT",
+        &format!("/v1/docs/{doc}/content"),
+        json!({"expectedRevisionNo": revision, "title": title, "contentMd": text}),
+    )
+    .await;
+    sqlx::query_scalar("SELECT id::text FROM penfii.doc_records WHERE page_id = $1::uuid ORDER BY replaced_at DESC LIMIT 1").bind(doc).fetch_one(&env.pool).await.unwrap()
 }
 
 /// Text with markers in every place that later gets erased, after it has been through events, the Inbox, Automation,
@@ -393,6 +410,7 @@ async fn scene(env: &Env) -> Scene {
     )
     .await;
     draft(env, member.id, &doc, "ZQX-draft-on-doc").await;
+    recorded(env, &doc, 1, "ZQX-doc-title-two", "ZQX-doc-text-two").await;
     let doc_comment = id_of(
         &env.ok(
             "POST",
@@ -403,13 +421,20 @@ async fn scene(env: &Env) -> Scene {
     );
     let source = env.doc("a source", "ZQX-template-text").await;
     let template = env.template("a template", &source).await;
-    // The source Doc stays without the marker.
+    let file = env.upload("ZQX-file-of-a-record").await;
     env.ok(
-        "PUT",
-        &format!("/v1/docs/{source}/content"),
-        json!({"expectedRevisionNo": 1, "title": "a source", "contentMd": "emptied"}),
+        "POST",
+        &format!("/v1/docs/{source}/files"),
+        json!({"fileId": file}),
     )
     .await;
+    env.ok("PUT", &format!("/v1/docs/{source}/content"), json!({"expectedRevisionNo": 1, "title": "ZQX-source", "contentMd": format!("ZQX-secret [f](penfii:file/{file})")})).await;
+    let record = recorded(env, &source, 2, "a source", "emptied").await;
+    sqlx::query("DELETE FROM penfii.doc_page_files WHERE page_id = $1::uuid")
+        .bind(&source)
+        .execute(&env.pool)
+        .await
+        .unwrap();
 
     // A private channel with a message and a draft, and a Project with a Ticket, a Sprint and a rule.
     let channel = env.channel("zqx-channel", "PRIVATE").await;
@@ -436,6 +461,16 @@ async fn scene(env: &Env) -> Scene {
         "ZQX-rule-text {{ticket.title}}",
     )
     .await;
+    let scoped = id_of(&env.ok("POST", &format!("/v1/workspaces/{}/docs", env.ws), json!({"title": "ZQX-scoped", "contentMd": "ZQX-scoped-text", "visibility": "PROJECT", "scopeProjectId": project, "projectId": project})).await);
+    let pinned = env.upload("ZQX-file-of-a-project-record").await;
+    env.ok(
+        "POST",
+        &format!("/v1/docs/{scoped}/files"),
+        json!({"fileId": pinned}),
+    )
+    .await;
+    env.ok("PUT", &format!("/v1/docs/{scoped}/content"), json!({"expectedRevisionNo": 1, "title": "ZQX-scoped", "contentMd": format!("ZQX-scoped [f](penfii:file/{pinned})")})).await;
+    recorded(env, &scoped, 2, "ZQX-scoped-two", "ZQX-scoped-text-two").await;
     env.ticket(
         &project,
         json!({"title": "ZQX-project-ticket", "hierarchyKind": "TASK", "assigneeId": member.id}),
@@ -450,6 +485,7 @@ async fn scene(env: &Env) -> Scene {
 
     env.deliver().await;
     Scene {
+        record: (source, record),
         ticket_comment: (kept_ticket.clone(), comment),
         doc_comment: (kept_doc.clone(), doc_comment),
         attachment: (kept_ticket.clone(), attachment.to_string()),
@@ -536,6 +572,14 @@ async fn erase_all(env: &Env, scene: &Scene) {
     .await;
     env.purge_ticket(&scene.ticket).await;
     env.purge_doc(&scene.doc).await;
+    let (source, record) = &scene.record;
+    env.ok_as(
+        &env.owner,
+        "DELETE",
+        &format!("/v1/docs/{source}/records/{record}"),
+        None,
+    )
+    .await;
     let (ticket, comment) = &scene.ticket_comment;
     env.ok_as(
         &env.owner,
@@ -701,6 +745,15 @@ async fn leftovers_of_earlier_releases_are_removed_only_with_apply(pool: PgPool)
         Some(json!({"expectedVersion": 1})),
     )
     .await;
+    // The record of the page that stays, with its marker and file, is deleted the normal way.
+    let (source, record) = &scene.record;
+    env.ok_as(
+        &env.owner,
+        "DELETE",
+        &format!("/v1/docs/{source}/records/{record}"),
+        None,
+    )
+    .await;
     env.deliver().await;
 
     // The rows as an earlier release left them: emptied or marked themselves, their copies still there.
@@ -718,6 +771,8 @@ async fn leftovers_of_earlier_releases_are_removed_only_with_apply(pool: PgPool)
     for statement in [
         "UPDATE penfii.doc_pages SET deleted_at = now(), purged_at = now(), title = '[purged]', content_md = '' WHERE id = $1",
         "DELETE FROM penfii.doc_comments WHERE page_id = $1",
+        // No release before automatic records had any.
+        "DELETE FROM penfii.doc_records WHERE page_id = $1",
         "INSERT INTO penfii.audit_entries(id, workspace_id, action_code, outcome_code, target_kind, target_id, data)
          SELECT gen_random_uuid(), workspace_id, 'doc.purged', 'OK', 'DOC', id, '{\"title\": \"ZQX-doc-title\"}'
          FROM penfii.doc_pages WHERE id = $1",
@@ -869,6 +924,7 @@ async fn erasures_after_a_backup_are_applied_again_to_the_restored_database(pool
         "ticketComment",
         "docComment",
         "docTemplate",
+        "docRecord",
         "project",
         "channel",
     ];
@@ -918,7 +974,11 @@ async fn erasures_after_a_backup_are_applied_again_to_the_restored_database(pool
     assert_eq!(done.kinds["doc"]["notFound"], 1);
     for kind in kinds {
         // Two Tickets: the Project's own went with it and is named too.
-        let erased = if kind == "ticket" { 2 } else { 1 };
+        let erased = if kind == "ticket" || kind == "doc" {
+            2
+        } else {
+            1
+        };
         assert_eq!(done.kinds[kind]["erased"], erased, "{kind}: {done:?}");
     }
     // The attachment removed after the backup is not an erasure of the list: it stays, and only it.

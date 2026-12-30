@@ -27,6 +27,7 @@ import { RULE_DESCRIPTION_MAX, RULE_NAME_MAX } from '../../ui/fieldLimits'
 import { liveProjects } from '../spaces/lifecycle'
 import { QueryError } from '../../ui/QueryError'
 import { automationQueries } from './queries'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const STATES = ['ACTIVE', 'DRAFT', 'DISABLED', 'SUSPENDED'] as const
 
@@ -85,7 +86,8 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
       if (a.kind === 'duplicate') return api.duplicateAutomationRule(a.rule.id)
       return api.deleteAutomationRule(a.rule.id)
     },
-    onSuccess: () => void refresh(),
+    // Also after a failure: without an answer the list is where the person sees whether it was done.
+    onSettled: () => void refresh(),
   })
   const setParam = (key: string, value: string) => {
     const next = new URLSearchParams(params)
@@ -124,6 +126,7 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
       {rules.isError ? <QueryError query={rules} message={t('automation.error.generic')} compact /> : null}
       {rules.data && rules.data.rules.length === 0 ? <EmptyState title={t('automation.empty.title')} body={t(mayNot ? 'automation.newWho' : 'automation.empty.body')} /> : null}
       {mayNot && rules.data && rules.data.rules.length > 0 ? <p className="hint">{t('automation.newWho')}</p> : null}
+      {act.isError ? <p className="form-error" role="alert">{t(noAnswer(act.error) ? (act.variables.kind === 'duplicate' ? 'lost.check' : 'lost.done') : 'automation.error.generic')}</p> : null}
       <ul className="automation-rules">
         {(rules.data?.rules ?? []).map((rule) => (
           <li key={rule.id} className="automation-rule">
@@ -183,7 +186,7 @@ function templateText(t: ReturnType<typeof useI18n>['t'], tpl: { id: string; nam
 const templateName = (t: ReturnType<typeof useI18n>['t'], tpl: { id: string; name: string; description: string }) => templateText(t, tpl).name
 
 function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onCreated }: { open: boolean; workspaceId: string; defaultProject: string; isAdmin: boolean; onClose: () => void; onCreated: (id: string) => void }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const space = useQuery(queries.space(workspaceId))
   const projects = liveProjects(space.data?.projects ?? []).filter((p) => p.canManage || isAdmin)
   const [name, setName] = useState('')
@@ -214,10 +217,11 @@ function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onC
   const taken = new Set((existing.data?.rules ?? []).map((rule) => rule.name))
   let suggestion = base
   for (let n = 2; taken.has(suggestion) && n < 100; n += 1) suggestion = `${base} ${n}`
+  const queryClient = useQueryClient()
   const create = useMutation({
     mutationFn: () =>
       template && kind === 'PROJECT'
-        ? api.createAutomationRuleFromTemplate(template, { workspaceId, projectId: chosen, name: name.trim() || (spec ? suggestion : undefined), description: description.trim() || (spec ? templateText(t, spec).description : undefined), ownerUserId: owner?.id, inputs: spec?.inputs.some((i) => i.name === 'timeZone') ? { timeZone: zone, ...inputs } : inputs })
+        ? api.createAutomationRuleFromTemplate(template, { locale, workspaceId, projectId: chosen, name: name.trim() || (spec ? suggestion : undefined), description: description.trim() || (spec ? templateText(t, spec).description : undefined), ownerUserId: owner?.id, inputs: spec?.inputs.some((i) => i.name === 'timeZone') ? { timeZone: zone, ...inputs } : inputs })
         : api.createAutomationRule({
         workspaceId,
         scopeKind: kind,
@@ -231,7 +235,10 @@ function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onC
     onError: (caught) => {
       const said = serverFieldError(caught)
       if (said) setFieldErrors({ [said.field]: said.message })
-      else setError(t('automation.error.generic'))
+      else {
+        if (noAnswer(caught)) void queryClient.invalidateQueries({ queryKey: automationKeys.list(workspaceId) })
+        setError(t(noAnswer(caught) ? 'lost.check' : 'automation.error.generic'))
+      }
     },
   })
   // Where the template's Ticket is assigned: the other Project it makes a Ticket in, or else the chosen one.
@@ -317,8 +324,8 @@ function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onC
             </Field>
           ),
         )}
-        {error ? <p role="alert" className="form-error">{error}</p> : null}
         <div className="dialog-actions">
+          {error ? <p role="alert" className="form-error">{error}</p> : null}
           <Button type="button" variant="ghost" onClick={onClose}>{t('automation.cancel')}</Button>
           <Button type="submit" disabled={!ready || create.isPending}>{t('automation.create')}</Button>
         </div>

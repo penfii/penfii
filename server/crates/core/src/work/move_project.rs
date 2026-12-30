@@ -789,6 +789,7 @@ async fn execute(
                 ticket_revision_no: after.revision_no,
                 change_kind: "ticket.updated".into(),
                 write_id: None,
+                shown_in: Default::default(),
             });
         }
     }
@@ -816,7 +817,7 @@ async fn execute(
                 .fetch_one(&mut *tx)
                 .await?;
         if target_cats[&to_status] != old_category {
-            check_system_rules(tx, old, &target_cats[&to_status]).await?;
+            check_system_rules(tx, old, &target_cats[&to_status], true).await?;
         }
         // Sprint accounting while the Ticket still has its old state and estimate.
         let open: Vec<Uuid> = sqlx::query_scalar(
@@ -899,10 +900,11 @@ async fn execute(
             "ticket.moved_out",
         )
         .await?;
-        sqlx::query("INSERT INTO penfii.activity_entries(id,workspace_id,origin_project_id,origin_channel_id,ticket_id,ticket_revision_no,actor_kind,actor_user_id,command_id,activity_kind,data,security_context)
-                     VALUES($1,$2,$3,NULL,$4,$5,'USER',$6,$7,'ticket.moved_out',$8,jsonb_build_object('projectId',$3::text,'channelId',NULL))")
+        sqlx::query("INSERT INTO penfii.activity_entries(id,workspace_id,origin_project_id,origin_channel_id,ticket_id,ticket_revision_no,actor_kind,actor_user_id,command_id,activity_kind,data,security_context,via)
+                     VALUES($1,$2,$3,NULL,$4,$5,'USER',$6,$7,'ticket.moved_out',$8,jsonb_build_object('projectId',$3::text,'channelId',NULL),$9)")
             .bind(Uuid::new_v4()).bind(workspace).bind(source_project).bind(old.id).bind(after.revision_no).bind(actor_id).bind(command_id)
             .bind(json!({"oldKey": old.key}))
+            .bind(crate::origin::via())
             .execute(&mut *tx)
             .await?;
         let facts = json!({"ticketId": old.id, "revisionNo": after.revision_no, "fromProjectId": source_project, "toProjectId": target,
@@ -924,6 +926,7 @@ async fn execute(
             ticket_revision_no: after.revision_no,
             change_kind: "ticket.moved_out".into(),
             write_id: None,
+            shown_in: Default::default(),
         });
         notices.push(ChangeNotice::Ticket {
             project_id: target,
@@ -932,6 +935,7 @@ async fn execute(
             ticket_revision_no: after.revision_no,
             change_kind: "ticket.project_moved".into(),
             write_id: None,
+            shown_in: Default::default(),
         });
         moved_triples.push((old.id, source_project, target));
         new_keys.insert(old.id, new_key);

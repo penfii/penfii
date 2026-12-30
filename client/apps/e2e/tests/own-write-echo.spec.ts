@@ -12,7 +12,8 @@ import { pressInTicketFooter } from '../support/ticketFooter'
 // it read after the answer. Each test saves with no navigation afterwards, then makes one change as somebody else (an
 // unmarked write from the API): its frame must make the screen read once more, which also shows that every frame before
 // it was handled. So the screen's query is read exactly twice (a Board once: the change made elsewhere brings its card,
-// PFI-221), and nothing is cancelled. The marker is made once the page is quiet: a change by somebody else while the
+// PFI-221; after a save of one Ticket's fields the card of that Ticket is read and not the Board, PFI-325), and nothing is
+// cancelled. The marker is made once the page is quiet: a change by somebody else while the
 // screen's own read is on the wire rightly reads it again.
 
 const HEADERS = { 'x-penfii-client': '1' }
@@ -173,29 +174,80 @@ test('a Mirror card moved on its Board reads the Board once, and its echo cancel
   expect(watch.failed).toEqual([])
 })
 
-test("a title saved in a Ticket's panel reads the Ticket and the Board once, and its echo cancels nothing", async ({ page, request }) => {
+/** The Tickets whose cards a read of `/board/cards` asked for. */
+const askedCards = (url: string) => new URL(url).searchParams.get('ids')?.split(',')
+
+test("a title saved in a Ticket's panel reads the Ticket and its card once, not the Board, and its echo cancels nothing", async ({ page, request }) => {
   const owner = await apiAs(request, accountA.email)
   const workspaceId = await owner.workspaceId()
   const project = await owner.createProject(workspaceId, `QA echo title ${randomUUID().slice(0, 6)}`)
   const ticket = await owner.createTicket(project.id, 'Before')
   await logIn(page, accountA.email)
   const board = observe(page, `/v1/projects/${project.id}/board`)
+  const cards = observe(page, `/v1/projects/${project.id}/board/cards`)
   const detail = observe(page, `/v1/tickets/${ticket.id}`)
-  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, board)
+  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, cards)
+  board.start()
   detail.start()
 
   const title = page.getByRole('textbox', { name: 'Title' })
   await title.fill('After')
   await title.press('Enter')
   await expect(page.getByRole('article').filter({ hasText: 'After' })).toBeAttached()
-  await board.echoed('project.ticket.change')
-  await board.settled()
+  await cards.echoed('project.ticket.change')
+  await cards.settled()
 
-  await owner.createTicket(project.id, 'Made elsewhere')
+  const elsewhere = await owner.createTicket(project.id, 'Made elsewhere')
   await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
-  await board.quiet()
-  expect(board.reads, "the screen's own read after the answer; the change made elsewhere brings its card").toHaveLength(1)
+  await cards.quiet()
+  expect(cards.reads.map(askedCards), "the saved Ticket's card after the answer, and the card of the change made elsewhere").toEqual([[ticket.id], [elsewhere.id]])
+  expect(board.reads, 'the Board is not read').toEqual([])
   expect(detail.reads, 'the Ticket: read once after the answer').toHaveLength(1)
+  expect(cards.failed).toEqual([])
+})
+
+// The card is all that is read of the Board after a save, so what others changed meanwhile must come by their own frames,
+// also when the answer with the card is older than their changes: of another Ticket, and of the very Ticket that was saved.
+test('what others change while the card of a save is read reaches the Board', async ({ page, request }) => {
+  const owner = await apiAs(request, accountA.email)
+  const workspaceId = await owner.workspaceId()
+  const project = await owner.createProject(workspaceId, `QA echo meanwhile ${randomUUID().slice(0, 6)}`)
+  const ticket = await owner.createTicket(project.id, 'Before')
+  await logIn(page, accountA.email)
+  const path = `/v1/projects/${project.id}/board/cards`
+  const board = observe(page, `/v1/projects/${project.id}/board`)
+  let answered = () => {}
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { answered = resolve })
+  const released = new Promise<void>((resolve) => { release = resolve })
+  // The server answers the first read of cards at once; the page gets that answer only after the others' changes. It is asked
+  // for unpacked: Firefox accepts zstd, which `route.fetch` does not unpack, and the page would be given bytes it cannot read
+  // (and then rightly reads the whole Board).
+  await page.route((url) => url.pathname === path, async (route) => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'accept-encoding': 'identity' } })
+    expect((JSON.parse(await response.text()) as { cards: { id: string }[] }).cards.map((card) => card.id), 'the held answer is the card of the saved Ticket').toEqual([ticket.id])
+    answered()
+    await released
+    await route.fulfill({ response })
+  }, { times: 1 })
+  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, board)
+
+  const title = page.getByRole('textbox', { name: 'Title' })
+  await title.fill('Mine')
+  await title.press('Enter')
+  await held
+  const { revisionNo } = await call<{ revisionNo: number }>(request, 'GET', `/v1/tickets/${ticket.id}`)
+  await call(request, 'PATCH', `/v1/tickets/${ticket.id}`, { expectedRevision: revisionNo, title: 'Changed meanwhile' })
+  await owner.createTicket(project.id, 'Made meanwhile')
+  await expect.poll(() => board.frames.filter((frame) => frame.type === 'project.ticket.change' && frame.writeId === undefined).length, { message: 'the frames of both changes' }).toBe(2)
+  release()
+
+  await expect(page.getByRole('article').filter({ hasText: 'Changed meanwhile' })).toBeAttached()
+  await expect(page.getByRole('article').filter({ hasText: 'Made meanwhile' })).toBeAttached()
+  await expect(page.getByRole('article')).toHaveCount(2)
+  await expect(title).toHaveValue('Changed meanwhile')
+  await board.quiet()
+  expect(board.reads, 'the Board is not read').toEqual([])
   expect(board.failed).toEqual([])
 })
 
@@ -206,19 +258,21 @@ test("a mark copied by another person does not hide their change from the tab th
   const ticket = await owner.createTicket(project.id, 'Before')
   await logIn(page, accountA.email)
   const board = observe(page, `/v1/projects/${project.id}/board`)
+  const cards = observe(page, `/v1/projects/${project.id}/board/cards`)
   let mark = ''
   page.on('request', (sent) => {
     if (sent.method() === 'PATCH' && sent.url().endsWith(`/v1/tickets/${ticket.id}`)) mark = sent.headers()['x-penfii-write-id'] ?? ''
   })
-  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, board)
+  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, cards)
+  board.start()
 
   // This tab saves; its own echo carries its mark.
   const title = page.getByRole('textbox', { name: 'Title' })
   await title.fill('Mine')
   await title.press('Enter')
   await expect(page.getByRole('article').filter({ hasText: 'Mine' })).toBeAttached()
-  await board.echoed('project.ticket.change')
-  await board.settled()
+  await cards.echoed('project.ticket.change')
+  await cards.settled()
   expect(mark).toMatch(/^[0-9a-f-]{36}$/)
 
   // Another member of the Project (an Editor), in a session of their own, sends a change of the same Ticket with that
@@ -244,6 +298,9 @@ test("a mark copied by another person does not hide their change from the tab th
   // Their frame reaches this tab without a mark, and this tab reads the change: the card and the open panel show it.
   await expect(page.getByRole('article').filter({ hasText: 'Changed by somebody else' })).toBeAttached()
   await expect(title).toHaveValue('Changed by somebody else')
+  await cards.quiet()
+  expect(cards.reads.map(askedCards), 'the card, once for each change').toEqual([[ticket.id], [ticket.id]])
+  expect(board.reads, 'the Board is not read').toEqual([])
   const theirs = board.frames.filter((frame) => frame.type === 'project.ticket.change' && frame.ticketRevisionNo === 3)
   expect(theirs).toHaveLength(1)
   expect(theirs[0].writeId, 'another session is never shown this tab\'s mark').toBeUndefined()

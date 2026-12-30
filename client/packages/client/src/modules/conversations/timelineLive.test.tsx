@@ -1,3 +1,4 @@
+import { createRef, type Ref } from 'react'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ConversationChange, Message } from '@penfii/contracts'
@@ -7,7 +8,7 @@ import { I18nProvider } from '../../i18n/I18nProvider'
 import { LOCALE_STORAGE_KEY } from '../../i18n/messages'
 import { ApiError } from '@penfii/api-client'
 import { ConversationLiveProvider } from './live'
-import { Timeline } from './Timeline'
+import { Timeline, type TimelineHandle } from './Timeline'
 import { NoticeHost } from '../../design/notices'
 
 const api = vi.hoisted(() => ({
@@ -121,7 +122,7 @@ function newest(count: number, start: number, text: (seq: number) => string): Me
 
 function mount(
   conversationId = 'c1',
-  target: { targetMessageId?: string; onLeaveTarget?: () => void } = {},
+  target: { targetMessageId?: string; onLeaveTarget?: () => void; ref?: Ref<TimelineHandle> } = {},
   onNotFound: () => void = () => undefined,
 ) {
   localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
@@ -345,7 +346,7 @@ describe('conversation realtime cursor', () => {
     api.locateMessage.mockResolvedValue({ conversationId: 'c1', messageId: 'm100', threadRootId: null, streamSeq: 100, rootStreamSeq: 100 })
     api.listMessages.mockImplementation(async (_id: string, query: { beforeSeq?: number; afterSeq?: number; limit: number }) => {
       if (query.beforeSeq === 101) return newest(50, 51, (seq) => `old-${String(seq)}`).reverse()
-      if (query.afterSeq === 100) return newest(50, 101, (seq) => `later-${String(seq)}`).reverse()
+      if (query.afterSeq === 100) return newest(50, 101, (seq) => `later-${String(seq)}`).map((entry) => ({ ...entry, authorId: 'u2' })).reverse()
       return []
     })
     const leave = vi.fn()
@@ -372,6 +373,30 @@ describe('conversation realtime cursor', () => {
 
     act(() => screen.getByRole('button', { name: /Jump to latest/ }).click())
     expect(leave).toHaveBeenCalledTimes(1)
+  })
+
+  it('brings a message sent from the unread position into view, two quick ones too, without reading what is between', async () => {
+    api.getConversation.mockResolvedValue({ ...conversation('c1', 300), readThroughSeq: 100 })
+    let latest: (value: Message[]) => void = () => undefined
+    api.listMessages.mockImplementation(async (_id: string, query: { beforeSeq?: number; afterSeq?: number; limit: number }) => {
+      if (query.beforeSeq === 101) return newest(50, 51, (seq) => `old-${String(seq)}`).reverse()
+      if (query.afterSeq === 100) return newest(50, 101, (seq) => `later-${String(seq)}`).map((entry) => ({ ...entry, authorId: 'u2' })).reverse()
+      // The newest page: without a cursor. The first read comes before anything was sent.
+      if (api.listMessages.mock.calls.filter(([, q]) => q.beforeSeq == null && q.afterSeq == null).length === 1) return newest(50, 251, (seq) => `new-${String(seq)}`).reverse()
+      return new Promise<Message[]>((resolve) => { latest = resolve })
+    })
+    const handle = createRef<TimelineHandle>()
+    mount('c1', { ref: handle })
+    expect(await screen.findByText('old-100')).toBeTruthy()
+    act(() => handle.current!.upsert(message('mine-1', 301, 'first of mine', { authorId: 'u1' })))
+    act(() => handle.current!.upsert(message('mine-2', 302, 'second of mine', { authorId: 'u1' })))
+    // The page that comes back was read before the second message was stored.
+    await act(async () => latest([...newest(49, 252, (seq) => `new-${String(seq)}`), message('mine-1', 301, 'first of mine', { authorId: 'u1' })].reverse()))
+    expect(await screen.findByText('first of mine')).toBeTruthy()
+    expect(screen.getByText('second of mine')).toBeTruthy()
+    expect(screen.queryByText('old-100')).toBeNull()
+    // Nothing between was marked read here: no row was seen.
+    expect(api.markConversationRead.mock.calls.every(([, body]) => !('throughSeq' in body) || body.throughSeq <= 302)).toBe(true)
   })
 
   it('says a message was not found, in a notice, and shows the latest messages instead', async () => {

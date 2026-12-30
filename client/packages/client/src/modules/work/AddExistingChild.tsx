@@ -14,6 +14,7 @@ import { queries } from '../../data/queries'
 import { queryKeys } from '../../data/queryKeys'
 import { refreshTicketChanges } from './refresh'
 import { errorCode } from './ticketModel'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const SEARCH_DELAY_MS = 200
 
@@ -27,7 +28,7 @@ function addErrorKey(cause: unknown): { key: MessageKey; gone: boolean } {
   const code = errorCode(cause)
   if (code === 'forbidden' || code === 'not_found' || code === 'parent_archived') return { key: 'work.children.existing.unavailable', gone: true }
   if (code === 'validation') return { key: 'work.children.existing.invalid', gone: true }
-  return { key: 'work.children.existing.error', gone: false }
+  return { key: noAnswer(cause) ? 'lost.done' : 'work.children.existing.error', gone: false }
 }
 
 /**

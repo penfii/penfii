@@ -13,7 +13,7 @@ const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
   return name.endsWith('.tsx') && !name.includes('.test.') ? [path] : []
 })
 /** Writes, not reads: the person tries those again with the button that sent them. */
-const WRITES = ['creation', 'run', 'retry', 'bulk']
+const WRITES = ['creation', 'run', 'retry', 'bulk', 'act', 'create']
 
 describe('a failed read can be tried again (UI-1 O-9)', () => {
   it('is never a paragraph without a button', () => {

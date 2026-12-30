@@ -1,7 +1,8 @@
-import type { Query, QueryClient } from '@tanstack/react-query'
-import type { Ticket } from '@penfii/contracts'
+import { partialMatchKey, type Query, type QueryClient } from '@tanstack/react-query'
+import type { ProjectPlanning, Ticket } from '@penfii/contracts'
 import { queryKeys } from '../../data/queryKeys'
 import { invalidateNoted } from '../../data/ownWrites'
+import { invalidateOnNotice } from '../../data/hiddenTab'
 
 /** What the feed says kind of change a Ticket had. Comments and files change what a Ticket's tabs show, not the Ticket. */
 const COMMENT_KINDS = new Set(['ticket.commented', 'ticket.comment_edited', 'ticket.comment_deleted'])
@@ -16,7 +17,7 @@ export type TicketChange = { ticketId: string; kind?: string; writeId?: string }
 type Skip = (query: Query) => boolean
 
 function invalidate(queryClient: QueryClient, queryKey: readonly unknown[], skip?: Skip): Promise<unknown> {
-  return invalidateNoted(queryClient, queryKey, { skip })
+  return invalidateOnNotice(queryClient, queryKey, { skip })
 }
 
 /**
@@ -46,23 +47,33 @@ function invalidateTicketReads(queryClient: QueryClient, queryKey: readonly unkn
   const isHeld = (key: readonly unknown[]) => typeof key[1] === 'string' && held.has(key[1]) && belongsToTicket(key, key[1])
   return Promise.all([
     invalidateNoted(queryClient, queryKey, { skip, only: (query) => isHeld(query.queryKey), refetchType: 'none' }),
-    invalidateNoted(queryClient, queryKey, { skip, only: (query) => !isHeld(query.queryKey) }),
+    invalidateOnNotice(queryClient, queryKey, { skip, only: (query) => !isHeld(query.queryKey) }),
   ])
 }
 
-/** The release reads the Board once if a read was held back, unless the caller is about to read it anyway (`flush: false`). */
-export function holdBoardRefresh(queryClient: QueryClient, projectId: string): (flush?: boolean) => void {
+/** Reads one query of the Project once more, by the rules of any notice: not a Board or a Ticket that is held back now, nor in a hidden tab. */
+export function readOnceMore(queryClient: QueryClient, projectId: string, query: Query): void {
+  if (partialMatchKey(query.queryKey, queryKeys.projectBoard(projectId)) && boardHeld(projectId)) return
+  void invalidateTicketReads(queryClient, query.queryKey, (other) => other !== query)
+}
+
+/**
+ * The release reads the Board once if a read was held back, unless the caller is about to read it anyway (`flush: false`).
+ * It answers whether one was held back: the caller that reads less than the whole Board then has to read all of it.
+ */
+export function holdBoardRefresh(queryClient: QueryClient, projectId: string): (flush?: boolean) => boolean {
   const entry = heldBoards.get(projectId) ?? { holds: 0, stale: false, queryClient }
   entry.holds += 1
   heldBoards.set(projectId, entry)
   let released = false
   return (flush = true) => {
-    if (released) return
+    if (released) return false
     released = true
     entry.holds -= 1
-    if (entry.holds > 0) return
+    if (entry.holds > 0) return entry.stale
     heldBoards.delete(projectId)
     if (flush && entry.stale) void invalidateNoted(entry.queryClient, queryKeys.projectBoard(projectId))
+    return entry.stale
   }
 }
 
@@ -115,7 +126,7 @@ function ticketQueries(queryClient: QueryClient, change: TicketChange): Array<re
 }
 
 /** The queries of the Project and of the places that list Tickets, which a change of a Ticket field may move. */
-function listQueries(projectId: string): Array<readonly unknown[]> {
+function listQueries(queryClient: QueryClient, projectId: string): Array<readonly unknown[]> {
   return [
     queryKeys.projectBoard(projectId),
     queryKeys.projectPlanning(projectId),
@@ -126,17 +137,35 @@ function listQueries(projectId: string): Array<readonly unknown[]> {
     // Team and Workspace scopes show the same Tickets, and a Sprint's list is built from them.
     queryKeys.all.scopeDataset,
     queryKeys.all.sprintResults,
-    queryKeys.all.favorites,
-    queryKeys.all.later,
+    // The figures of a running Sprint, and the counts in its open close dialog, are of the same Tickets.
+    ...runningReports(queryClient, projectId),
+    queryKeys.all.sprintPreview,
   ]
+}
+
+/** The reports held, without those of Sprints that are over: their figures are recorded and follow no Ticket. */
+function runningReports(queryClient: QueryClient, projectId: string): Array<readonly unknown[]> {
+  const over = new Set(queryClient.getQueryData<ProjectPlanning>(queryKeys.projectPlanning(projectId))?.sprints.filter((sprint) => sprint.state === 'COMPLETED' || sprint.state === 'CANCELED').map((sprint) => sprint.id))
+  return queryClient.getQueryCache().findAll({ queryKey: queryKeys.all.sprintReport }).map((query) => query.queryKey).filter((key) => !over.has(key[1] as string))
+}
+
+/**
+ * The personal lists (favorites, saved for later) show a Ticket's title and state only when the Ticket is on them. Where
+ * that cannot be told (nothing held yet, a shape not known), they are read.
+ */
+function personalQueries(queryClient: QueryClient, ticketId: string): Array<readonly unknown[]> {
+  return [queryKeys.all.favorites, queryKeys.all.later].filter((queryKey) => {
+    const held = queryClient.getQueriesData({ queryKey })
+    return held.length === 0 || held.some(([, list]) => !Array.isArray(list) || list.some((entry) => (entry as { targetId?: unknown }).targetId === ticketId))
+  })
 }
 
 /**
  * Marks stale what shows these changed Tickets, each query once however many Tickets changed (a bulk change of a hundred
  * is one read of the Board, not a hundred). Comment and file changes touch only the Ticket's own tabs.
  */
-export function refreshTicketChanges(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[], skip?: Skip, options: { board?: boolean } = {}): Promise<unknown> {
-  let keys = ticketChangeKeys(queryClient, projectId, changes)
+export function refreshTicketChanges(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[], skip?: Skip, options: { board?: boolean; onlyListed?: boolean } = {}): Promise<unknown> {
+  let keys = ticketChangeKeys(queryClient, projectId, changes, options.onlyListed)
   // The caller brings the Board up to date itself (boardCards.ts).
   if (options.board === false) {
     const board = JSON.stringify(queryKeys.projectBoard(projectId))
@@ -146,13 +175,18 @@ export function refreshTicketChanges(queryClient: QueryClient, projectId: string
 }
 
 /** What shows these changed Tickets, each key once (the Board left out while a card move holds it back). */
-export function ticketChangeKeys(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[]): Array<readonly unknown[]> {
+export function ticketChangeKeys(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[], onlyListed = false): Array<readonly unknown[]> {
   const keys = new Map<string, readonly unknown[]>()
   const add = (key: readonly unknown[]) => keys.set(JSON.stringify(key), key)
   for (const change of changes) {
     for (const key of ticketQueries(queryClient, change)) add(key)
     const kind = change.kind ?? ''
-    if (!COMMENT_KINDS.has(kind) && !FILE_KINDS.has(kind)) for (const key of listQueries(projectId)) add(key)
+    if (!COMMENT_KINDS.has(kind) && !FILE_KINDS.has(kind)) {
+      // A Ticket that comes back from the archive or the trash is on no list held, so those changes (and one that says
+      // no kind) read the personal lists whatever they hold.
+      const all = !onlyListed && (!change.kind || SHELF_KINDS.has(kind))
+      for (const key of [...listQueries(queryClient, projectId), ...(all ? [queryKeys.all.favorites, queryKeys.all.later] : personalQueries(queryClient, change.ticketId))]) add(key)
+    }
     if (SHELF_KINDS.has(kind)) {
       add(queryKeys.projectTrash(projectId))
       add(queryKeys.projectArchive(projectId))
@@ -213,6 +247,8 @@ export function refreshProject(queryClient: QueryClient, projectId: string, skip
     invalidateTicketReads(queryClient, queryKeys.all.ticketAttachments, skip),
     invalidateTicketReads(queryClient, queryKeys.all.ticketHistory, skip),
     invalidateTicketReads(queryClient, queryKeys.all.ticketRevision, skip),
+    // What a past revision shows of others depends on what may be read now.
+    invalidateTicketReads(queryClient, queryKeys.all.ticketSnapshot, skip),
     // Sprint lists and reports, and the Team and Workspace scopes that show the same Tickets.
     invalidate(queryClient, queryKeys.all.sprintResults, skip),
     invalidate(queryClient, queryKeys.all.sprintReport, skip),

@@ -1,6 +1,10 @@
 //! Live conversation changes. Read cursors are not published on this stream.
 
+use std::collections::BTreeSet;
+use std::future::Future as _;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::extract::Path;
@@ -8,7 +12,8 @@ use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{Sink, SinkExt, StreamExt};
 use penfii_contracts::ServerFrame;
 use penfii_core::platform::{ChangeNotice, WriteId};
 use penfii_core::{CoreError, conversation, identity, work};
@@ -36,6 +41,90 @@ use axum::routing::get;
 /// The most time the database work of one check takes together. A heartbeat held back by a busy database would have
 /// every browser reconnect at once and add to the load.
 const CHECK_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long one write to a socket may take: a frame, a pong or a close. A client that stops reading fills the buffers
+/// and the write then never ends, so the task would not look at its session again and the connection would outlive a
+/// session that is over. 30 seconds is two heartbeats, and far more than the largest frame (an unread notice naming
+/// [`UNREAD_WINDOW_CAPACITY`] conversations, about 10 KB) needs on a slow line. A slow reader can still be cut: once
+/// the buffers hold megabytes (about 2.9 MB where this was measured), the kernel lets a writer go on only after about a
+/// third is free, and one small frame may wait longer than this. Nothing is lost: the client comes back and reads what
+/// it missed.
+const SEND_LIMIT: Duration = Duration::from_secs(30);
+
+/// The write side of a socket under [`SEND_LIMIT`]. After a write ran out of time every further one fails at once: the
+/// task ends, the connection is dropped, and the client comes back and reads what it missed, as after any lost one.
+struct Limited<S> {
+    inner: S,
+    /// Set while a write is waiting.
+    by: Option<Pin<Box<tokio::time::Sleep>>>,
+    given_up: bool,
+}
+
+/// Every socket is split here, so that no write is without its limit.
+fn split(
+    socket: WebSocket,
+) -> (
+    Limited<SplitSink<WebSocket, Message>>,
+    SplitStream<WebSocket>,
+) {
+    let (sink, stream) = socket.split();
+    (Limited::new(sink), stream)
+}
+
+impl<S: Sink<Message, Error = axum::Error> + Unpin> Limited<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
+            by: None,
+            given_up: false,
+        }
+    }
+
+    fn within(
+        &mut self,
+        cx: &mut Context<'_>,
+        write: impl FnOnce(Pin<&mut S>, &mut Context<'_>) -> Poll<Result<(), axum::Error>>,
+    ) -> Poll<Result<(), axum::Error>> {
+        if !self.given_up {
+            if let Poll::Ready(done) = write(Pin::new(&mut self.inner), cx) {
+                return Poll::Ready(done);
+            }
+            let by = self
+                .by
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(SEND_LIMIT)));
+            if by.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            self.given_up = true;
+        }
+        Poll::Ready(Err(axum::Error::new("the client does not read")))
+    }
+}
+
+impl<S: Sink<Message, Error = axum::Error> + Unpin> Sink<Message> for Limited<S> {
+    type Error = axum::Error;
+
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), axum::Error>> {
+        self.within(cx, |sink, cx| sink.poll_ready(cx))
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), axum::Error> {
+        Pin::new(&mut self.inner).start_send(message)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), axum::Error>> {
+        let done = self.within(cx, |sink, cx| sink.poll_flush(cx));
+        // What was sent is gone: the next write has the whole time again.
+        if done.is_ready() {
+            self.by = None;
+        }
+        done
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), axum::Error>> {
+        self.within(cx, |sink, cx| sink.poll_close(cx))
+    }
+}
 
 /// The session a socket was opened with, asked about again on a timer. Only a session that is
 /// really over ends the socket; a database that does not answer for a moment does not (the next
@@ -96,14 +185,15 @@ impl SessionWatch {
         Ok(by)
     }
 
-    /// One tick of a socket that only says it is alive. `Err` ends the socket.
-    async fn beat<S>(&self, sink: &mut S) -> Result<(), ()>
+    /// One tick: the session check and the heartbeat. `Err` ends the socket; otherwise as [`Self::check`].
+    async fn beat<S>(&self, sink: &mut S) -> Result<tokio::time::Instant, ()>
     where
         S: SinkExt<Message> + Unpin,
     {
-        self.check(sink).await?;
+        let by = self.check(sink).await?;
         let heartbeat_sec = self.heartbeat_sec;
-        send_frame(sink, &ServerFrame::Heartbeat { heartbeat_sec }).await
+        send_frame(sink, &ServerFrame::Heartbeat { heartbeat_sec }).await?;
+        Ok(by)
     }
 
     /// Whether the session is over.
@@ -192,9 +282,11 @@ struct Hello {
 struct OpenSocket(std::sync::Arc<AtomicUsize>);
 
 impl OpenSocket {
-    fn count(open: &std::sync::Arc<AtomicUsize>) -> Self {
-        open.fetch_add(1, Ordering::Relaxed);
-        Self(open.clone())
+    /// `kind` is one of `penfii_core::metrics::SOCKETS`.
+    fn count(state: &AppState, kind: &str) -> Self {
+        state.metrics.sockets_opened.add(kind, 1);
+        state.open_sockets.fetch_add(1, Ordering::Relaxed);
+        Self(state.open_sockets.clone())
     }
 }
 
@@ -233,7 +325,7 @@ pub(crate) async fn ws(
     if gone {
         return Ok(upgrade
             .on_upgrade(|socket| async move {
-                let (mut sink, _) = socket.split();
+                let (mut sink, _) = split(socket);
                 close_gone(&mut sink).await;
             })
             .into_response());
@@ -260,6 +352,112 @@ pub(crate) async fn project_ws(
         .into_response())
 }
 
+/// Which changes of the Project's feed this socket has dealt with: sent, left out because the person may not see them, or
+/// held by the client when it came. Notices can come out of order and one can be missing, so it is everything up to
+/// `through` and single ones past it; the heartbeat reads what is between.
+struct Told {
+    through: i64,
+    past: BTreeSet<i64>,
+}
+
+impl Told {
+    fn up_to(head: i64) -> Self {
+        Self {
+            through: head,
+            past: BTreeSet::new(),
+        }
+    }
+
+    fn has(&self, seq: i64) -> bool {
+        seq <= self.through || self.past.contains(&seq)
+    }
+
+    fn add(&mut self, seq: i64) {
+        self.past.insert(seq);
+        while self.past.remove(&(self.through + 1)) {
+            self.through += 1;
+        }
+    }
+
+    /// This and everything up to `head`.
+    fn and_up_to(self, head: i64) -> Self {
+        let mut told = Self::up_to(head);
+        for seq in self.past.into_iter().filter(|seq| *seq > head) {
+            told.add(seq);
+        }
+        told
+    }
+}
+
+/// What the feed holds that this socket was not told of.
+enum Missed {
+    Nothing,
+    Changes {
+        head: i64,
+        changes: Vec<work::ProjectChange>,
+    },
+    /// The feed cannot say what happened after the socket's position.
+    ReadAgain {
+        head: i64,
+    },
+}
+
+/// Looks for changes whose notice did not reach this socket: one small query when there are none.
+async fn missed_changes(
+    state: &AppState,
+    project_id: Uuid,
+    user_id: Uuid,
+    told: &Told,
+) -> Result<Missed, CoreError> {
+    if work::project_feed_head(&state.pool, project_id).await? == told.through {
+        return Ok(Missed::Nothing);
+    }
+    let feed =
+        work::project_changes_since(&state.pool, project_id, told.through, PROJECT_REPLAY_LIMIT)
+            .await?;
+    let head = feed.head;
+    if !feed.continues(told.through) {
+        work::project_readable(&state.pool, project_id, user_id).await?;
+        return Ok(Missed::ReadAgain { head });
+    }
+    let mut changes = feed.changes;
+    changes.retain(|change| !told.has(change.change_seq));
+    let changes = visible_changes(state, project_id, user_id, changes).await?;
+    Ok(Missed::Changes { head, changes })
+}
+
+/// Those of `changes` the person may be told of. `NotFound` when they are no longer in the Project.
+async fn visible_changes(
+    state: &AppState,
+    project_id: Uuid,
+    user_id: Uuid,
+    mut changes: Vec<work::ProjectChange>,
+) -> Result<Vec<work::ProjectChange>, CoreError> {
+    if changes.is_empty() {
+        return Ok(changes);
+    }
+    let asked: Vec<(Uuid, &str)> = changes
+        .iter()
+        .map(|change| (change.ticket_id, change.change_kind.as_str()))
+        .collect();
+    let visible = work::ticket_changes_visible(&state.pool, project_id, &asked, user_id).await?;
+    let mut visible = visible.into_iter();
+    changes.retain(|_| visible.next() == Some(true));
+    Ok(changes)
+}
+
+/// The frame of a change read from the feed: no write mark, which only the live notice carries.
+fn stored_change(project_id: Uuid, change: work::ProjectChange) -> ServerFrame {
+    ServerFrame::ProjectTicketChange {
+        project_id,
+        ticket_id: change.ticket_id,
+        ticket_revision_no: change.ticket_revision_no,
+        change_kind: change.change_kind,
+        change_seq: change.change_seq,
+        write_id: None,
+    }
+}
+
 async fn handle_project(
     socket: WebSocket,
     state: AppState,
@@ -267,8 +465,8 @@ async fn handle_project(
     user_id: Uuid,
     project_id: Uuid,
 ) {
-    let _open = OpenSocket::count(&state.open_sockets);
-    let (mut sink, mut stream) = socket.split();
+    let _open = OpenSocket::count(&state, "project");
+    let (mut sink, mut stream) = split(socket);
     let mut rx = state.changes.subscribe();
     let hello = match tokio::time::timeout(Duration::from_secs(30), next_text(&mut stream)).await {
         Ok(Some(text)) => text,
@@ -300,13 +498,13 @@ async fn handle_project(
     else {
         return;
     };
-    let head = feed.head;
     let after = hello.after_change_seq;
+    let mut told = Told::up_to(feed.head);
     // `after` 0 is a client with nothing yet (it reads the Board when it gets `project.ready`). Otherwise it holds
     // everything up to `after`: it is caught up from the feed when the feed can say what happened, and told to read
     // the Project again when it cannot (a position the feed does not know, or too far behind).
     if after > 0 {
-        if after > head || after < feed.floor || feed.truncated {
+        if !feed.continues(after) {
             if send_frame(
                 &mut sink,
                 &ServerFrame::ProjectResyncRequired {
@@ -321,43 +519,16 @@ async fn handle_project(
                 return;
             }
         } else {
-            let mut visible = std::collections::HashMap::new();
-            for change in &feed.changes {
-                // A moved-away Ticket's own `moved_out` row and its other rows are judged apart.
-                let key = (change.ticket_id, change.change_kind == "ticket.moved_out");
-                let seen = match visible.get(&key) {
-                    Some(seen) => *seen,
-                    None => {
-                        // The same check as for a live change: Project role and the Ticket's channel.
-                        match work::ticket_change_visible(
-                            &state.pool,
-                            project_id,
-                            change.ticket_id,
-                            &change.change_kind,
-                            user_id,
-                        )
-                        .await
-                        {
-                            Ok(seen) => {
-                                visible.insert(key, seen);
-                                seen
-                            }
-                            Err(_) => return,
-                        }
-                    }
-                };
-                if !seen {
-                    continue;
-                }
-                let frame = ServerFrame::ProjectTicketChange {
-                    project_id,
-                    ticket_id: change.ticket_id,
-                    ticket_revision_no: change.ticket_revision_no,
-                    change_kind: change.change_kind.clone(),
-                    change_seq: change.change_seq,
-                    write_id: None,
-                };
-                if send_frame(&mut sink, &frame).await.is_err() {
+            // The same check as for a live change: Project role and the Ticket's channel.
+            let Ok(changes) = visible_changes(&state, project_id, user_id, feed.changes).await
+            else {
+                return;
+            };
+            for change in changes {
+                if send_frame(&mut sink, &stored_change(project_id, change))
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -365,18 +536,39 @@ async fn handle_project(
     }
     let ready = ServerFrame::ProjectReady {
         project_id,
-        head_seq: head,
+        head_seq: feed.head,
         heartbeat_sec: watch.heartbeat_sec,
     };
     let _ = send_frame(&mut sink, &ready).await;
     loop {
         tokio::select! {
             incoming=stream.next()=>match incoming {Some(Ok(Message::Ping(payload)))=>{if sink.send(Message::Pong(payload)).await.is_err(){return;}},Some(Ok(Message::Close(_)))|None=>return,Some(Err(_))=>return,_=>{}},
-            _=watch.due()=>{ if watch.beat(&mut sink).await.is_err() { return; } },
+            _=watch.due()=>{
+                let Ok(by) = watch.beat(&mut sink).await else { return; };
+                // A database that does not answer in time is asked again at the next beat.
+                let Ok(missed) = tokio::time::timeout_at(by, missed_changes(&state, project_id, user_id, &told)).await else { continue; };
+                match missed {
+                    Ok(Missed::Nothing) => {}
+                    Ok(Missed::Changes { head, changes }) => {
+                        for change in changes {
+                            if send_frame(&mut sink, &stored_change(project_id, change)).await.is_err() { return; }
+                        }
+                        told = told.and_up_to(head);
+                    }
+                    Ok(Missed::ReadAgain { head }) => {
+                        let frame = ServerFrame::ProjectResyncRequired { project_id, change_seq: Some(head), write_id: None };
+                        if send_frame(&mut sink, &frame).await.is_err() { return; }
+                        told = Told::up_to(head);
+                    }
+                    Err(CoreError::NotFound | CoreError::Forbidden(_)) => { close_gone(&mut sink).await; return; }
+                    Err(_) => {}
+                }
+            },
             event=rx.recv()=>{
                 let event = match event {
                     Ok(event) => event,
                     Err(RecvError::Lagged(_)) => {
+                        state.metrics.sockets_lagged.add("project", 1);
                         let frame = ServerFrame::ProjectResyncRequired { project_id, change_seq: None, write_id: None };
                         let _ = send_frame(&mut sink, &frame).await;
                         return;
@@ -400,35 +592,39 @@ async fn handle_project(
                     continue;
                 }
                 match event {
-                    ChangeNotice::Ticket { project_id: event_project, change_seq, ticket_id, ticket_revision_no, change_kind, write_id } => {
+                    ChangeNotice::Ticket { project_id: event_project, change_seq, ticket_id, ticket_revision_no, change_kind, write_id, shown_in } => {
                         if event_project != project_id {
                             // A Ticket of another Project that this Board shows as a Mirror card: the card reads the
-                            // source, so the Board is read again (only for a viewer who may see that card).
-                            if work::mirror::shown_on_board(&state.pool, project_id, ticket_id, user_id).await.unwrap_or(false) {
+                            // source, so the Board is read again (only for a viewer who may see that card). Which
+                            // Projects show it is read once for all sockets.
+                            if shown_in.may_include(&state.pool, ticket_id, project_id).await
+                                && work::mirror::shown_on_board(&state.pool, project_id, ticket_id, user_id).await.unwrap_or(false) {
                                 let frame = ServerFrame::ProjectResyncRequired { project_id, change_seq: None, write_id: None };
                                 if send_frame(&mut sink, &frame).await.is_err() { return; }
                             }
                             continue;
                         }
-                        // Changes up to `head` were sent from the feed above (or the client already holds them).
-                        if change_seq <= head { continue; }
+                        // Sent from the feed already (or the client held it when it came).
+                        if told.has(change_seq) { continue; }
                         // One ticket, one small check (Project role and the ticket's channel): never the whole Board.
                         match work::ticket_change_visible(&state.pool, project_id, ticket_id, &change_kind, user_id).await {
                             Ok(true) => {}
-                            Ok(false) => continue,
+                            Ok(false) => { told.add(change_seq); continue; }
                             Err(_) => return,
                         }
+                        told.add(change_seq);
                         let frame = ServerFrame::ProjectTicketChange { project_id, ticket_id, ticket_revision_no, change_kind, change_seq, write_id: shown_to(write_id.as_ref(), &watch.token) };
                         if send_frame(&mut sink, &frame).await.is_err() { return; }
                     }
                     // Many tickets changed at once: the client reads the Board again.
                     ChangeNotice::Project { project_id: event_project, change_seq, write_id } => {
-                        if event_project != project_id { continue; }
+                        if event_project != project_id || change_seq.is_some_and(|seq| told.has(seq)) { continue; }
                         match work::project_readable(&state.pool, project_id, user_id).await {
                             Ok(()) => {}
                             Err(CoreError::NotFound | CoreError::Forbidden(_)) => { close_gone(&mut sink).await; return; }
                             Err(_) => return,
                         }
+                        if let Some(seq) = change_seq { told.add(seq); }
                         // A change that took a number in the Project's feed (a Mirror placement) names it, so the client can
                         // move its position past it when it reads the Project again.
                         let frame = ServerFrame::ProjectResyncRequired { project_id, change_seq, write_id: shown_to(write_id.as_ref(), &watch.token) };
@@ -448,8 +644,8 @@ async fn handle(
     user_id: Uuid,
     conversation_id: Uuid,
 ) {
-    let _open = OpenSocket::count(&state.open_sockets);
-    let (mut sink, mut stream) = socket.split();
+    let _open = OpenSocket::count(&state, "conversation");
+    let (mut sink, mut stream) = split(socket);
     let mut rx = state.changes.subscribe();
     let hello = match tokio::time::timeout(Duration::from_secs(30), next_text(&mut stream)).await {
         Ok(Some(text)) => text,
@@ -470,19 +666,11 @@ async fn handle(
             }
             Err(_) => return,
         };
-    if hello.after_change_seq < head.replay_floor_seq {
+    let Some(after) = conversation::queries::continue_from(&head, hello.after_change_seq) else {
         let _ = send_frame(&mut sink, &ServerFrame::ResyncRequired).await;
         return;
-    }
-    let Ok(mut after) = replay(
-        &mut sink,
-        &state,
-        user_id,
-        conversation_id,
-        hello.after_change_seq,
-    )
-    .await
-    else {
+    };
+    let Ok(mut after) = replay(&mut sink, &state, user_id, conversation_id, after).await else {
         return;
     };
     loop {
@@ -508,6 +696,7 @@ async fn handle(
                 let event = match event {
                     Ok(event) => event,
                     Err(RecvError::Lagged(_)) => {
+                        state.metrics.sockets_lagged.add("conversation", 1);
                         let _ = send_frame(&mut sink, &ServerFrame::ResyncRequired).await;
                         return;
                     }
@@ -529,13 +718,13 @@ async fn handle(
                 if !access_changed && conversation_change.is_none() {
                     continue;
                 }
-                match conversation::queries::readable_head(&state.pool, user_id, conversation_id).await {
-                    Ok(_) => {}
-                    Err(CoreError::NotFound | CoreError::Forbidden(_)) => {
+                match state.socket_rights.ask(&state.pool, user_id, vec![conversation_id]).await {
+                    Ok(readable) if !readable.is_empty() => {}
+                    Ok(_) => {
                         close_gone(&mut sink).await;
                         return;
                     }
-                    Err(_) => return,
+                    Err(conversation::Unknown) => return,
                 }
                 // Still allowed after a change of this person's access: the socket goes on.
                 let Some((event_conversation, change_seq, message_id, message_version, change_kind)) = conversation_change else {
@@ -590,8 +779,18 @@ where
             Some(after),
             Some(100),
         )
-        .await
-        .map_err(|_| ())?;
+        .await;
+        let page = match page {
+            Ok(page) => page,
+            Err(CoreError::Conflict {
+                code: "resync_required",
+                ..
+            }) => {
+                let _ = send_frame(sink, &ServerFrame::ResyncRequired).await;
+                return Err(());
+            }
+            Err(_) => return Err(()),
+        };
         if page.is_empty() {
             break;
         }
@@ -659,8 +858,8 @@ pub(crate) async fn user_ws(
 }
 
 async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch, user_id: Uuid) {
-    let _open = OpenSocket::count(&state.open_sockets);
-    let (mut sink, mut stream) = socket.split();
+    let _open = OpenSocket::count(&state, "user");
+    let (mut sink, mut stream) = split(socket);
     let mut rx = state.changes.subscribe();
     // The version is read after the subscription: a change that commits after this read is announced on `rx` (an access
     // change ends this socket) or is in the version the next connection reads, and one that committed before it is in this one.
@@ -691,10 +890,13 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
                     Flush::Tell => vec![UNREAD_ANYWHERE],
                     Flush::Ask(noted) => {
                         let ids: Vec<Uuid> = noted.iter().map(|(id, _)| *id).collect();
-                        match conversation::queries::counted_unread_for(&state.pool, user_id, &ids).await {
-                            Ok(counted) => unread_frames(&noted, &counted),
-                            // Not knowing is told as a change of anything.
-                            Err(_) => vec![UNREAD_ANYWHERE],
+                        match state.socket_rights.ask(&state.pool, user_id, ids).await {
+                            Ok(readable) => {
+                                let counted: Vec<Uuid> = readable.iter().filter(|r| r.counted).map(|r| r.conversation_id).collect();
+                                unread_frames(&noted, &counted)
+                            }
+                            // Not knowing is told as a change of anything, and names no conversation.
+                            Err(conversation::Unknown) => vec![UNREAD_ANYWHERE],
                         }
                     }
                 };
@@ -756,6 +958,7 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
                 }
                 Ok(_) => {}
                 Err(RecvError::Lagged(_)) => {
+                    state.metrics.sockets_lagged.add("user", 1);
                     // Missed notices of any kind: every screen looks again.
                     workspaces = WorkspaceSet::load(&state.pool, user_id).await;
                     if send_frame(&mut sink, &ServerFrame::InboxChanged).await.is_err() { return; }
@@ -936,8 +1139,8 @@ async fn handle_doc(
     user_id: Uuid,
     page_id: Uuid,
 ) {
-    let _open = OpenSocket::count(&state.open_sockets);
-    let (mut sink, mut stream) = socket.split();
+    let _open = OpenSocket::count(&state, "doc");
+    let (mut sink, mut stream) = split(socket);
     // Subscribed before `doc.ready`: a change committed after the client reads on `doc.ready` reaches `rx`.
     let mut rx = state.changes.subscribe();
     if send_frame(
@@ -995,6 +1198,7 @@ async fn handle_doc(
                 Ok(_) => {}
                 // Notices were missed: read the page again.
                 Err(RecvError::Lagged(_)) => {
+                    state.metrics.sockets_lagged.add("doc", 1);
                     if send_frame(&mut sink, &ServerFrame::DocChanged { doc_id: page_id }).await.is_err() { return; }
                 }
                 Err(RecvError::Closed) => return,
@@ -1014,6 +1218,88 @@ fn shown_to(write_id: Option<&WriteId>, session_token: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A socket whose client takes a write after `reads_after`, or never.
+    struct Client {
+        reads_after: Option<std::time::Duration>,
+        reading: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl Client {
+        fn new(reads_after: Option<u64>) -> super::Limited<Self> {
+            super::Limited::new(Self {
+                reads_after: reads_after.map(std::time::Duration::from_secs),
+                reading: None,
+            })
+        }
+    }
+
+    impl futures_util::Sink<super::Message> for Client {
+        type Error = axum::Error;
+
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), axum::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn start_send(
+            self: std::pin::Pin<&mut Self>,
+            _: super::Message,
+        ) -> Result<(), axum::Error> {
+            Ok(())
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), axum::Error>> {
+            let Some(after) = self.reads_after else {
+                return std::task::Poll::Pending;
+            };
+            let reading = self
+                .reading
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(after)));
+            std::task::ready!(std::future::Future::poll(reading.as_mut(), cx));
+            self.reading = None;
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), axum::Error>> {
+            self.poll_flush(cx)
+        }
+    }
+
+    /// The clock is paused: it jumps to the next timer whenever nothing else can happen.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_to_a_client_that_does_not_read_is_given_up() {
+        let mut socket = Client::new(None);
+        let started = tokio::time::Instant::now();
+        let an_hour = std::time::Duration::from_secs(3600);
+        let frame = super::ServerFrame::InboxChanged;
+        let sent = tokio::time::timeout(an_hour, super::send_frame(&mut socket, &frame)).await;
+        assert_eq!(sent.expect("the write ends"), Err(()));
+        assert_eq!(started.elapsed(), super::SEND_LIMIT);
+        // Nothing waits a second time: the close that may follow, and anything else, fails at once.
+        super::close_session(&mut socket).await;
+        assert_eq!(super::send_frame(&mut socket, &frame).await, Err(()));
+        assert_eq!(started.elapsed(), super::SEND_LIMIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_client_that_reads_is_not_cut() {
+        let mut socket = Client::new(Some(20));
+        let started = tokio::time::Instant::now();
+        for _ in 0..3 {
+            let frame = super::ServerFrame::InboxChanged;
+            assert_eq!(super::send_frame(&mut socket, &frame).await, Ok(()));
+        }
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(60));
+    }
+
     /// A burst is one frame of each kind for each Workspace; the Doc half needs the database and is in the integration
     /// tests.
     #[tokio::test]

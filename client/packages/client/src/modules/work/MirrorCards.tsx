@@ -10,6 +10,7 @@ import { queryKeys } from '../../data/queryKeys'
 import { api } from '../../api'
 import { placementForStep } from './boardMoves'
 import { refreshOwn } from '../../data/ownWrites'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** The drag data of a Mirror card: its source Ticket id. Not a Ticket drag, so no real column takes it as a status change. */
 export const MIRROR_DRAG_TYPE = 'application/x-penfii-mirror'
@@ -38,15 +39,15 @@ export function useMirrorMoves(projectId: string): MirrorMoves {
   async function run(card: MirrorCard, action: () => Promise<unknown>) {
     if (busy) return
     setBusy(card.mirrorId)
-    let failed = false
+    let failed: 'lost.done' | 'work.mirror.error.generic' | null = null
     try {
       await action()
-    } catch {
-      failed = true
+    } catch (cause) {
+      failed = noAnswer(cause) ? 'lost.done' : 'work.mirror.error.generic'
     } finally {
       await refreshOwn(queryClient, [queryKeys.projectBoard(projectId)])
       // The refusal is said in the update where the card's column select goes back to its saved value, not before it.
-      if (failed) notify({ message: t('work.mirror.error.generic') })
+      if (failed) notify({ message: t(failed) })
       setBusy(null)
     }
   }

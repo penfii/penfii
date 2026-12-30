@@ -269,7 +269,7 @@ and `tools/list` shows only what it names:
 | Server URL | `tools/list` shows |
 |---|---|
 | `https://penfii.example/mcp` (also `?toolsets=all` or an empty value) | everything the Workspace policy allows |
-| `https://penfii.example/mcp?toolsets=core` | 36 tools for everyday Ticket, Doc and chat work, about 51,000 bytes |
+| `https://penfii.example/mcp?toolsets=core` | 37 tools for everyday Ticket, Doc and chat work, about 52,200 bytes |
 | `https://penfii.example/mcp?toolsets=core,plan` | the core tools and the `plan` group |
 | `https://penfii.example/mcp?toolsets=doc,file` | the `doc` and `file` groups |
 
@@ -286,7 +286,7 @@ the OAuth `resource` is the URL without the query. The instructions the server s
 The core tools are `workspace_list`, `workspace_overview`, `workspace_web_only`, `search`, `member_search`,
 `me_get`, `project_get`, `project_workflow`, `project_ticket_types`, `label_list`, `ticket_get`, `ticket_by_key`,
 `ticket_list`, `ticket_children_list`, `ticket_comments_list`, `ticket_attachment_list`,
-`ticket_transition_options`, `ticket_create`, `ticket_update`, `ticket_change_status`, `ticket_comment`,
+`ticket_transition_options`, `project_changes_list`, `ticket_create`, `ticket_update`, `ticket_change_status`, `ticket_comment`,
 `dependency_list`, `dependency_add`, `work_list`, `doc_tree`, `doc_get`, `doc_create`, `doc_text_edit`,
 `doc_save`, `doc_comment_list`, `doc_comment_create`, `conversation_changes_list`, `message_list`,
 `thread_messages_list`, `message_send` and `inbox_list`.
@@ -305,13 +305,14 @@ from the server: reconnect it, or re-list the tools in the client. Every answer 
 
 ### Catalog size
 
-The full catalog under the standard Workspace policy is 262 tools and 301,297 bytes as a compact JSON
-array (roughly 75,324 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
-measured 2026-12-24 with `measure_catalog` for v0.8.0).
-Descriptions are 62,401 bytes, input schemas 134,635, and the rest is annotations, security schemes and
+The full catalog under the standard Workspace policy is 266 tools and 307,412 bytes as a compact JSON
+array (roughly 76,853 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
+measured 2026-12-29 with `measure_catalog` for v0.9.0). With destructive and administrative tools allowed it
+is 287 tools and 329,711 bytes.
+Descriptions are 64,747 bytes, input schemas 136,832, and the rest is annotations, security schemes and
 `_meta`. The Automation tools (PFI-072, with the parity tools after it) are 19 of them under the standard
 policy (23 when administrative and destructive tools are allowed: activating, enabling, re-approving and
-deleting a rule are hidden by default) and 20,818 bytes, 6.9% of the catalog.
+deleting a rule are hidden by default) and 21,011 bytes, 6.8% of the catalog.
 From the repository root, `tools/mcp-bench/response-sizes.sh` starts a throwaway PostgreSQL server on a
 random loopback port and prints the measurement. The direct command,
 `cargo test --test integration -- measure_catalog --ignored --nocapture` in `server/`, also needs
@@ -359,16 +360,28 @@ the OAuth resource, then listed 36 tools; Codex also called `workspace_list` (no
 own sign-in). Details and the figures of the scenario runs are in
 [tools/mcp-bench](../tools/mcp-bench/README.md#agent-work-scenarios-pfi-265).
 
+### Agent work scenarios (v0.9.0 development, 2026-12-29)
+
+| Client | Scenarios 1–8 and 3b, `core` | Going on from a kept position in the change feed (9, 9b) |
+|---|---|---|
+| Claude Code 2.1.358 (`claude-haiku-5-5`) | 9 of 9 passed, one run each | both passed, one run each, one of them with a Viewer's rights |
+| Codex CLI and other apps | not verified | not verified |
+
+Commit `0a35bd40`, a disposable loopback server, no unintended write. A client that subscribes to resource updates was
+not verified. Figures and limits are in [tools/mcp-bench](../tools/mcp-bench/README.md#agent-work-scenarios-pfi-265).
+
 “Real client” means a CLI against Penfii. The short-TTL tests used disposable
 loopback stacks with native OAuth and browser consent. The access, refresh idle
 and refresh absolute lifetimes were 100, 600 and 1,200 seconds, respectively.
 The OpenCode persistent-session probe used a 140-second access lifetime.
 An HTTP 200 for `grant_type=refresh_token` shows rotation because Penfii commits
 consumption of the previous refresh token, revocation of the old access tokens
-and issuance of a new pair in the same operation. The recorded observations
+and issuance of a new pair in the same operation. (Since v0.9.0 a refresh sent
+twice within 30 seconds is answered with the same pair again, see
+[Configuration](configuration.md#refresh-tokens).) The recorded observations
 carry only protocol metadata and selected client messages.
 [Loopback client evidence](../tools/mcp-bench/client-oauth-results.jsonl)
-[Server refresh implementation](../server/crates/core/src/oauth/server.rs#L775)
+[Server refresh implementation](../server/crates/core/src/oauth/server.rs)
 
 For the catalog test, the same server build kept its database and origin and
 restarted with `PENFII_MCP_SMALL_FILE_MAX_BYTES` changed from 262,144 to
@@ -426,9 +439,15 @@ sequence cursor for the next page. For Docs, choose `representation: "metadata"`
 revision and title, `"markdown"` for reading, or `"block"` with `blockIds` for selected
 blocks. For inline file downloads, use `file_download_link` if the client can fetch
 the bytes over HTTP. Lists accept a cursor and limit and return a `nextCursor` or directional cursor; the
-allowed limits vary by tool. `board_get` accepts `perColumnLimit` from 1 to 50 (default 20), returns each
+allowed limits vary by tool. A `search` answer with fewer results than `limit`, or none, is not the end while it has a `nextCursor`: call again with it until there is no `nextCursor`. Its `fields` say where a hit is: a message has `updatedAt` and, in a DM, `dmWith` (the others in it); a Ticket has `updatedAt`; a file has `placeName`, `conversationKind` and `dmWith` for the one place it opens. `placeName` and `dmWith` of a file need the scope of that place (`conversation:read`, `ticket:read` or `doc:read`); `file:read` alone gives the ids. `board_get` accepts `perColumnLimit` from 1 to 50 (default 20), returns each
 column's `ticketsReturned`, and sets `ticketsTruncated: true` only when that column was cut; `ticketCount`
-remains the total. `work_list` sets `datasetTruncated` when the server's dataset cap cut its source data.
+remains the total. `ticket_list` and `work_list` take back only the `nextCursor` of the same list (same
+Project and filters, or same scope, lens and `projectIds`): any other cursor, a number included, is refused, and
+the caller starts again without one. Each page is read as of its own moment. A Ticket that moves between two
+pages can come again or be missed. So can other Tickets when, between the pages, the columns are reordered or the
+server numbers the Project's cards again (it does so when there is no room left between two cards), and in
+`work_list` with `datasetTruncated` when Tickets are edited, because the cap keeps the most recently changed ones.
+For a list that must be complete, read it again from the start. `work_list` sets `datasetTruncated` when the server's dataset cap cut its source data.
 Selected capped answers use a `truncated` object that maps each cut array path to its original length;
 this signal does not imply that every capped answer has a follow-up cursor. The personal lists (`later_list`, `favorite_list`, `favorite_folder_list`, `draft_list`, `subscription_list`, and the list `favorite_order` answers) are paged: `limit` (1 to 200, default 200) and `cursor`, and the answer is `{items, truncated, nextCursor}` where `truncated` is a boolean that is true exactly when more items follow (continue with `cursor` = `nextCursor`). The cursor is a position in the list as it is when asked, so a list that changes between two calls can repeat or skip an item. `doc_create` and `doc_save`
 also accept `response: "summary"` to omit the page content from the write answer while retaining its
@@ -443,6 +462,9 @@ rest, until the answer has no `nextCursor`; such an answer holds only the list a
 are in name order; direct messages of a cut or paged list are oldest first (the whole answer lists them by last
 message). The cursor is a position in the list as it is when asked, so a list that changes between two calls can
 repeat or skip an item.
+
+Every answer also has the `accessVersion`, and each Channel and direct message a `lastChangeSeq`: see
+[Following a Project](#following-a-project).
 
 ## What a risk class rests on
 
@@ -519,7 +541,7 @@ protocol eras (`server/discover` for 2026-07-28, `initialize` for 2025-11-25).
 |---|---|---|---|
 | `penfii://tickets/{ticketId}` | A Ticket | `ticket_get` | `ticket:read` |
 | `penfii://tickets/{ticketId}/comments` | The Ticket's comments | `ticket_comments_list` | `ticket:read` |
-| `penfii://projects/{projectId}/tickets` | The first 50 Tickets of a Project, the newest changes first | `ticket_list` with `limit` 50 | `ticket:read` |
+| `penfii://projects/{projectId}/tickets` | The first 50 Tickets of a Project, in board order | `ticket_list` with `limit` 50 | `ticket:read` |
 
 An id is written in lower case with hyphens, with no query, fragment or trailing slash; any other spelling is not a
 Resource. `resources/templates/list` returns these three templates. `resources/list` returns one entry per Project the
@@ -599,9 +621,52 @@ A reverse proxy must not buffer or compress `/mcp` responses and must allow a re
 opens and one when it closes ([Operations](operations.md#diagnosing-a-failed-mcp-request)) and one row in the call history
 (`subscriptions_listen`), none with a URI or a token.
 
+## Following a Project
+
+A client that checks a Project again and again, or goes on after a restart, reads what changed instead of every Ticket:
+
+1. `project_changes_list` without `after` answers no items, only the position (`nextAfter`). Keep it.
+2. Read the Tickets (`ticket_list`).
+3. `project_changes_list` with `after` = the position kept, again while `hasMore`; keep each new `nextAfter`.
+
+Three things say where a client is, and none replaces another:
+
+- **`cursor`** goes on inside one list, now. It belongs to that list and is not kept: a Ticket that moves between two pages
+  can be missed or come twice ([Large results](#large-results-and-follow-up-reads)). The position taken in step 1 makes up
+  for it, because step 3 names what moved meanwhile.
+- **`after`** goes on in the Project's changes, also days later and after a restart. This is the one to keep. Each changed
+  Ticket is one more call: when far more Tickets changed than the list has pages, reading the list again takes fewer calls.
+- **A Resource notice** ([Resources and live updates](#resources-and-live-updates)) says at once that something changed, not
+  what, and only while the stream is open. It is a reason to do step 3, which also finds what was missed without a stream.
+
+An item is `changeSeq`, `ticketId`, `ticketRevisionNo` and `kind`, not the content: read the Ticket with `ticket_get`. The
+trash, the archive and a move to another Project come as their kinds (`ticket.trashed`, `ticket.archived`,
+`ticket.moved_out`). A change made between steps 1 and 2 comes a second time; none is missed. `limit` (1 to 200, default 50)
+counts the changes looked at: one about a Ticket the person may not see is left out, so a page can be empty and still go
+on. Without a Project role the answer is `not_found`.
+
+Throw away every position, content and revision kept of this Project, and read it again, when
+
+- the answer is `resync_required`: the position is above the newest change or older than what the feed still says, which
+  happens after the permanent deletion of another Project and after a restored backup (`admin-cli after-restore`), or
+- `projectAccessVersion` (in this answer) is not the one kept: the person may see other Tickets here than before,
+  also of Tickets shown here from other Projects. Being removed from a private channel, for example, makes no entry in the
+  feed. The value is only compared, it has no order.
+
+`accessVersion` in `workspace_overview` is about the whole Workspace: somebody's access changed, maybe not this person's,
+or a Ticket went to the trash or came back. It is a reason to look again (`project_changes_list` of the Projects you
+follow), not to throw everything away. Text that was kept can name things the person may no longer read.
+
+Not in this feed: edits of a Sprint, a Milestone, the workflow or the Project's settings (read them again), Docs
+(`doc_activity_list`), and a change to the source of a Mirror, which is in the feed of the Ticket's own Project. For
+conversations, compare the `lastChangeSeq` of each Channel and direct message in `workspace_overview` with the position
+kept and call `conversation_changes_list` only where it is higher.
+
+No real AI client was tried with this order of calls yet (unverified).
+
 ## Conversation changes
 
-There is no WebSocket in MCP, and Channels are not [Resources](#resources-and-live-updates) yet. `conversation_changes_list` returns what changed after a cursor; poll it. A cursor below the oldest change still kept (the replay floor, which the WebSocket answers with `resync_required`) is `resync_required` here and on `GET /v1/conversations/{id}/changes` too: read the messages again and follow from the newest `changeSeq`; `afterSeq` 0 starts at the oldest kept change. A write made through MCP tells the web app's open sockets exactly what the same write over HTTP tells them (same notices, same order, one `changeSeq` sequence).
+There is no WebSocket in MCP, and Channels are not [Resources](#resources-and-live-updates) yet. `conversation_changes_list` returns what changed after a cursor; poll it. A cursor below the oldest change still kept (the replay floor) or above the newest one, which the WebSocket answers with `resync_required`, is `resync_required` here and on `GET /v1/conversations/{id}/changes` too: read the messages again and follow from the newest `changeSeq`; `afterSeq` 0 starts at the oldest kept change. A write made through MCP tells the web app's open sockets exactly what the same write over HTTP tells them (same notices, same order, one `changeSeq` sequence).
 
 ## Who did it
 
@@ -623,8 +688,8 @@ says *via*, so a row without it does not prove that the person did it by hand.
 A write that takes `idempotencyKey` returns the first result when the same key comes with the same
 request, refuses the same key with a different request (`idempotency_conflict`), and without a key may
 write twice. Keys belong to the person and are remembered for **at least 7 days**; after that a repeated call is a
-new one (it writes again, and a write with `expectedRevision` answers `version_conflict`). Channel names are not unique: `channel_create` with a name that
-is already used makes another channel, so a client retries it with the same key, not by its name.
+new one (it writes again, and a write with `expectedRevision` answers `version_conflict`). `channel_create` with a name another channel of the same place
+has is refused (`channel_name_taken`); a client retries it with the same key, which returns the channel it made.
 
 **Which tools take a key.** Every tool whose repeat would make a second thing a person can see, unless the
 thing is unique by itself. With a key: `ticket_create` and the other Ticket writes, `message_send` and the
@@ -652,6 +717,16 @@ returns the Version it made and not the `doc_version_unchanged` refusal the repe
 read the page (`doc_get`): when its `revisionNo` moved and the content is what you saved, the save went
 through. Saving again with the old `expectedRevision` is `version_conflict` with `currentRevision`, and it
 is never turned into a success, so someone else's change is not overwritten.
+
+**Bulk changes.** `ticket_bulk_update` (and `POST /v1/workspaces/{id}/tickets/bulk`) keeps one record per
+Ticket, not one per request. A Ticket that was changed, or refused for a lasting reason (`not_found`,
+`forbidden`, `validation`, a business rule), is answered the same way when the same key is sent again, and the
+same key with another change is `idempotency_conflict`. A lasting refusal is answered again with that key also
+after its cause is gone: send a new key then. A Ticket that failed for a passing reason
+(`db_unavailable`, `storage_unavailable`, `storage_full`, `internal`, `rate_limited`, `version_conflict`) has
+no record: send the same request with the same key again to try those Ticket ids; the ones already changed are
+not changed twice. A bulk change sets a value and takes no `expectedRevision`, so for each Ticket the last
+write wins.
 
 ## Tools
 
@@ -706,7 +781,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `channel_member_set_role` | `conversation:write` | write | Change a channel member's channel role (channel managers only) |
 | `channel_members_list` | `conversation:read` | read | List the members of a channel with their channel role |
 | `channel_set_visibility` | `conversation:write` | administrative | Change a channel between PUBLIC and PRIVATE (channel managers only) |
-| `channel_update` | `conversation:write` | write | Change a channel's description and whether members may invite others (channel managers only) |
+| `channel_update` | `conversation:write` | write | Change a channel's name, its description and whether members may invite others (channel managers only) |
 | `conversation_changes_list` | `conversation:read` | read | Poll what changed in a conversation (new, edited, deleted messages, reactions) after a changeSeq cursor |
 | `conversation_get` | `conversation:read` | read | Read one conversation (channel or DM): kind, last message/change sequence, the channel's settings, DM participants and this person's read state |
 | `conversation_mark_read` | `conversation:write` | write | Move the connected person's read position forward |
@@ -744,6 +819,10 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `doc_project_conflict_repair` | `doc:write` | write | Repair one page of a tree that mixes Projects: ADOPT_PARENT_PROJECT or DETACH (refused if the page was moved meanwhile) |
 | `doc_project_conflicts_list` | `doc:read` | read | The pages you manage whose Project differs from their parent's |
 | `doc_recent_list` | `doc:read` | read | Your own recently opened, edited or commented pages (opening is recorded by the web app only), paged by cursor |
+| `doc_record_delete` | `doc:delete` | destructive | Delete one automatic record for good, for a manager of the page: its title, text and the files only it held are removed, and it cannot be restored |
+| `doc_record_get` | `doc:read` | read | Read one automatic record of a Doc with its content |
+| `doc_record_list` | `doc:read` | read | List the automatic records of a Doc, newest first: the title and text a save replaced when another person or AI app had written it, or ten minutes into one writer's saves |
+| `doc_record_restore` | `doc:write` | write | Restore an automatic record as a new revision of the page, as doc_version_restore does with a Version (needs the current revisionNo; a stale one is version_conflict) |
 | `doc_references` | `doc:read` | read | List the Docs that reference this Doc (only sources the person can read), with cursor paging |
 | `doc_resolve_references` | `doc:read ticket:read` | read | Resolve Ticket/Doc/person ids to titles and places for the ones the person may see (what a chip in a page shows) |
 | `doc_restore` | `doc:write` | write | Restore a page from the trash (a page manager), with the pages that went to the trash with it; without `parentId` it goes back where it was, otherwise the answer says `restore_place_required` (see `doc_restore_places`) or `no_restore_place` |
@@ -762,7 +841,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `doc_update` | `doc:write` | write | Change a Doc's title and/or the Project it belongs to (projectId null removes it from its Project) |
 | `doc_version_create` | `doc:write` | write | Freeze the saved Doc as the next Version (needs the current revisionNo) |
 | `doc_version_get` | `doc:read` | read | Read one frozen Version of a Doc with its content |
-| `doc_version_list` | `doc:read` | read | List the frozen Versions of a Doc, newest first (versionNo, title, author, time, whether it equals the saved page) |
+| `doc_version_list` | `doc:read` | read | List the frozen Versions of a Doc, newest first (versionNo, title, author, time, whether it equals the saved page, origin: manual or beforeRestore) |
 | `doc_version_restore` | `doc:write` | write | Restore an older Version as a new revision of the page, the one operation behind the web app's Restore and `POST /v1/docs/{id}/versions/{versionNo}/restore` (needs the current revisionNo; a stale one is version_conflict); references you cannot read stay as stored and are not shown; the page as it was is kept as a Version first when no Version holds it (keptVersionNo) |
 | `doc_views_forget` | `doc:write` | write | Remove your own record of opening one page (of `workspaceId`; a page of another Workspace is `not_found`) or, without `docId`, all pages of the Workspace |
 ### file
@@ -793,7 +872,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `invitation_revoke` | `member:write` | write | Cancel an open invitation; its link stops working |
 | `member_directory` | `member:read` | read | People of a Workspace as every member sees them (name, e-mail, role, `state`: ACTIVE first, then INACTIVE) |
 | `member_list` | `member:read` | read | The Workspace's member roster with roles and states (needs an owner/admin per Core) |
-| `member_offboarding_impact` | `member:read` | read | Projects and channels that would be left without an admin or manager if the person left |
+| `member_offboarding_impact` | `member:read` | read | Projects and channels that would be left without an admin or manager if the person left, and `openAssignedTicketsVisible`, the open Tickets assigned to them that you can read. Without `ticket:read` the number is left out and `note` says so |
 | `team_archive` | `team:write` | write | Archive a Team (reversible with team_restore) |
 | `team_create` | `team:write` | write | Create a Team with its first members (at least one, each MANAGER or MEMBER) |
 | `team_member_remove` | `team:write` | write | Take a person out of a Team (not out of the Workspace); `removed: false` when the person was not a member |
@@ -833,7 +912,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `me_avatar_remove` | `personal:write` | write | Remove your profile photo; people then see your initials |
 | `me_avatar_set` | `personal:write`, `file:read` | write | Use a finished file you can read (your own upload, or a file of a Doc you may read; by `fileId`) as your profile photo: PNG, JPEG, GIF or WebP, at most 512 KB, the same checks as the web upload |
 | `me_get` | `personal:read` | read | Your own account profile: id, name, e-mail, time zone, job title, status |
-| `me_update_profile` | `personal:write` | write | Change your display name, job title, time zone or status |
+| `me_update_profile` | `personal:write` | write | Change your display name, job title, time zone, status, or the language of your e-mail and push notifications |
 | `notification_preferences_get` | `personal:read` | read | Your notification level (ALL or DIRECT_ONLY), quiet hours and current version |
 | `notification_preferences_set` | `personal:write` | write | Set your notification level and quiet hours (expectedVersion from notification_preferences_get) |
 | `subscription_get` | `personal:read` | read | Whether you follow a Ticket, a Project or a thread (its root message), and how (mode AUTO after taking part, EXPLICIT when chosen, OPT_OUT when refused, NONE when never followed) |
@@ -928,6 +1007,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `search` | `search:read` | read | Search a Workspace with Penfii search syntax |
 ### ticket
 | Tool | Scope | Risk | What it does |
+| `project_changes_list` | `ticket:read` | read | Read which Tickets of a Project changed after a position |
 | `project_workflow` | `ticket:read` | read | List the workflow of a Project: states (id, name, category, position), the workflow version, the mode (FLEXIBLE or CONTROLLED) and the transitions (id, name, from, to, filters; admins also see their rules). Use the state ids with ticket_create (statusId) and ticket_change_status. |
 | `ticket_activity_list` | `ticket:read` | read | Read the activity feed of one Ticket, newest first, with who did it and through which client (web or an MCP client) |
 | `ticket_archive` | `ticket:write` | write | Archive a Ticket (Project admins; a person who is not an admin and cannot read the Ticket, because it belongs to a private channel they are not in, gets `not_found`, as the route does): it stays readable but leaves the default lists |
@@ -952,8 +1032,8 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `ticket_move` | `ticket:write` | write | Change a Ticket's place in the Project's shared order (afterId, beforeId or position first/last) and, optionally, its workflow state |
 | `ticket_references_list` | `ticket:read` | read | List the Docs, messages and Tickets that link to this Ticket (backlinks) the person may see |
 | `ticket_restore_from_trash` | `ticket:write` | write | Bring a trashed Ticket back (Project admins) |
-| `ticket_restore_revision` | `ticket:write` | write | Copy chosen fields from a past revision back onto the Ticket as a new revision (history is kept) |
-| `ticket_revision_get` | `ticket:read` | read | Read one past revision of a Ticket: who and when, what changed from the previous revision and compared with the current Ticket (field, from, to), and which fields ticket_restore_revision can bring back |
+| `ticket_restore_revision` | `ticket:write` | write | Copy chosen fields from a past revision back onto the Ticket as a new revision (history is kept); the answer's `restore` lists the fields that were changed (`applied`) and those that could not be (`skipped`, with the reason); one equal already is in neither |
+| `ticket_revision_get` | `ticket:read` | read | Read one past revision of a Ticket: who and when, what changed from the previous revision and compared with the current Ticket (field, from, to), and which fields ticket_restore_revision can bring back; `include: "snapshot"` adds the fields and description as the revision stored them (not comments, attachments, dependencies, Sprints or Milestones) |
 | `ticket_revisions_list` | `ticket:read` | read | List the saved revisions of one Ticket (newest first): number, who, when, and the revision a restore copied from |
 | `ticket_transition_options` | `ticket:read` | read | List the workflow paths from a Ticket's current state (or to toStatusId): the transitionId and name, whether the person may use it now (and the code if not), the inputs it asks for with whether the Ticket already has them, and whether a reason or comment is required. Use it before ticket_change_status when a transition needs input. |
 | `ticket_trash` | `ticket:write` | write | Move a Ticket to the Project's trash (Project admins) |

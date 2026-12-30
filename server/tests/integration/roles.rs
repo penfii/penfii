@@ -186,7 +186,7 @@ async fn a_non_superuser_owner_applies_every_migration_and_the_runtime_role_cann
     .unwrap();
     assert_eq!(owned_by_runtime, 0);
 
-    // The timeouts belong to the runtime role: its sessions have them, the owner's do not.
+    // The timeouts, and no JIT, belong to the runtime role: its sessions have them, the owner's do not.
     let show = |pool: PgPool, name: &'static str| async move {
         sqlx::query(&format!("SHOW {name}"))
             .fetch_one(&pool)
@@ -200,6 +200,7 @@ async fn a_non_superuser_owner_applies_every_migration_and_the_runtime_role_cann
         show(app.clone(), "idle_in_transaction_session_timeout").await,
         "1min"
     );
+    assert_eq!(show(app.clone(), "jit").await, "off");
     assert_eq!(show(owner_pool.clone(), "lock_timeout").await, "0");
     assert_eq!(show(owner_pool.clone(), "statement_timeout").await, "0");
     assert_eq!(

@@ -39,9 +39,13 @@ pub struct IndexCheck {
 }
 
 impl IndexCheck {
+    pub fn comparable(&self) -> bool {
+        self.pending == 0 && !self.moved
+    }
+
     /// The kinds whose counts differ, when the counts can be compared.
     pub fn drift(&self) -> impl Iterator<Item = &KindCount> {
-        let comparable = self.pending == 0 && !self.moved;
+        let comparable = self.comparable();
         self.kinds
             .iter()
             .filter(move |count| comparable && count.indexed != count.expected)
@@ -49,7 +53,7 @@ impl IndexCheck {
 }
 
 /// (deliveries the index still waits for, the newest event)
-async fn position(pool: &PgPool) -> Result<(i64, i64), CoreError> {
+pub(super) async fn position(pool: &PgPool) -> Result<(i64, i64), CoreError> {
     let row = sqlx::query_as(&format!(
         "SELECT (SELECT count(*) FROM penfii.consumer_receipts WHERE consumer = 'search' AND {})
               + (SELECT count(*) FROM penfii.outbox WHERE dispatched_at IS NULL AND available_at <= now()),

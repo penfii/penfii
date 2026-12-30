@@ -277,7 +277,7 @@ test.describe('Favorites of every kind (FEA-199)', () => {
   })
 
   test('Saved keeps the order of every group when one folder is reordered, and a narrow screen still works', async ({ page, allowProblem }) => {
-    allowProblem(/503 PUT .*\/favorites\/order|Failed to load resource: the server responded with a status of 503/)
+    allowProblem(/(409|503) PUT .*\/favorites\/order|Failed to load resource: the server responded with a status of (409|503)/)
     const a = await as(accountA.email)
     const ws = a.workspaceId
     await clearFavorites(a.request, ws)
@@ -302,11 +302,16 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     const order = (await favorites(a.request, ws)).map((item) => item.targetId)
     // Only the folder's two swapped places; the top level kept its order and its places around them.
     expect(order).toEqual([ids[0], ids[3], ids[2], ids[1], doc.id])
-    // A failed move says so and shows the saved order again.
-    await page.route('**/v1/workspaces/*/favorites/order', (route) => route.fulfill({ status: 503, body: '{}' }))
-    await page.getByRole('button', { name: `Move QA order doc ${tag} up` }).click()
-    await expect(page.getByText('Could not change the order. Showing the saved order again.')).toBeVisible()
-    await page.unroute('**/v1/workspaces/*/favorites/order')
+    // A refused move says that nothing was changed; one without an answer says that nobody knows (PFI-323). Both show the saved order.
+    for (const [status, said] of [
+      [409, 'Could not change the order. Showing the saved order again.'],
+      [503, 'No answer came back, so we do not know whether it was done. Check how it is now, and try again if needed.'],
+    ] as const) {
+      await page.route('**/v1/workspaces/*/favorites/order', (route) => route.fulfill({ status, contentType: 'application/json', body: '{"code":"e2e","message":"x"}' }))
+      await page.getByRole('button', { name: `Move QA order doc ${tag} up` }).click()
+      await expect(page.getByText(said)).toBeVisible()
+      await page.unroute('**/v1/workspaces/*/favorites/order')
+    }
     expect((await favorites(a.request, ws)).map((item) => item.targetId)).toEqual(order)
     // The page does not scroll sideways on a phone.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)

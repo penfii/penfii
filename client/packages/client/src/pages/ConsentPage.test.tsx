@@ -10,6 +10,8 @@ const api = vi.hoisted(() => ({
   reauthPassword: vi.fn(),
   reauthProviderStart: vi.fn(),
   identities: vi.fn(),
+  listWorkspaces: vi.fn(),
+  mcpPolicy: vi.fn(),
 }))
 vi.mock('../api', () => ({ api }))
 
@@ -61,6 +63,7 @@ function checkbox(name: RegExp | string) {
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   api.me.mockResolvedValue(me)
+  api.listWorkspaces.mockResolvedValue([])
   api.sessions.mockResolvedValue(sessionsWith('2026-11-30T09:00:00Z'))
   api.consentRequest.mockResolvedValue(view)
   api.consentDecision.mockResolvedValue('https://app.example/cb?code=x')
@@ -75,6 +78,20 @@ afterEach(() => {
 })
 
 describe('consent page', () => {
+  it('says which Workspaces keep AI apps out or let them only read, and can still be allowed (PFI-361)', async () => {
+    api.listWorkspaces.mockResolvedValue([{ id: 'a', name: 'Sky' }, { id: 'b', name: 'Sea' }, { id: 'c', name: 'Land' }, { id: 'd', name: 'Gone' }])
+    api.mcpPolicy.mockImplementation(async (id: string) => {
+      if (id === 'd') throw new ApiError(500, 'internal', 'down')
+      return { mcpEnabled: id !== 'a', allowWrite: id === 'c' }
+    })
+    mount()
+    expect(await screen.findByText('Sky: AI app (MCP) access is blocked by workspace policy.')).toBeTruthy()
+    expect(await screen.findByText('Sea: AI apps can only read, by workspace policy.')).toBeTruthy()
+    expect(screen.queryByText(/^(Land|Gone):/)).toBeNull()
+    fireEvent.click(await ready())
+    await waitFor(() => expect(api.consentDecision).toHaveBeenCalled())
+  })
+
   it('leaves a refused provider confirmation to its notice, which may load after the page is ready', async () => {
     let answer: (value: unknown) => void = () => undefined
     api.identities.mockReturnValue(new Promise((resolve) => { answer = resolve }))

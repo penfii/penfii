@@ -7,9 +7,9 @@
 @media (min-height: 1000px) { .settings-modal { height: min(62rem, calc(100dvh - 7rem)); } }
 .settings-modal-nav { overflow: auto; overscroll-behavior: contain; padding: var(--space-3); border-right: 1px solid var(--border); background: var(--bg-muted); display: grid; align-content: start; gap: var(--space-3); }
 .settings-modal[data-stacked] .settings-modal-nav { border-right: 0; }
-.settings-modal-nav h3 { margin: 0 0 var(--space-1); padding-inline: var(--space-2); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.02em; color: var(--text-muted); }
+.settings-modal-nav h3 { margin: 0 0 var(--space-1); padding-inline: var(--space-2); font-size: max(0.7rem, 10px); font-weight: 700; letter-spacing: 0.02em; color: var(--text-muted); }
 .settings-modal-nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.settings-modal-nav a { display: block; min-height: var(--control-h); padding: 0.45rem var(--space-2); border-radius: var(--radius-md); color: var(--text-secondary); text-decoration: none; overflow-wrap: anywhere; }
+.settings-modal-nav a { display: block; min-height: calc(var(--control-h) + 2 * var(--row-d)); padding: calc(0.45rem + var(--row-d)) var(--space-2); border-radius: var(--radius-md); color: var(--text-secondary); text-decoration: none; overflow-wrap: anywhere; }
 .settings-modal-nav a:hover { background: var(--bg-sunken); color: var(--text); }
 .settings-modal-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--text); font-weight: 650; }
 .settings-modal-page { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }

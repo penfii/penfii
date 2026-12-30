@@ -2,7 +2,7 @@ import { focusFirstOver } from '../../ui/countedInput'
 import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { newIdempotencyKey, type TicketTemplateBody } from '@penfii/api-client'
+import { type TicketTemplateBody } from '@penfii/api-client'
 import type { TicketTemplate } from '@penfii/contracts'
 import { api } from '../../api'
 import { ActionMenu } from '../../design/ActionMenu'
@@ -18,6 +18,7 @@ import { mergeUnits, sameValue, useVersionedDraft, type Versioned } from '../../
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer, useRetryKey } from '../../ui/lostAnswer'
 
 const NAME_MAX = 80
 const SUMMARY_MAX = 200
@@ -110,7 +111,7 @@ function TicketTemplatesCardBody({ projectId, readOnly = false }: { projectId: s
   const mark = useMutation({
     mutationFn: ({ template, isDefault }: { template: TicketTemplate; isDefault: boolean }) => api.updateTicketTemplate(template.id, { expectedVersion: template.version, isDefault }),
     onMutate: () => setError(null),
-    onError: () => setError('templates.error.save'),
+    onError: (cause) => setError(noAnswer(cause) ? 'lost.done' : 'templates.error.save'),
     onSettled: reload,
   })
 
@@ -127,7 +128,7 @@ function TicketTemplatesCardBody({ projectId, readOnly = false }: { projectId: s
       await api.deleteTicketTemplate(template.id, template.version)
     } catch (cause) {
       // Already gone is what was asked for; a newer version means somebody changed it first.
-      if (errorCode(cause) !== 'not_found') setError(errorCode(cause) === 'version_conflict' ? 'templates.error.deleteConflict' : 'templates.error.save')
+      if (errorCode(cause) !== 'not_found') setError(errorCode(cause) === 'version_conflict' ? 'templates.error.deleteConflict' : noAnswer(cause) ? 'lost.done' : 'templates.error.save')
     }
     await reload()
   }
@@ -203,6 +204,7 @@ function TemplateDialog({
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<MessageKey | null>(null)
   const [nameTaken, setNameTaken] = useState(false)
+  const { keyFor } = useRetryKey()
   // The choose-one group whose labels were chosen twice: the refusal is said under the labels.
   const [singleGroup, setSingleGroup] = useState<string | null>(null)
   const template = start.template
@@ -231,7 +233,7 @@ function TemplateDialog({
     setSingleGroup(null)
     try {
       if (template) await api.updateTicketTemplate(template.id, { ...toBody(draft), expectedVersion: form.baseVersion })
-      else await api.createTicketTemplate(projectId, toBody(draft), newIdempotencyKey())
+      else await api.createTicketTemplate(projectId, toBody(draft), keyFor(toBody(draft)))
       onSaved()
     } catch (cause) {
       const failure = saveErrorKey(cause)
@@ -243,7 +245,7 @@ function TemplateDialog({
       } else if (failure === 'deleted') {
         setNotice('templates.error.deleted')
         onChanged()
-      } else setNotice(failure)
+      } else setNotice(noAnswer(cause) ? (template ? 'lost.save' : 'lost.again') : failure)
     } finally {
       setBusy(false)
     }
@@ -347,8 +349,8 @@ function TemplateDialog({
             return { name: t(LABELS[field]), latest: named || t('draft.none') }
           }}
         />
-        {notice ? <p className="board-error" role="alert">{t(notice)}</p> : null}
         <div className="dialog-actions">
+          {notice ? <p className="board-error" role="alert">{t(notice)}</p> : null}
           <Button type="button" variant="secondary" onClick={() => void close()}>{deleted ? t('close') : t('cancel')}</Button>
           {deleted ? null : <Button type="submit" disabled={busy || form.applying || !draft.name.trim() || (template !== null && !dirty)}>{t('templates.save')}</Button>}
         </div>

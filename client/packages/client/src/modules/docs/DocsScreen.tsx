@@ -10,7 +10,7 @@ import { queries } from '../../data/queries'
 import { hasFreshQueryResult } from '../../data/queryRead'
 import { DocFeedView, DocHome } from './DocHome'
 import { DocPageView } from './DocPageView'
-import { discardNewDocDraft, findNewDocDraft, readNewDocDraft, takeNewDocDraft, type FoundNewDocDraft } from './newDocDraft'
+import { discardNewDocDraft, findNewDocDraft, hasOwnNewDocDraft, readNewDocDraft, takeNewDocDraft, type FoundNewDocDraft } from './newDocDraft'
 import { useSession } from '../identity/useSession'
 import { DocTree } from './DocTree'
 import { DraftDoc } from './DraftDoc'
@@ -153,7 +153,7 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
   // Opening the draft address: this tab's own draft opens at once; a draft left elsewhere is asked about first.
   useEffect(() => {
     if (!drafting || admitted || !userId) return
-    if (fresh || readNewDocDraft(userId, workspaceId)) {
+    if (fresh || hasOwnNewDocDraft(userId, workspaceId)) {
       setAdmittedFor(draftScope)
       return
     }
@@ -193,8 +193,9 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected])
 
-  async function create(title: string, scope: ShareScope, placeProjectId: string | null) {
+  async function create(title: string, scope: ShareScope, placeProjectId: string | null, key: string) {
     const page = await commands.create.mutateAsync({
+      key,
       title,
       projectId: placeProjectId,
       templateId: creating?.templateId,

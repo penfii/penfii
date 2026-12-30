@@ -367,9 +367,7 @@ pub fn spawn(
             match run_due_notices(&pool, 20).await {
                 Ok((handled, notices)) => {
                     if let Some(changes) = &changes {
-                        for notice in notices {
-                            let _ = changes.send(notice);
-                        }
+                        crate::platform::send_changes(changes, notices);
                     }
                     if handled == 0 {
                         crate::lifecycle::pause(std::time::Duration::from_secs(15)).await;

@@ -1,4 +1,5 @@
 import { pagesOwnEn } from './pagesOwn.en'
+import { historyPageEn } from '../modules/history/historyMessages.en'
 import { planningPageEn } from '../modules/work/planningPageMessages.en'
 import { planValuesPageEn } from '../modules/work/planValuesPageMessages.en'
 import { layoutPageEn } from '../modules/work/layoutPageMessages.en'
@@ -23,6 +24,7 @@ import type { pagesKo } from './pages.ko'
 
 export const pagesEn: Record<keyof typeof pagesKo, string> = {
   ...pagesOwnEn,
+  ...historyPageEn,
   ...planningPageEn,
   ...planValuesPageEn,
   ...layoutPageEn,

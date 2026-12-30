@@ -90,6 +90,9 @@ test('a file moved outside the conversation arrives intact and shows on a Ticket
   await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
   await expect(page.getByText(`see the file ${stamp}`)).toBeVisible()
   await expect(page.getByText(`e2e-${stamp}.bin`).first()).toBeVisible()
+  // The open Ticket reads its attachments again when its live connection is ready: the screen goes first, so that no read
+  // of it meets the trashed Ticket.
+  await page.close()
   await tool('ticket_trash', { ticketId: ticket.id })
 })
 

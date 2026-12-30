@@ -34,6 +34,7 @@ pub struct Indexer {
     pub pool: PgPool,
     pub client: OsClient,
     pub limits: docs::BuildLimits,
+    pub(super) last_look: Arc<Mutex<super::upkeep::LastLook>>,
 }
 
 impl Indexer {
@@ -42,6 +43,7 @@ impl Indexer {
             pool,
             client,
             limits: docs::BuildLimits::default(),
+            last_look: Arc::default(),
         }
     }
 
@@ -625,6 +627,21 @@ impl Indexer {
 
     pub async fn backfill_all(&self) -> Result<Vec<String>, CoreError> {
         self.ensure().await?;
+        if self.look_due()
+            && let Err(error) = self.set_refresh_interval().await
+        {
+            tracing::warn!(
+                ?error,
+                "the refresh interval of the search indices was not set"
+            );
+        }
+        let built = self.build_waiting().await;
+        // Also after a build that failed: it may fail in every round, and what the other kinds left must not wait for it.
+        self.clean_up().await;
+        built
+    }
+
+    async fn build_waiting(&self) -> Result<Vec<String>, CoreError> {
         let mut finished = Vec::new();
         for kind in KINDS {
             let state = self.state(kind).await?;
@@ -755,33 +772,22 @@ impl Indexer {
         )))
     }
 
+    /// Lets the finished index answer searches. The index it takes the place of is deleted later
+    /// ([`Self::remove_old_generations`]): stopped at any point, one of the two answers.
     async fn promote(&self, kind: &str, building: &str) -> Result<(), CoreError> {
-        let state = self.state(kind).await?;
+        self.refresh_every_second(building).await?;
         let alias = self.client.alias(kind);
-        let mut actions = Vec::new();
-        if let Some(old) = &state.live_index
-            && self.alias_points_at(kind, old).await?
-        {
-            // Only an index the alias is on can give it up: naming one that is gone (see `ensure`)
-            // would make the whole alias change fail with index_not_found.
-            actions.push(json!({"remove": {"index": old, "alias": alias}}));
-        }
+        // Taken from every other index the alias is on, not from the one the database names: after a restored backup
+        // that can be another one, and searches would go on finding what it holds.
+        let mut actions: Vec<Value> = self
+            .alias_targets(kind)
+            .await?
+            .into_iter()
+            .filter(|index| index != building)
+            .map(|index| json!({"remove": {"index": index, "alias": alias}}))
+            .collect();
         actions.push(json!({"add": {"index": building, "alias": alias}}));
-        let (status, body) = self
-            .client
-            .admin(
-                Method::POST,
-                "/_aliases",
-                Some(&json!({"actions": actions})),
-            )
-            .await
-            .map_err(map_os)?;
-        if !(200..300).contains(&status) {
-            return Err(CoreError::Internal(format!(
-                "search_alias_{}",
-                body["error"]["type"].as_str().unwrap_or("unknown")
-            )));
-        }
+        self.change_alias(actions).await?;
         sqlx::query(
             "UPDATE penfii.search_index_state SET live_index=$2, building_index=NULL, phase='READY', mapping_version=$3, checkpoint='{}'::jsonb, last_error_code=NULL, updated_at=now() WHERE kind=$1",
         )
@@ -790,31 +796,6 @@ impl Indexer {
         .bind(version_of(kind))
         .execute(&self.pool)
         .await?;
-        // Keep one previous generation; remove older ones.
-        let pattern = format!("{}-v*-{}-*", self.client.config.prefix, kind);
-        if let Ok((200, listing)) = self
-            .client
-            .admin(
-                Method::GET,
-                &format!("/_cat/indices/{pattern}?format=json&h=index"),
-                None,
-            )
-            .await
-            && let Some(items) = listing.as_array()
-        {
-            let mut names: Vec<String> = items
-                .iter()
-                .filter_map(|i| i["index"].as_str().map(str::to_owned))
-                .filter(|n| n != building && Some(n) != state.live_index.as_ref())
-                .collect();
-            names.sort();
-            for name in names {
-                let _ = self
-                    .client
-                    .admin(Method::DELETE, &format!("/{name}"), None)
-                    .await;
-            }
-        }
         Ok(())
     }
 

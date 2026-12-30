@@ -15,6 +15,7 @@ import { useLabelGroups } from './labelGroups'
 import { CountedInput } from '../../ui/countedInput'
 import { LABEL_NAME_MAX } from '../../ui/fieldLimits'
 import { shortLength } from '../../ui/shortCount'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /*
  * Field editors shared by the Create Ticket panel and the Ticket detail panel, so both read and
@@ -156,6 +157,8 @@ export function LabelField({
       setName('')
       await refreshOwn(queryClient, [queryKeys.projectLabels(projectId)])
     },
+    // It may be made after all: the labels beside the box then show it.
+    onError: (cause) => { if (noAnswer(cause)) void refreshOwn(queryClient, [queryKeys.projectLabels(projectId)]) },
   })
   const busy = create.isPending
   const chosen = new Set(selected)
@@ -202,7 +205,7 @@ export function LabelField({
         aria-label={t('projects.labelName')}
         placeholder={t('projects.labelName')}
         value={name}
-        onChange={(event) => setName(event.target.value)}
+        onChange={(event) => { setName(event.target.value); create.reset() }}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault()
@@ -211,6 +214,7 @@ export function LabelField({
         }}
       />
       <Button type="button" variant="secondary" disabled={!name.trim() || shortLength(name) > LABEL_NAME_MAX || busy} onClick={add}>{t('projects.addLabel')}</Button>
+      {create.isError ? <small className="form-error" role="alert">{t(noAnswer(create.error) ? 'lost.check' : 'work.panel.saveError')}</small> : null}
     </div>
   ) : null
 

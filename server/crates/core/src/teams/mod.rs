@@ -129,9 +129,10 @@ pub async fn set_team_archived(
     archive: bool,
 ) -> Result<Team, CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor_id),
     )
     .await?;
     crate::admin::require_manager(&mut tx, workspace_id, actor_id).await?;
@@ -214,7 +215,8 @@ pub async fn team_projects(
     workspace_id: Uuid,
     team_id: Uuid,
 ) -> Result<Vec<penfii_contracts::TeamProject>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     access::require_member(&mut tx, workspace_id, actor_id).await?;
     team_in_workspace(&mut tx, workspace_id, team_id).await?;
     let rows = sqlx::query_as::<_, (Uuid, String, String, Option<DateTime<Utc>>, Option<String>)>(
@@ -281,6 +283,12 @@ pub async fn create_team_keyed(
     idempotency_key: Option<&str>,
 ) -> Result<Team, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor_id),
+    )
+    .await?;
     crate::admin::require_manager(&mut tx, workspace_id, actor_id).await?;
     let name = require_label(name, "name")?;
     let description = clean_description(description)?;
@@ -560,9 +568,10 @@ pub async fn add_team_member(
         .map(|read| read.map(team_role).transpose())
         .transpose()?;
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor),
     )
     .await?;
     require_team_manager(&mut tx, workspace_id, team_id, actor).await?;
@@ -654,9 +663,10 @@ pub async fn remove_team_member_reporting(
     user_id: Uuid,
 ) -> Result<(bool, Vec<crate::platform::ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(actor),
     )
     .await?;
     require_team_manager(&mut tx, workspace_id, team_id, actor).await?;

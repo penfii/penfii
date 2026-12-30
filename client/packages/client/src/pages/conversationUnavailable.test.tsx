@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   getProjectMembers: vi.fn(),
   getChannelMembers: vi.fn(),
   serverInfo: vi.fn(),
+  getChannelLifecycle: vi.fn(),
 }))
 vi.mock('../api', () => ({ api }))
 vi.mock('../modules/attention/MuteButton', () => ({ MuteButton: () => null }))
@@ -45,6 +46,7 @@ beforeEach(() => {
   api.getWorkspaces.mockResolvedValue([])
   api.getProjectMembers.mockResolvedValue([])
   api.getChannelMembers.mockResolvedValue([])
+  api.getChannelLifecycle.mockRejectedValue(new ApiError(404, 'not_found', 'not found'))
   api.serverInfo.mockResolvedValue({ limits: { messageBodyMaxBytes: 4000 }, features: [] })
 })
 afterEach(() => {
@@ -169,5 +171,42 @@ describe('a conversation or thread that cannot be read once it is open (FEA-196)
     expect(screen.getByRole('button', { name: 'timeline read fails' })).toBeTruthy()
     expect(screen.getAllByTestId('composer')).toHaveLength(1)
     expect(unavailable()).toBeNull()
+  })
+})
+
+describe('a person removed from the channel they are looking at', () => {
+  /** The open channel's read is refused first; then the list, read again, lacks it, and its confirmation is held. */
+  async function removed() {
+    api.getSpace.mockResolvedValue(space())
+    const { client } = mountChat('c1')
+    fireEvent.click(await screen.findByRole('button', { name: 'timeline read fails' }))
+    const screenShown = (await screen.findByText('This conversation cannot be opened'))
+    let confirm: (value: Space) => void = () => undefined
+    const without = space({ channels: [] })
+    api.getSpace.mockResolvedValueOnce(without).mockImplementationOnce(() => new Promise<Space>((resolve) => { confirm = resolve }))
+    const reads = api.getSpace.mock.calls.length
+    await act(async () => { await client.invalidateQueries({ queryKey: ['space'] }) })
+    await waitFor(() => expect(api.getSpace.mock.calls.length).toBe(reads + 2))
+    return { client, screenShown, confirm: () => act(async () => confirm(without)) }
+  }
+
+  it('keeps the screen that says so while the page confirms it, and after', async () => {
+    const { screenShown, confirm } = await removed()
+    // The very screen, not a new one: what it has asked the server for is not asked again, nor given up.
+    expect(screenShown.isConnected).toBe(true)
+    expect(screen.queryByText('Loading')).toBeNull()
+    expect(screen.queryByRole('heading', { name: '# room' })).toBeNull()
+    await confirm()
+    expect(screenShown.isConnected).toBe(true)
+    expect(screen.queryByText('Loading')).toBeNull()
+  })
+
+  it('shows the channel again when the person is put back', async () => {
+    const { client, confirm } = await removed()
+    await confirm()
+    api.getSpace.mockResolvedValue(space())
+    await act(async () => { await client.invalidateQueries({ queryKey: ['space'] }) })
+    expect(await screen.findByRole('button', { name: 'timeline read fails' })).toBeTruthy()
+    expect(screen.queryByText('This conversation cannot be opened')).toBeNull()
   })
 })

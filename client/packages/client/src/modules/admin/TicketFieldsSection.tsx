@@ -12,6 +12,7 @@ import { ShortLeaveGuard } from '../../ui/ShortLeaveGuard'
 import { mergeUnits, useVersionedDraft, type Merge, type Versioned } from '../../app/useVersionedDraft'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Each group is one item: its order and what it shows are chosen together. */
 const merge: Merge<TicketFieldGroup[]> = (base, mine, latest) =>
@@ -71,7 +72,7 @@ export function TicketFieldsSection({ workspaceId }: { workspaceId: string }) {
         form.conflict()
         await queryClient.invalidateQueries({ queryKey: queryKeys.ticketFieldSettings(workspaceId) })
       } else {
-        setMessage({ kind: 'error', text: 'admin.ticketFields.error' })
+        setMessage({ kind: 'error', text: noAnswer(cause) ? 'lost.save' : 'admin.ticketFields.error' })
       }
     } finally {
       setBusy(false)

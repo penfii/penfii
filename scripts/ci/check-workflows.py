@@ -26,7 +26,6 @@ class Strict(yaml.SafeLoader):
 PINS = {
     'Node': {
         '.github/workflows/ci.yml': r'node-version: (\S+)',
-        '.forgejo/workflows/ci.yml': r'node-version: (\S+)',
         'scripts/ci/common.sh': r'NODE_VERSION=(\S+)',
         'client/Makefile': r'node:([\d.]+)-',
         'docker/web/Dockerfile': r'FROM node:([\d.]+)-',
@@ -40,6 +39,7 @@ PINS = {
     'the object store': {
         'docker/compose.yaml': r'image: pgsty/silo:(\S+)',
         'docker/install/compose.yaml': r'image: pgsty/silo:(\S+)',
+        'docs/development.md': r'pgsty/silo:(RELEASE\.[\w-]+) server',
     },
     'OpenSearch': {
         'docker/opensearch/Dockerfile': r'FROM opensearchproject/opensearch:([^\s@]+)',

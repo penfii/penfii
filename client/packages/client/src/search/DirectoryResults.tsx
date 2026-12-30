@@ -7,6 +7,7 @@ import { useSession } from '../modules/identity'
 import { queryKeys } from '../data/queryKeys'
 import { queries } from '../data/queries'
 import { PersonAvatar } from '../modules/people/faces'
+import { noAnswer } from '../ui/lostAnswer'
 
 export function PersonRow({
   person,
@@ -87,5 +88,5 @@ export function useStartDm(workspaceId: string, onNavigate?: () => void) {
     await create.mutateAsync(userIds).catch(() => undefined)
   }
 
-  return { open, go, busy: create.isPending, error: create.isError }
+  return { open, go, busy: create.isPending, error: create.isError ? (noAnswer(create.error) ? 'lost.done' : 'error.generic') : null } as const
 }

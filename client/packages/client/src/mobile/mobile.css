@@ -48,11 +48,11 @@
   min-height: 56px;
   padding-inline: 2px;
   color: var(--text-muted);
-  font-size: .68rem; font-weight: 600; text-decoration: none;
+  font-size: max(.68rem, 10px); font-weight: 600; text-decoration: none;
 }
 .mobile-tab-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mobile-tab.active { color: var(--accent-strong); background: var(--accent-soft); }
-.mobile-tab-badge { position: absolute; top: 4px; right: max(2px, calc(50% - 22px)); min-width: 1.125rem; padding: 0 4px; border-radius: 99px; background: var(--danger); color: var(--on-danger); font-size: .65rem; line-height: 1.125rem; text-align: center; }
+.mobile-tab-badge { position: absolute; top: 4px; right: max(2px, calc(50% - 22px)); min-width: 1.125rem; padding: 0 4px; border-radius: 99px; background: var(--danger); color: var(--on-danger); font-size: max(.65rem, 10px); line-height: 1.125rem; text-align: center; }
 
 
 .mobile-shortcuts { flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); padding: var(--space-4) var(--space-4) 0; }
@@ -61,7 +61,7 @@
 
 .mobile-list { padding: var(--space-4); background: var(--bg); min-height: 100%; }
 .mobile-list h2 { margin: 0 0 var(--space-3); font-size: 1.25rem; }
-.mobile-list h3, .mobile-list h2.mobile-group { margin: var(--space-4) 0 var(--space-1); color: var(--text-muted); font-size: .75rem; font-weight: 650; }
+.mobile-list h3, .mobile-list h2.mobile-group { margin: var(--space-4) 0 var(--space-1); color: var(--text-muted); font-size: max(.75rem, 10px); font-weight: 650; }
 .mobile-list ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elevated); overflow: hidden; }
 .mobile-list li + li { border-top: 1px solid var(--border); }
 .mobile-list li a { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--space-4); color: var(--text); text-decoration: none; }
@@ -93,28 +93,31 @@
    themselves are stopped in the API client (setWriteBlocker). */
 .mobile-shell.is-offline button[type="submit"], .mobile-shell.is-offline .create-ticket { opacity: .5; pointer-events: none; }
 
-/* Work toolbar: one row that scrolls sideways instead of five wrapped rows. */
+/* Work toolbar: the views in one row that scrolls sideways; the search and the choices beside it wrap, so none is cut. */
 .mobile-shell .view-bar, .mobile-shell .view-bar > * { min-width: 0; max-width: 100%; }
 /* FEA-187 wraps tabs, layouts and controls of a wide screen in one scrolling row; a phone keeps its own stacked rows. */
 .mobile-shell .view-bar-row { display: contents; }
 .mobile-shell .view-bar { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-4); }
-.mobile-shell .view-tabs, .mobile-shell .view-controls { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; align-items: center; }
-.mobile-shell .view-tabs::-webkit-scrollbar, .mobile-shell .view-controls::-webkit-scrollbar { display: none; }
+.mobile-shell .view-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; align-items: center; }
+.mobile-shell .view-tabs::-webkit-scrollbar { display: none; }
 .mobile-shell .view-controls > * { flex: 0 0 auto; }
-.mobile-shell .view-controls .view-search { flex: 1 0 140px; min-width: 140px; min-height: 40px; }
-.mobile-shell .view-controls .btn, .mobile-shell .view-tabs .view-tab { min-height: 40px; white-space: nowrap; }
-.mobile-shell .board-toolbar { padding-inline: var(--space-4); }
+.mobile-shell .view-bar-line .view-controls { flex-wrap: wrap; }
+.mobile-shell .view-choices { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 100%; }
+.mobile-shell .view-controls .view-search { flex: 1 1 7.5rem; min-width: min(7.5rem, 100%); min-height: var(--control-h-coarse); }
+.mobile-shell .view-controls .btn, .mobile-shell .view-tabs .view-tab { min-height: var(--control-h-coarse); white-space: nowrap; }
+.mobile-shell .board-toolbar { padding-inline: var(--space-4); flex-wrap: wrap; overflow: visible; }
+.mobile-shell .board-toolbar > .field-hint { flex: 0 1 auto; min-width: 0; white-space: normal; }
 
 /* Project screen: the top bar keeps the name on one line; the header shows it whole (three lines, then "Show full name"),
-   with the actions on their own row at 40px. On a narrow phone "Create ticket" takes a row of its own. */
+   with the actions on their own row at the touch size. On a narrow phone "Create ticket" takes a row of its own. */
 .mobile-shell .project-title-left h1 { font-size: 1.25rem; line-height: 1.75rem; }
 .mobile-shell .project-title-name .pop-label { -webkit-line-clamp: 3; line-clamp: 3; }
 .mobile-shell .project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-4); }
 .mobile-shell .project-title-right { gap: var(--space-2); flex: 1 1 100%; }
 .mobile-shell .project-title-right .member-stack { display: none; }
 .mobile-shell .project-title-right > .favorite-star, .mobile-shell .project-title-right .icon-outline { width: 40px; height: 40px; }
-.mobile-shell .project-title-right .watch-chip { min-height: 40px; border-radius: 20px; }
-.mobile-shell .project-title-right .create-ticket { flex: 1 0 auto; min-height: 40px; justify-content: center; }
+.mobile-shell .project-title-right .watch-chip { min-height: var(--control-h-coarse); border-radius: 22px; }
+.mobile-shell .project-title-right .create-ticket { flex: 1 0 auto; min-height: var(--control-h-coarse); justify-content: center; }
 .mobile-shell .project-header { padding-top: var(--space-2); }
 
 /* Pins: a card that says who shares it and who edits it. */
@@ -183,14 +186,12 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 /* They keep their place in the row also while it has hover or focus: taken out of it (as over a desktop row), the title of the
    row that lost them wrapped onto one more line during the next tap, and that tap's target moved from under the finger. */
 .mobile-shell .doc-tree-row button, .mobile-shell .doc-tree-actions .icon-button { min-width: 36px; min-height: 36px; }
-.mobile-shell .card-top { width: 2.2rem; height: 2.2rem; }
-.mobile-shell .ticket-card-top { padding-inline-end: 5.4rem; }
 .mobile-shell .doc-tree-row { min-width: 0; }
 .mobile-shell .doc-tree-row .doc-tree-open { min-width: 0; flex: 1 1 0; }
 /* The doc's top bar holds its name and up to six actions: on a phone they wrap onto their own row instead of running off the screen. */
 .mobile-shell .doc-topbar { flex-wrap: wrap; min-height: 0; padding: var(--space-2) var(--space-4); row-gap: var(--space-2); }
 .mobile-shell .doc-topbar .doc-actions { flex: 1 1 100%; flex-wrap: wrap; margin-left: 0; gap: var(--space-2); }
-.mobile-shell .doc-topbar .doc-actions .btn, .mobile-shell .doc-topbar .doc-actions button { min-height: 40px; }
+.mobile-shell .doc-topbar .doc-actions .btn, .mobile-shell .doc-topbar .doc-actions button { min-height: var(--control-h-coarse); }
 /* A long row (a member with many teams, a table of days) fits the screen: it wraps, or scrolls inside its own box. */
 .mobile-shell .plain-list { grid-template-columns: minmax(0, 1fr); }
 .mobile-shell .person-line { min-width: 0; }
@@ -217,7 +218,8 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-shell .icon-button, .mobile-shell .icon-add { min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
 .mobile-shell .tree-fold, .mobile-shell .tree-more, .mobile-shell .doc-group { min-height: 40px; }
 .mobile-shell .view-layout { min-height: 36px; }
-.mobile-shell .list-row-open { min-height: 40px; }
+.mobile-shell .list-row-open { min-height: max(44px, 2.75rem); }
+.mobile-shell .view-bar .btn[aria-pressed] { min-height: max(44px, 2.75rem); }
 .mobile-shell .reply-count, .mobile-shell .author-link, .mobile-shell .chip, .mobile-shell .saved-open, .mobile-shell .quick-add-trigger { min-height: 36px; }
 .mobile-shell .reply-count, .mobile-shell .author-link { display: inline-flex; align-items: center; }
 .mobile-shell input[type="checkbox"], .mobile-shell input[type="radio"] { width: 24px; height: 24px; } /* 24 px: the smallest target WCAG 2.2 accepts */
@@ -226,7 +228,7 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-bar.is-root { display: flex; justify-content: space-between; gap: var(--space-2); padding-inline: var(--space-4) var(--space-2); }
 .mobile-bar.is-root h1 { text-align: left; max-width: none; min-width: 0; flex: 1 1 auto; }
 .mobile-bar.is-root .mobile-bar-end { gap: 2px; }
-.mobile-bar-button { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem; border-radius: 50%; color: var(--text); }
+.mobile-bar-button { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; width: max(44px, 2.75rem); height: max(44px, 2.75rem); border-radius: 50%; color: var(--text); }
 .mobile-bar-button[aria-current="page"] { background: var(--accent-soft); color: var(--accent-strong); }
 
 /*
@@ -271,7 +273,9 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-shell .view-bar-line .view-tabs, .mobile-shell .view-bar-line .view-controls { grid-column: 1 / -1; }
 .mobile-shell .view-bar-line .view-layouts { grid-column: 1; grid-row: 2; justify-self: start; }
 .mobile-shell .view-bar-line .view-bar-fixed { grid-column: 2; grid-row: 2; height: auto; padding: 0; border: 0; }
-.mobile-shell .workflow-trigger { min-height: 40px; }
+.mobile-shell .workflow-trigger { min-height: var(--control-h-coarse); }
+/* The buttons that save a settings form: as high as every other touch target. */
+.mobile-shell :is(.settings-page, .account-grid, .profile-layout .profile-savebar) button[type="submit"] { min-height: var(--control-h-coarse); }
 
 /* PFI-115: on a short window (a 400 % zoom is 320 x 256 CSS px) the channel's own header is one slim row of 28 px targets (WCAG 2.2
    accepts 24 px) instead of 45 px, so the messages keep more of the window. */
@@ -282,3 +286,7 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
   .mobile-shortcuts { display: flex; overflow-x: auto; padding-top: var(--space-2); }
   .mobile-shortcuts a, .mobile-shortcuts button { flex: 0 0 auto; min-height: 36px; padding-inline: var(--space-3); white-space: nowrap; }
 }
+
+/* A phone row (PFI-353): the order buttons stand beside the details, the one to the top as its mark alone (its name stays for a screen reader). */
+.mobile-shell .list-row-meta { flex: 1 1 8rem; }
+.mobile-shell .list-row-top-text { display: none; }

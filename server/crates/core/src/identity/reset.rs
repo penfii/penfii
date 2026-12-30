@@ -161,6 +161,15 @@ pub async fn confirm(pool: &PgPool, token: &str, password: &str) -> Result<Uuid,
     super::validate_new_password(password, &peek_email)?;
     let password_hash = super::hash_password(password).await?;
     let mut tx = pool.begin().await?;
+    // The account's row first, as everybody takes it who ends all access: a consent for an app that comes meanwhile
+    // waits and finds its session ended.
+    sqlx::query(
+        "SELECT 1 FROM penfii.users
+         WHERE id = (SELECT user_id FROM penfii.password_reset_tokens WHERE token_hash = $1) FOR UPDATE",
+    )
+    .bind(super::token_hash(token))
+    .execute(&mut *tx)
+    .await?;
     let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
         "SELECT t.id, t.user_id, u.email
          FROM penfii.password_reset_tokens t

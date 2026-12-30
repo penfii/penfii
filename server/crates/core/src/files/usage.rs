@@ -76,6 +76,7 @@ pub async fn workspace_storage(
                   WHEN f.deleted_at IS NOT NULL THEN 'REMOVED_PENDING'
                   WHEN EXISTS (SELECT 1 FROM penfii.doc_page_files WHERE file_id = f.id)
                     OR EXISTS (SELECT 1 FROM penfii.doc_version_files WHERE file_id = f.id)
+                    OR EXISTS (SELECT 1 FROM penfii.doc_record_files WHERE file_id = f.id)
                     OR EXISTS (SELECT 1 FROM penfii.doc_comment_files WHERE file_id = f.id) THEN 'DOC'
                   WHEN EXISTS (SELECT 1 FROM penfii.ticket_attachments WHERE file_id = f.id) THEN 'TICKET'
                   WHEN EXISTS (SELECT 1 FROM penfii.message_attachments WHERE file_id = f.id)

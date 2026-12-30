@@ -16,8 +16,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .block_on(run())
 }
 
+/// After a crash the kernel would hand the memory of this process, with passwords, tokens and keys in it, to whatever the
+/// host does with core dumps. Before any setting is read. A limit on the size of core files (`ulimit -c 0`) does not do
+/// it: the kernel ignores it when a program takes the dumps (apport, systemd-coredump).
+fn keep_memory_out_of_dumps() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = nix::sys::prctl::set_dumpable(false) {
+        tracing::warn!(%error, "a core dump of this process could not be ruled out");
+    }
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     start_logging();
+    keep_memory_out_of_dumps();
     let Start {
         settings,
         database_url,
@@ -38,6 +49,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let open_sockets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (changes, _) = tokio::sync::broadcast::channel(256);
     let push = open_push(&pool)?;
+    // Before anything is served: reads and the clean-up go by the period the database holds.
+    penfii_core::docs::records::set_retention(&pool, settings.doc_record_days)
+        .await
+        .map_err(|error| format!("doc record retention setting failed: {error:?}"))?;
+    let metrics = std::sync::Arc::<penfii_core::metrics::Metrics>::default();
+    let turns = std::sync::Arc::new(penfii_core::fairness::UserGates::new(
+        penfii_core::config::user_concurrency(lookup)?,
+    ));
     let (mut workers, health) = spawn_workers(
         &pool,
         settings,
@@ -45,6 +64,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         &changes,
         push.as_ref(),
         objects.as_ref(),
+        &metrics,
     )?;
     let (providers, oauth) = prepare_sign_in(&pool, &limits).await?;
     // Open MCP subscription streams never end by themselves: this tells them to finish (with the answer the
@@ -60,6 +80,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         started_at: chrono::Utc::now(),
         objects: objects.clone(),
         database_full: database_full.clone(),
+        metrics: metrics.clone(),
+        turns: turns.clone(),
     };
     let app = penfii_http_api::router_from(penfii_http_api::RouterConfig {
         open_sockets,
@@ -77,9 +99,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         health: Some(health),
         webhook_kek,
         mcp_listen: penfii_http_api::mcp_listen_tuning(streams_end),
-        turns: std::sync::Arc::new(penfii_core::fairness::UserGates::new(
-            penfii_core::config::user_concurrency(lookup)?,
-        )),
+        turns,
+        metrics: metrics.clone(),
         ..penfii_http_api::RouterConfig::new(pool.clone(), limits, cookie_secure)
     });
     if let Some(ops_bind) = ops_bind {
@@ -87,6 +108,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .map_err(|error| format!("PENFII_OPS_BIND {ops_bind:?}: {error}"))?;
         println!("penfii operator listener on {ops_bind}");
+        workers.push(penfii_core::metrics::spawn(pool.clone(), metrics));
         // Nothing of it needs to finish at shutdown: it ends with the process.
         workers.push(tokio::spawn(async move {
             let serve = axum::serve(listener, penfii_http_api::ops_router(ops))
@@ -391,6 +413,7 @@ fn spawn_workers(
     changes: &tokio::sync::broadcast::Sender<penfii_core::ChangeNotice>,
     push: Option<&std::sync::Arc<penfii_core::push::PushService>>,
     objects: Option<&penfii_core::files::ObjectStore>,
+    metrics: &std::sync::Arc<penfii_core::metrics::Metrics>,
 ) -> Result<
     (
         Vec<tokio::task::JoinHandle<()>>,
@@ -404,12 +427,13 @@ fn spawn_workers(
     // Every background worker's handle, so shutdown can wait for them (see `stop_workers`).
     let mut workers: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     if penfii_core::config::boolean(lookup, "PENFII_WORKER")?.unwrap_or(true) {
-        let registry = penfii_core::consumers::registry_with_push(
+        let mut registry = penfii_core::consumers::registry_with_push(
             search,
             Some(changes.clone()),
             push.cloned(),
             objects.cloned(),
         );
+        registry.metrics = metrics.clone();
         workers.extend(penfii_core::events::spawn(pool.clone(), registry));
         workers.push(penfii_core::reminders::spawn(pool.clone()));
         workers.push(penfii_core::automation::schedule::spawn(
@@ -432,6 +456,7 @@ fn spawn_workers(
             pool.clone(),
             settings.records,
         ));
+        workers.push(penfii_core::docs::records::spawn(pool.clone()));
         workers.push(penfii_core::files::spawn_sweeper(
             pool.clone(),
             settings.unbound_upload_grace_seconds,
@@ -499,8 +524,8 @@ async fn prepare_sign_in(
     Ok((providers, oauth))
 }
 
-/// Stops taking connections and waits [`HTTP_DRAIN`] for the requests in flight; what is still running
-/// after that is closed.
+/// Stops taking connections and waits [`HTTP_DRAIN`] for the requests in flight and the writes whose client has gone;
+/// what is still running after that is closed.
 async fn stop_http_server(
     stop_http: &tokio::sync::Notify,
     end_streams: &tokio::sync::watch::Sender<bool>,
@@ -508,7 +533,12 @@ async fn stop_http_server(
 ) -> Result<(), Box<dyn std::error::Error>> {
     end_streams.send_replace(true);
     stop_http.notify_one();
-    match tokio::time::timeout(HTTP_DRAIN, &mut *server).await {
+    let finished = async {
+        let served = (&mut *server).await;
+        penfii_core::lifecycle::writes_finished().await;
+        served
+    };
+    match tokio::time::timeout(HTTP_DRAIN, finished).await {
         Ok(result) => result??,
         Err(_) => {
             tracing::warn!("shutdown: requests still running after {HTTP_DRAIN:?}, closing them");

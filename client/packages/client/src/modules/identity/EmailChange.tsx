@@ -8,6 +8,7 @@ import { queries } from '../../data/queries'
 import { queryKeys } from '../../data/queryKeys'
 import { useReauth } from './reauth'
 import { useSession } from './useSession'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * Changing the e-mail address: a link goes to the new address and the address changes when it is
@@ -41,7 +42,7 @@ export function EmailChange() {
       else if (isApiError(caught) && caught.code === 'email_not_sent') setError(t('account.emailChange.notSent'))
       else if (isApiError(caught) && caught.status === 429) setError(t('account.emailChange.tooMany'))
       else if (isApiError(caught) && caught.status === 400) setError(t('account.emailChange.invalid'))
-      else setError(t('error.generic'))
+      else setError(t(noAnswer(caught) ? 'lost.done' : 'error.generic'))
     } finally {
       setBusy(false)
     }

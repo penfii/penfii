@@ -89,13 +89,15 @@ pub struct MilestoneUpdate {
     pub state: Option<String>,
 }
 
-async fn locked_canceled_milestone(
+async fn canceled_milestone(
     tx: &mut PgConnection,
     actor: Uuid,
     id: Uuid,
+    lock: bool,
 ) -> Result<(Uuid, Uuid, String, i64), CoreError> {
+    let suffix = if lock { " FOR UPDATE" } else { "" };
     let (project, name, state, version) = sqlx::query_as::<_, (Uuid, String, String, i64)>(
-        "SELECT project_id,name,state,version FROM penfii.milestones WHERE id=$1 FOR UPDATE",
+        &format!("SELECT project_id,name,state,version FROM penfii.milestones WHERE id=$1{suffix}"),
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -114,13 +116,15 @@ async fn locked_canceled_milestone(
 async fn milestone_links(
     tx: &mut PgConnection,
     id: Uuid,
+    lock: bool,
 ) -> Result<Vec<super::DeleteLink>, CoreError> {
-    Ok(sqlx::query_as(
+    let suffix = if lock { " FOR UPDATE OF tm" } else { "" };
+    Ok(sqlx::query_as(&format!(
         "SELECT t.id AS ticket_id,t.channel_id,t.trashed_at IS NOT NULL AS trashed,w.category
          FROM penfii.ticket_milestones tm JOIN penfii.tickets t ON t.id=tm.ticket_id
          JOIN penfii.workflow_statuses w ON w.id=t.status_id WHERE tm.milestone_id=$1
-         ORDER BY t.id FOR UPDATE OF tm",
-    )
+         ORDER BY t.id{suffix}"
+    ))
     .bind(id)
     .fetch_all(tx)
     .await?)
@@ -131,9 +135,10 @@ pub async fn milestone_delete_preview(
     actor: Uuid,
     id: Uuid,
 ) -> Result<PlanningDeletePreview, CoreError> {
-    let mut tx = pool.begin().await?;
-    let (_, _, _, version) = locked_canceled_milestone(&mut tx, actor, id).await?;
-    let links = milestone_links(&mut tx, id).await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
+    let (_, _, _, version) = canceled_milestone(&mut tx, actor, id, false).await?;
+    let links = milestone_links(&mut tx, id, false).await?;
     let preview = super::delete_preview(&mut tx, actor, version, &links).await?;
     tx.commit().await?;
     Ok(preview)
@@ -157,7 +162,7 @@ pub async fn delete_milestone(
             .await?
             .ok_or(CoreError::NotFound)?;
     super::lock_project(&mut tx, project_of).await?;
-    let (workspace, project, name, version) = locked_canceled_milestone(&mut tx, actor, id).await?;
+    let (workspace, project, name, version) = canceled_milestone(&mut tx, actor, id, true).await?;
     if version != expected_version {
         return Err(version_conflict(version));
     }
@@ -174,7 +179,7 @@ pub async fn delete_milestone(
     } else {
         None
     };
-    let links = milestone_links(&mut tx, id).await?;
+    let links = milestone_links(&mut tx, id, true).await?;
     super::check_delete_impact(&mut tx, actor, version, &links, expected_linked_count).await?;
     sqlx::query("DELETE FROM penfii.ticket_milestones WHERE milestone_id=$1")
         .bind(id)
@@ -225,6 +230,7 @@ pub async fn delete_milestone(
             ticket_revision_no: ticket.revision_no,
             change_kind: kind.into(),
             write_id: None,
+            shown_in: Default::default(),
         });
     }
     sqlx::query("DELETE FROM penfii.milestones WHERE id=$1")
@@ -436,6 +442,7 @@ pub async fn set_milestones(
             ticket_revision_no: ticket.revision_no,
             change_kind: "ticket.milestones_changed".into(),
             write_id: None,
+            shown_in: Default::default(),
         });
     }
     let mut value = load_live_ticket(&mut tx, ticket_id, false).await?;

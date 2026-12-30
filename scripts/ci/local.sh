@@ -205,4 +205,4 @@ record["result"] = "pass" if ok else "fail"
 json.dump(record, open(e["RECORD"], "w"), indent=2)
 PY
 echo
-status "$COMMIT" || { echo "local CI: FAIL (logs: $LOGS)" >&2; exit 1; }
+status "$COMMIT" || { "$ROOT/scripts/ci/hub-limit.sh" "$LOGS"; echo "local CI: FAIL (logs: $LOGS)" >&2; exit 1; }

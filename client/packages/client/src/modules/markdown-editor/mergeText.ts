@@ -25,7 +25,7 @@ type LineMatch = { match: Int32Array; complete: boolean }
  * interned lines), or -1. The matched pairs are in order on both sides. Past `MAX_EDITS` only the common start and end
  * are matched and `complete` is false.
  */
-function matchLines(a: string[], b: string[]): LineMatch {
+export function matchLines(a: string[], b: string[]): LineMatch {
   const match = new Int32Array(a.length).fill(-1)
   let start = 0
   while (start < a.length && start < b.length && a[start] === b[start]) {

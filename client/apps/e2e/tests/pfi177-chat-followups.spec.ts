@@ -158,8 +158,8 @@ test('at 200% text the rail labels are never cut and break only between words wh
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
   const rail = page.locator('.rail')
   await expect(rail).toBeVisible()
-  // PFI-147: the rail keeps its width in px at any text size.
-  expect((await rail.boundingBox())!.width).toBe(76)
+  // The rail is 6.9 times its label font (0.68rem) once that is more than 76px, so a label fits whole (PFI-352 item 4).
+  expect(Math.abs((await rail.boundingBox())!.width - 0.68 * 32 * 6.9)).toBeLessThanOrEqual(1)
   // No label is wider than its link: nothing is cut or pushed out.
   const cut = await page.locator('.rail-link, .rail-button').evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth + 1).map((item) => item.textContent))
   expect(cut).toEqual([])

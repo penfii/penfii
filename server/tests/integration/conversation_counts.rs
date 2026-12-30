@@ -43,6 +43,24 @@ FROM penfii.dm_members d
 JOIN penfii.conversations c ON c.id = d.conversation_id
 WHERE c.workspace_id = $1 AND d.user_id = $2";
 
+/// What a user socket of v0.8.0 asked for itself: the conversations whose unread messages the person's side list counts.
+const EARLIER_COUNTED: &str = "
+SELECT ch.id
+FROM penfii.channels ch
+JOIN penfii.conversations c ON c.id = ch.id
+JOIN penfii.workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
+LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
+WHERE ch.id = ANY($1) AND ch.trashed_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM penfii.projects p WHERE p.id = ch.project_id AND p.trashed_at IS NOT NULL)
+  AND ((cm.user_id IS NOT NULL AND (ch.project_id IS NULL OR public.earlier_scope(ch.project_id, ch.team_id, $2)))
+       OR (ch.visibility = 'PUBLIC' AND ch.project_id IS NOT NULL
+           AND public.earlier_scope(ch.project_id, ch.team_id, $2)))
+UNION ALL
+SELECT c.id FROM penfii.dm_members me
+JOIN penfii.conversations c ON c.id = me.conversation_id
+JOIN penfii.workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
+WHERE me.conversation_id = ANY($1) AND me.user_id = $2";
+
 async fn made(env: &Env, path: &str, body: Value) -> Uuid {
     let reply = env.call(&env.owner, "POST", path, Some(body)).await;
     assert_eq!(reply.status, StatusCode::CREATED, "{path}: {}", reply.body);
@@ -336,8 +354,16 @@ async fn counts_and_channel_rule_equal_the_earlier_ones(pool: PgPool) {
         .copied()
         .chain([Uuid::new_v4(), every[0]])
         .collect();
+    // The open sockets of all of them ask at once (PFI-364).
+    let rights = penfii_core::conversation::SharedRights::default();
+    let shared = futures_util::future::join_all(
+        people
+            .iter()
+            .map(|person| rights.ask(&pool, person.id, every.clone())),
+    )
+    .await;
     let mut unread_total = 0;
-    for person in &people {
+    for (person, shared) in people.iter().zip(shared) {
         let mut expected: BTreeMap<Uuid, i64> = BTreeMap::new();
         for sql in [EARLIER_CHANNELS, EARLIER_DMS] {
             let rows: Vec<(Uuid, i64)> = sqlx::query_as(sql)
@@ -348,6 +374,30 @@ async fn counts_and_channel_rule_equal_the_earlier_ones(pool: PgPool) {
                 .unwrap();
             expected.extend(rows);
         }
+        let shared = shared.expect("read");
+        let ids = |only_counted: bool| {
+            let kept = shared.iter().filter(|r| r.counted || !only_counted);
+            kept.map(|r| r.conversation_id)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            ids(false),
+            expected.keys().copied().collect(),
+            "readable by {}",
+            person.email
+        );
+        let counted: Vec<Uuid> = sqlx::query_scalar(EARLIER_COUNTED)
+            .bind(&every)
+            .bind(person.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            ids(true),
+            counted.into_iter().collect(),
+            "counted for {}",
+            person.email
+        );
         let space = env
             .call(
                 person,

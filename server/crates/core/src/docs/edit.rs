@@ -69,8 +69,18 @@ pub async fn patch(
         moved_with = set_tree_project(&mut tx, actor, workspace, page_id, project).await?;
     }
     if let Some(title) = title {
+        let renames: bool = sqlx::query_scalar(
+            "SELECT title IS DISTINCT FROM $2 FROM penfii.doc_pages WHERE id=$1",
+        )
+        .bind(page_id)
+        .bind(&title)
+        .fetch_one(&mut *tx)
+        .await?;
+        if renames {
+            super::records::before_change(&mut tx, page_id, actor, true).await?;
+        }
         let version: i64 = sqlx::query_scalar(
-            "UPDATE penfii.doc_pages SET title=$2, revision_no=revision_no+1, updated_by=$3, updated_at=now()
+            "UPDATE penfii.doc_pages SET title=$2, revision_no=revision_no+1, updated_by=$3, updated_at=now(), materialized_at=now()
              WHERE id=$1 AND title IS DISTINCT FROM $2 RETURNING revision_no",
         )
         .bind(page_id)

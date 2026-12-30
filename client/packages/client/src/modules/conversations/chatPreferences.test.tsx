@@ -45,10 +45,10 @@ describe('the chat display preferences (PFI-161, PFI-162)', () => {
 
   it('are changed in Settings with two groups of choices, each saying what it does', () => {
     render(<I18nProvider><ChatDisplaySettings /></I18nProvider>)
-    expect(screen.getByRole('group', { name: 'Chat density' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Chat message layout' })).toBeTruthy()
     expect(screen.getByRole('group', { name: 'Sending messages' })).toBeTruthy()
     expect(screen.getByText('Enter breaks the line; Ctrl or ⌘ with Enter sends. Not used on a phone or a touch keyboard.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('radio', { name: /Compact/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /One line/ }))
     expect(localStorage.getItem('penfii.chat.density')).toBe('compact')
     fireEvent.click(screen.getByRole('radio', { name: /Ctrl/ }))
     expect(localStorage.getItem('penfii.chat.sendKey')).toBe('mod-enter')

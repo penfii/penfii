@@ -4,15 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { queryKeys } from './queryKeys'
 import { afterOwnWrite, noteWriteSent, noteWriteSettled, refreshOwn } from './ownWrites'
 import { BATCH_MS, handleProjectFrame, newSyncState } from '../modules/work/projectSync'
+import { holdBoardRefresh } from '../modules/work/refresh'
 
 /** A query on screen whose reads stay on the wire until answered: what started, and which were cancelled. */
 function onScreen(client: QueryClient, queryKey: readonly unknown[], fail = false) {
   const signals: AbortSignal[] = []
   const answers: Array<() => void> = []
-  // The reads differ by what the test lets happen, not by the key: the key is the screen's own.
+  // The reads differ by what the test lets happen, not by the key: the key is the screen's own. An answer has the lists of a plan,
+  // which the refresh looks through for the Sprints that are over.
   const queryFn = ({ signal }: { signal: AbortSignal }) => {
     signals.push(signal)
-    return new Promise((resolve, reject) => answers.push(() => (fail && signals.length > 1 ? reject(new Error('down')) : resolve(signals.length))))
+    return new Promise((resolve, reject) => answers.push(() => (fail && signals.length > 1 ? reject(new Error('down')) : resolve({ sprints: [], milestones: [], read: signals.length }))))
   }
   const observer = new QueryObserver(client, { queryKey, retry: false, queryFn })
   const stop = observer.subscribe(() => undefined)
@@ -100,6 +102,121 @@ describe("the Project socket's echo of this tab's own writes", () => {
     expect(schedule.reads()).toBe(s0 + 1)
     planning.stop()
     schedule.stop()
+  })
+
+  describe('of a write that got no answer', () => {
+    /** The write `mark` is lost and the screen reads the plan again; that read stays on the wire. */
+    async function lose(mark: string, { frame = 'after', fail = false }: { frame?: 'before' | 'after' | 'none'; fail?: boolean } = {}) {
+      const client = new QueryClient()
+      const planning = onScreen(client, queryKeys.projectPlanning('p'), fail)
+      const schedule = onScreen(client, queryKeys.projectSchedule('p'))
+      const state = await ready(client, schedule)
+      await planning.answerAll()
+      const [p0, s0] = [planning.reads(), schedule.reads()]
+      let giveUp: () => void = () => undefined
+      const command = afterOwnWrite(client, [queryKeys.projectPlanning('p')], async () => {
+        noteWriteSent(mark)
+        await new Promise<void>((resolve) => { giveUp = resolve })
+        noteWriteSettled(mark, false)
+        throw new Error('no answer')
+      }).catch(() => undefined)
+      if (frame === 'before') handleProjectFrame(client, 'p', state, resync(mark))
+      giveUp()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(planning.reads(), "the screen's own read is on the wire").toBe(p0 + 1)
+      if (frame === 'after') handleProjectFrame(client, 'p', state, resync(mark))
+      await vi.advanceTimersByTimeAsync(0)
+      const seen = () => ({ planning: planning.reads() - p0, schedule: schedule.reads() - s0, cancelled: planning.cancelled() })
+      const stop = () => { planning.stop(); schedule.stop() }
+      return { client, state, planning, schedule, command, seen, stop }
+    }
+
+    it.each([
+      ['a frame that waited for the answer', 'lost-before', { frame: 'before' }],
+      ['a frame that comes while the screen reads again', 'lost-after', { frame: 'after' }],
+      ['the same when that read fails', 'lost-failed', { frame: 'after', fail: true }],
+    ] as const)('%s reads everything at once, and what is on the wire once more after it, cutting nothing off', async (_name, mark, how) => {
+      const { planning, command, seen, stop } = await lose(mark, how)
+      expect(seen(), 'the rest of the Project does not wait').toEqual({ planning: 1, schedule: 1, cancelled: 0 })
+      await planning.answerAll()
+      await command
+      await vi.advanceTimersByTimeAsync(0)
+      expect(seen()).toEqual({ planning: 2, schedule: 1, cancelled: 0 })
+      await planning.answerAll()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(seen(), 'and then it is over').toEqual({ planning: 2, schedule: 1, cancelled: 0 })
+      stop()
+    })
+
+    it('several frames during one read of the screen share the read after it', async () => {
+      const { client, state, planning, seen, stop } = await lose('lost-twice')
+      handleProjectFrame(client, 'p', state, resync('lost-twice'))
+      await planning.answerAll()
+      await planning.answerAll()
+      expect(seen()).toMatchObject({ planning: 2, cancelled: 0 })
+      stop()
+    })
+
+    it("does not wait for a read of the screen that has nothing to do with it, nor for a second one that overlaps", async () => {
+      const client = new QueryClient()
+      const planning = onScreen(client, queryKeys.projectPlanning('p'))
+      const hung = onScreen(client, ['elsewhere'])
+      const next = onScreen(client, ['elsewhere too'])
+      const state = await ready(client, planning, hung, next)
+      const p0 = planning.reads()
+      void refreshOwn(client, [['elsewhere']])
+      noteWriteSent('lost-unrelated')
+      noteWriteSettled('lost-unrelated', false)
+      void refreshOwn(client, [['elsewhere too']])
+      handleProjectFrame(client, 'p', state, resync('lost-unrelated'))
+      expect(planning.reads()).toBe(p0 + 1)
+      expect([hung.cancelled(), next.cancelled()]).toEqual([0, 0])
+      for (const screen of [planning, hung, next]) screen.stop()
+    })
+
+    it("reads somebody else's change of the same batch at once while the plan's own read hangs, and the plan after it", async () => {
+      const { client, state, planning, seen, stop } = await lose('lost-mixed', { frame: 'none' })
+      const theirs = onScreen(client, queryKeys.ticket('theirs'))
+      await theirs.answerAll()
+      const t0 = theirs.reads()
+      const change = (changeSeq: number, ticketId: string, writeId?: string) => ({ type: 'project.ticket.change', projectId: 'p', changeSeq, ticketId, changeKind: 'ticket.updated', ...(writeId ? { writeId } : {}) })
+      handleProjectFrame(client, 'p', state, change(2, 'mine', 'lost-mixed'))
+      handleProjectFrame(client, 'p', state, change(3, 'theirs'))
+      await vi.advanceTimersByTimeAsync(BATCH_MS)
+      expect(theirs.reads()).toBe(t0 + 1)
+      expect(seen()).toMatchObject({ planning: 1, cancelled: 0 })
+      await planning.answerAll()
+      expect(seen()).toMatchObject({ planning: 2, cancelled: 0 })
+      theirs.stop()
+      stop()
+    })
+
+    it('does not read the Board once more while a card is on its way, but when it has landed', async () => {
+      const client = new QueryClient()
+      const board = onScreen(client, queryKeys.projectBoard('p'))
+      const state = await ready(client, board)
+      noteWriteSent('lost-board')
+      noteWriteSettled('lost-board', false)
+      void refreshOwn(client, [queryKeys.projectBoard('p')])
+      handleProjectFrame(client, 'p', state, resync('lost-board'))
+      const b0 = board.reads()
+      const land = holdBoardRefresh(client, 'p')
+      await client.cancelQueries({ queryKey: queryKeys.projectBoard('p') })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(board.reads(), 'the card is on its way').toBe(b0)
+      land()
+      expect(board.reads()).toBe(b0 + 1)
+      board.stop()
+    })
+
+    it("somebody else's frame still asks anew at once", async () => {
+      const { client, state, planning, seen, stop } = await lose('lost-stranger')
+      handleProjectFrame(client, 'p', state, resync('of-somebody-else'))
+      expect(seen()).toMatchObject({ planning: 2, cancelled: 1 })
+      await planning.answerAll()
+      expect(seen(), 'which is after the lost write too').toMatchObject({ planning: 2 })
+      stop()
+    })
   })
 
   it('holds the frames of every write of a command until its read has started', async () => {

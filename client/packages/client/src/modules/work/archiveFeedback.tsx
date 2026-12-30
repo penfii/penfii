@@ -26,10 +26,10 @@ export function announceArchived(t: ReturnType<typeof useI18n>['t'], outcome: Bu
     message: t('bulk.lifecycle.archiveDone', { total: outcome.total }),
     action: {
       label: t('notice.undo'),
-      run: () => void restoreArchived(archived).then(({ ok, failed }) => {
+      run: () => void restoreArchived(archived).then(({ ok, failed, lost }) => {
         onUndone(ok)
         if (failed === 0) notify({ message: t('bulk.lifecycle.unarchived', { count: ok }) })
-        else notify({ kind: 'error', message: t('bulk.lifecycle.unarchivePartial', { total: archived.length, ok: ok, failed: failed }) })
+        else notify({ kind: 'error', message: lost ? t('lost.done') : t('bulk.lifecycle.unarchivePartial', { total: archived.length, ok: ok, failed: failed }) })
       }),
     },
   })

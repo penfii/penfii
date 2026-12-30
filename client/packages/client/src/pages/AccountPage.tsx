@@ -10,7 +10,7 @@ import { notify } from '../design/notices'
 import { resetLayout } from '../shell/layoutPrefs'
 import { applyTheme, readTheme, saveTheme, type ThemeMode } from '../design/theme'
 import { NotificationSettings } from '../modules/attention/NotificationSettings'
-import { LocaleToggle, useI18n } from '../i18n/I18nProvider'
+import { useI18n } from '../i18n/I18nProvider'
 import { EmailChange, SignInMethods, TwoFactor, useReauth, useSession } from '../modules/identity'
 import { ConnectedApps } from '../modules/identity/ConnectedApps'
 import { queryKeys } from '../data/queryKeys'
@@ -21,8 +21,11 @@ import { RecentSettings } from '../modules/recent/RecentSettings'
 import { ProfileSettings } from './ProfileSettings'
 import { ChatDisplaySettings } from '../modules/conversations/ChatDisplaySettings'
 import './settingsActions.css'
+import { DisplaySettings } from './DisplaySettings'
+import { LanguageSetting } from './LanguageSetting'
 import { SpaceTrashScreen } from '../modules/spaces/SpaceTrashScreen'
 import { readMe } from '../data/pendingLogout'
+import { noAnswer } from '../ui/lostAnswer'
 
 export function SettingsPage() {
   const { pathname } = useLocation()
@@ -49,8 +52,7 @@ export function AppearanceSettings() {
         <p className="hint">{t('appearance.lead')}</p>
       </header>
       <section className="card settings-card">
-        <h2>{t('appearance.language')}</h2>
-        <LocaleToggle />
+        <LanguageSetting />
         <h2>{t('appearance.theme')}</h2>
         <div className="row-actions theme-choices">
           {([
@@ -71,7 +73,14 @@ export function AppearanceSettings() {
             </Button>
           ))}
         </div>
+      </section>
+      <DisplaySettings />
+      <section className="card settings-card">
+        <h2>{t('appearance.chat')}</h2>
+        <p className="hint">{t('appearance.chat.kept')}</p>
         <ChatDisplaySettings />
+      </section>
+      <section className="card settings-card">
         <h2>{t('appearance.layout')}</h2>
         <p className="hint">{t('appearance.layoutHint')}</p>
         <div className="row-actions">
@@ -171,7 +180,7 @@ function AccountForm() {
       else if (isApiError(caught) && caught.code === 'account_exists') setError(t('account.exists'))
       else if (passwordReasonKey(caught)) setError(t(passwordReasonKey(caught)!))
       else if (isApiError(caught) && caught.code === 'validation') setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
-      else setError(t('error.generic'))
+      else setError(t(noAnswer(caught) ? 'lost.done' : 'error.generic'))
     } finally {
       setBusy(false)
     }

@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigationType, useParams, useSearchParams } from 'react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { DirectoryPerson, SearchResult, SearchTab } from '@penfii/contracts'
 import { isApiError } from '@penfii/api-client'
+import { Popover } from '../work/Popover'
+import { useScrollMemory } from '../work/useScrollMemory'
+import { kindLabel, resultMeta } from './resultMeta'
+import { searchErrorMessage, searchRetryable } from './searchError'
+import './search.css'
 import { api } from '../../api'
 import { Button, EmptyState } from '../../design/ui'
 import { useIsMobile } from '../../design/useIsMobile'
@@ -44,7 +49,9 @@ function TicketState({ name, category }: { name: string; category: string }) {
 }
 
 function Snippet({ result }: { result: SearchResult }) {
-  if (result.snippet.length === 0) return null
+  // A thing found by its title: a snippet that says no more than the heading above it is not drawn.
+  const said = result.snippet.map((segment) => segment.text).join('').replace(/^[\s…]+|[\s…]+$/g, '')
+  if (result.snippet.length === 0 || result.title.includes(said)) return null
   return (
     <p className="search-snippet">
       {result.snippet.map((segment, index) => (segment.hit ? <mark key={index}>{segment.text}</mark> : <span key={index}>{segment.text}</span>))}
@@ -52,13 +59,20 @@ function Snippet({ result }: { result: SearchResult }) {
   )
 }
 
+/** The row each history entry's person opened, so Back puts the focus on it again (PFI-362). */
+const opened = new Map<string, string>()
+
 /**
  * Search across Messages, Tasks, Files, Spaces, Views and People. The chips edit the same text a
  * person can type. Results are what the server would let this person open, nothing more.
  */
 export function SearchPage() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { workspaceId = '' } = useParams()
+  const location = useLocation()
+  const navigation = useNavigationType()
+  const scroller = useScrollMemory(`search:${workspaceId}`)
+  const list = useRef<HTMLUListElement>(null)
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
   const tab = (SEARCH_TABS.includes(params.get('tab') as SearchTab) ? params.get('tab') : 'all') as SearchTab
@@ -123,6 +137,17 @@ export function SearchPage() {
   const status = search.data?.pages[0]?.status
   const start = useStartDm(workspaceId)
   const error = search.error
+  // Back to these results: the focus goes to the row that was opened, once it is on the page (the scroll is kept apart).
+  const returned = useRef(false)
+  useEffect(() => {
+    if (returned.current || results.length === 0) return
+    returned.current = true
+    const key = navigation === 'POP' ? opened.get(location.key) : undefined
+    if (key === undefined) return
+    const row = [...(list.current?.querySelectorAll<HTMLElement>('[data-result]') ?? [])].find((item) => item.dataset.result === key)
+    row?.querySelector<HTMLElement>('a, .directory-row')?.focus({ preventScroll: true })
+  }, [results.length, navigation, location.key])
+  const narrowed = filterTokens(q).length + (stateId ? 1 : 0) + (includeArchived ? 1 : 0)
   const typedFilters = filterTokens(text).length > 0
   const canReset = typedFilters || stateId !== '' || includeArchived
 
@@ -145,12 +170,6 @@ export function SearchPage() {
     return channel && isArchivedChannel(channel, projects) ? t('life.search.archivedChannel') : null
   }
 
-  /** A Space hit says what it is: the Channel, the Project or the Team. */
-  function kindLabel(result: SearchResult) {
-    const spaceKind = result.kind === 'space' ? result.fields.spaceKind : null
-    return spaceKind === 'PROJECT' || spaceKind === 'TEAM' || spaceKind === 'CHANNEL' ? t(`search2.kind.space.${spaceKind}`) : t(`search2.kind.${result.kind}`)
-  }
-
   /** Filters off: the filter words, the Project state and the archived choice go; the words and the kind stay. */
   function resetFilters() {
     apply(withoutFilters(text), { state: null, archived: null })
@@ -170,16 +189,6 @@ export function SearchPage() {
     if (at >= 0) field.current?.setSelectionRange(at, at + token.length)
   }
 
-  function errorMessage() {
-    if (!isApiError(error)) return t('search2.error.generic')
-    if (error.status === 503) return t('search2.unavailable')
-    const details = error.details as { token?: string } | undefined
-    const token = typeof details?.token === 'string' ? details.token : ''
-    if (error.code === 'unsupported_syntax' && token.startsWith('"')) return t('search2.error.open_quote', { token })
-    const key = `search2.error.${error.code}` as const
-    const known = ['unsupported_key', 'invalid_status', 'invalid_date', 'invalid_value', 'unsupported_syntax', 'unknown_filter_value', 'query_too_long', 'invalid_cursor', 'ambiguous_filter']
-    return known.includes(error.code) ? t(key as 'search2.error.invalid_value', { token }) : t('search2.error.generic')
-  }
   // What narrows the search, said back when nothing was found: the typed filters, the project state and the kind tab.
   const stateName = workflow.data?.states.find((item) => item.id === stateId)?.name
   const conditions = [
@@ -187,18 +196,78 @@ export function SearchPage() {
     ...(stateId ? [t('search2.cond.state', { state: stateName ?? stateId })] : []),
     ...(tab !== 'all' ? [t('search2.cond.tab', { tab: t(`search2.tab.${tab}`) })] : []),
   ]
-  const retryable = !isApiError(error) || error.status >= 500
+  const retryable = searchRetryable(error)
   const badToken = isApiError(error) && error.status === 400 && error.code !== 'invalid_cursor' ? ((error.details as { token?: string } | undefined)?.token ?? '') : ''
   const candidates = isApiError(error) && error.code === 'ambiguous_filter'
     ? ((error.details as { token?: string; candidates?: Array<{ id: string; name: string }> } | undefined) ?? {})
     : null
 
+  // Channels may share a name across places: each choice says whether it is private and which Project's it is.
+  const candidateLabel = (candidate: { id: string; name: string }) => {
+    const channel = space.data?.channels.find((item) => item.id === candidate.id)
+    if (!channel) return candidate.name
+    const home = space.data?.projects.find((item) => item.id === channel.projectId)?.name
+    return `${channel.visibility === 'PRIVATE' ? '🔒 ' : '# '}${candidate.name}${home ? ` · ${home}` : ''}`
+  }
+
+  const count = results.length > 0 ? t(search.hasNextPage ? 'search2.countMore' : 'search2.count', { count: results.length }) : ''
+  const filters = (
+    <>
+          <label>
+            {t('search2.chip.status')}{' '}
+            <select value={valueOf(text, 'status') ?? ''} onChange={(event) => apply(setKey(text, 'status', event.target.value || null))}>
+              <option value="">—</option>
+              {STATUS.map((id) => <option key={id} value={STATUS_WORD[id]}>{t(`search2.status.${id}`)}</option>)}
+            </select>
+          </label>
+          <label>
+            {t('search2.chip.project')}{' '}
+            <select
+              value={shownProject ? (space.data?.projects.find((item) => item.ticketPrefix?.toLowerCase() === shownProject.toLowerCase() || item.id === shownProject)?.ticketPrefix ?? '') : ''}
+              onChange={(event) => apply(setKey(text, 'project', event.target.value || null), { state: null })}
+            >
+              <option value="">—</option>
+              {(space.data?.projects ?? []).filter((item) => includeArchived || !item.archivedAt).map((item) => <option key={item.id} value={item.ticketPrefix ?? item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          {project && workflow.data ? (
+            <label>
+              {t('search2.state.label', { project: project.name })}{' '}
+              <select value={stateId} onChange={(event) => update({ q: text, state: event.target.value || null })}>
+                <option value="">{t('search2.state.any')}</option>
+                {workflow.data.states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
+              </select>
+            </label>
+          ) : null}
+          {[
+            ['assignee:me', 'search2.chip.assigneeMe'],
+            ['from:me', 'search2.chip.fromMe'],
+            ['has:file', 'search2.chip.hasFile'],
+            ['mentions:me', 'search2.chip.mentionsMe'],
+          ].map(([token, label]) => (
+            <button key={token} type="button" className={hasToken(text, token) ? 'chip active' : 'chip'} aria-pressed={hasToken(text, token)} onClick={() => apply(toggleToken(text, token))}>
+              {t(label as 'search2.chip.assigneeMe')}
+            </button>
+          ))}
+          <label className="filter-choice">
+            <input type="checkbox" checked={includeArchived} onChange={(event) => update({ q: text, archived: event.target.checked ? '1' : null })} />
+            <span>{t('life.search.includeArchived')}</span>
+          </label>
+          {/* Two different things: the filters go and the words stay, or the words go and the filters stay. */}
+          {canReset ? <Button type="button" variant="secondary" onClick={resetFilters}>{t('search2.resetFilters')}</Button> : null}
+          {hasFreeText(text) ? <Button type="button" variant="secondary" onClick={clearText}>{t('search2.clearText')}</Button> : null}
+    </>
+  )
+
   return (
-    <div className="page-scroll search-page">
-      <header className="page-intro">
-        <h1>{t('nav.search')}</h1>
-        <p>{t('search2.prompt')}</p>
-      </header>
+    <div className="page-scroll search-page" ref={scroller}>
+      {/* On a phone the bar above names the screen, and results come first. */}
+      {isMobile && ready ? null : (
+        <header className="page-intro">
+          <h1>{t('nav.search')}</h1>
+          <p>{t('search2.prompt')}</p>
+        </header>
+      )}
       <form
         className="search-form"
         onSubmit={(event) => {
@@ -208,7 +277,8 @@ export function SearchPage() {
       >
         <input
           ref={field}
-          autoFocus
+          // Not over results: a person who comes back, or follows a link, is not put into the box (PFI-362).
+          autoFocus={q === '' && stateId === ''}
           value={text}
           maxLength={limit}
           placeholder={t('search2.placeholder')}
@@ -218,72 +288,38 @@ export function SearchPage() {
         />
         <Button type="submit">{t('nav.search')}</Button>
       </form>
-      <div className="chip-row" role="group" aria-label={t('search2.chips')}>
-        <label>
-          {t('search2.chip.status')}{' '}
-          <select value={valueOf(text, 'status') ?? ''} onChange={(event) => apply(setKey(text, 'status', event.target.value || null))}>
-            <option value="">—</option>
-            {STATUS.map((id) => <option key={id} value={STATUS_WORD[id]}>{t(`search2.status.${id}`)}</option>)}
-          </select>
-        </label>
-        <label>
-          {t('search2.chip.project')}{' '}
-          <select
-            value={shownProject ? (space.data?.projects.find((item) => item.ticketPrefix?.toLowerCase() === shownProject.toLowerCase() || item.id === shownProject)?.ticketPrefix ?? '') : ''}
-            onChange={(event) => apply(setKey(text, 'project', event.target.value || null), { state: null })}
-          >
-            <option value="">—</option>
-            {(space.data?.projects ?? []).filter((item) => includeArchived || !item.archivedAt).map((item) => <option key={item.id} value={item.ticketPrefix ?? item.id}>{item.name}</option>)}
-          </select>
-        </label>
-        {project && workflow.data ? (
+      {isMobile ? (
+        <div className="chip-row search-bar-phone">
           <label>
-            {t('search2.state.label', { project: project.name })}{' '}
-            <select value={stateId} onChange={(event) => update({ q: text, state: event.target.value || null })}>
-              <option value="">{t('search2.state.any')}</option>
-              {workflow.data.states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
-            </select>
-          </label>
-        ) : null}
-        {[
-          ['assignee:me', 'search2.chip.assigneeMe'],
-          ['from:me', 'search2.chip.fromMe'],
-          ['has:file', 'search2.chip.hasFile'],
-          ['mentions:me', 'search2.chip.mentionsMe'],
-        ].map(([token, label]) => (
-          <button key={token} type="button" className={hasToken(text, token) ? 'chip active' : 'chip'} aria-pressed={hasToken(text, token)} onClick={() => apply(toggleToken(text, token))}>
-            {t(label as 'search2.chip.assigneeMe')}
-          </button>
-        ))}
-        <label className="filter-choice">
-          <input type="checkbox" checked={includeArchived} onChange={(event) => update({ q: text, archived: event.target.checked ? '1' : null })} />
-          <span>{t('life.search.includeArchived')}</span>
-        </label>
-        {isMobile ? (
-          <label>
-            {t('search2.scope')}{' '}
+            <span className="visually-hidden">{t('search2.scope')}</span>
             <select value={tab} onChange={(event) => update({ q: text, tab: event.target.value })}>
               {SEARCH_TABS.map((id) => <option key={id} value={id}>{t(`search2.tab.${id}`)}</option>)}
             </select>
           </label>
-        ) : null}
-        {/* Two different things: the filters go and the words stay, or the words go and the filters stay. */}
-        {canReset ? <Button type="button" variant="secondary" onClick={resetFilters}>{t('search2.resetFilters')}</Button> : null}
-        {hasFreeText(text) ? <Button type="button" variant="secondary" onClick={clearText}>{t('search2.clearText')}</Button> : null}
-      </div>
+          <Popover label={t('search2.chips')} badge={narrowed > 0 ? <span className="pop-count">{narrowed}</span> : null}>
+            {() => <div className="chip-row search-filters" role="group" aria-label={t('search2.chips')}>{filters}</div>}
+          </Popover>
+          {count ? <p className="hint search-count">{count}</p> : null}
+        </div>
+      ) : (
+        <>
+          <div className="chip-row" role="group" aria-label={t('search2.chips')}>{filters}</div>
+          {count ? <p className="hint search-count">{t(`search2.tab.${tab}`)} · {count}</p> : null}
+        </>
+      )}
       {/after:|before:/.test(text) ? <p className="hint">{t('search2.dates', { zone })}</p> : null}
       {tooLong ? <p className="form-error" role="alert">{t('search2.error.query_too_long')}</p> : null}
       {!ready && !tooLong ? <EmptyState title={t('nav.search')} body={t('search2.prompt')} /> : null}
       {search.isFetching && results.length === 0 ? <p className="hint" role="status">{t('search2.loading')}</p> : null}
       {failed ? (
         <div className="board-error" role="alert">
-          <p>{errorMessage()}</p>
+          <p>{searchErrorMessage(t, error)}</p>
           {candidates?.candidates ? (
             <ul>
               {candidates.candidates.map((candidate) => (
                 <li key={candidate.id}>
                   <Button type="button" variant="secondary" onClick={() => update({ q: replaceToken(q, candidates.token ?? '', `${(candidates.token ?? '').split(':')[0]}:${candidate.id}`) })}>
-                    {candidate.name}
+                    {candidateLabel(candidate)}
                   </Button>
                 </li>
               ))}
@@ -291,7 +327,7 @@ export function SearchPage() {
           ) : null}
           {/* A wrong filter is edited in place, the text kept; anything else (the network, the server, the index) is tried again. */}
           {badToken ? <Button type="button" variant="secondary" onClick={() => editFilter(badToken)}>{t('search2.editFilter')}</Button> : null}
-          {retryable ? <Button type="button" variant="secondary" onClick={() => void search.refetch()}>{t('search2.retry')}</Button> : null}
+          {retryable ? <Button type="button" variant="secondary" onClick={() => { field.current?.focus(); void search.refetch() }}>{t('search2.retry')}</Button> : null}
           {retryable && canReset ? <Button type="button" variant="secondary" onClick={resetFilters}>{t('search2.resetFilters')}</Button> : null}
         </div>
       ) : null}
@@ -306,7 +342,8 @@ export function SearchPage() {
       ) : null}
       {status?.stale ? <p className="board-note" role="status">{t('search2.stale')}</p> : null}
       {projectToken ? <p className="hint search-scope" role="note">{t('search2.projectScope')}</p> : null}
-      {search.isSuccess && results.length === 0 ? (
+      {/* A page can be empty after what may not be shown is left out, with more behind it: then only "More" is offered. */}
+      {search.isSuccess && results.length === 0 && !search.hasNextPage ? (
         <div className="search-empty">
           <EmptyState title={t('search2.empty')} body={t('search2.emptyBody')} />
           {conditions.length > 0 ? (
@@ -322,46 +359,50 @@ export function SearchPage() {
           </div>
         </div>
       ) : null}
-      <ul className="result-list search-results">
+      <ul className="result-list search-results" ref={list}>
         {results.map((result) => {
           if (result.kind === 'person') {
             const person = result.fields.person as DirectoryPerson | undefined
             if (!person) return null
             return (
-              <li key={`person:${result.id}`}>
-                <PersonRow person={person} selected={false} selectable={false} onToggle={() => undefined} onOpen={() => void start.open([person.id])} />
+              <li key={`person:${result.id}`} data-result={`person:${result.id}`}>
+                <PersonRow person={person} selected={false} selectable={false} onToggle={() => undefined} onOpen={() => { opened.set(location.key, `person:${result.id}`); void start.open([person.id]) }} />
               </li>
             )
           }
           const href = resultHref(workspaceId, result)
           const state = stateOf(result)
+          const meta = resultMeta(result, { t, locale }, space.data?.projects ?? [])
           const main = (
             <>
-              <small className="where-chip">{kindLabel(result)}</small> <strong>{result.title}</strong>
+              <small className="where-chip">{kindLabel(t, result)}</small> <strong>{result.title}</strong>
               {result.kind === 'message' && result.fields.authorKind === 'INTEGRATION' ? <> <IntegrationMark /></> : null}
-              {result.subtitle ? <small className="hint"> · {result.subtitle}</small> : null}
               {(archivedPlace(result) ?? result.archived) ? <ArchivedChip className="life-tag" label={archivedPlace(result) ?? undefined} /> : null}
             </>
           )
+          // Where, who and when: the second line of the row.
+          const where = meta.length > 0 ? <small className="hint search-meta">{meta.join(' · ')}</small> : null
           // A ticket's row: the name and place on the left, the state as its own metadata on the right (wide) or on the next line (narrow).
           const body = state ? (
             <>
               <span className="search-main">{main}</span>
               <TicketState {...state} />
+              {where}
               {typeof result.fields.matchedKey === 'string' ? <small className="hint search-previous-key">{t('search2.previousKey', { key: result.fields.matchedKey })}</small> : null}
               <Snippet result={result} />
             </>
           ) : (
             <>
               {main}
+              {where}
               <Snippet result={result} />
             </>
           )
           const star = favoriteTarget(result, (id) => space.data?.projects.some((project) => project.id === id && project.participating !== false) ?? false)
           return (
-            <li key={`${result.kind}:${result.id}`} className="result-hit search-hit">
+            <li key={`${result.kind}:${result.id}`} data-result={`${result.kind}:${result.id}`} className="result-hit search-hit">
               {/* A real link: a plain click or Enter moves within the app; Ctrl/Cmd, Shift, the middle button and the context menu are the browser's. */}
-              {href ? <Link to={href} className={state ? 'saved-open search-ticket' : 'saved-open'}>{body}</Link> : body}
+              {href ? <Link to={href} className={state ? 'saved-open search-ticket' : 'saved-open'} onClick={() => opened.set(location.key, `${result.kind}:${result.id}`)}>{body}</Link> : body}
               {/* Beside the link: starring a result does not open it. */}
               {star ? <FavoriteButton workspaceId={workspaceId} kind={star.kind} targetId={star.targetId} label={result.title} className="icon-button search-favorite" /> : null}
             </li>

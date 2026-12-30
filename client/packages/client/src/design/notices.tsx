@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useI18n } from '../i18n/I18nProvider'
+import { noAnswer } from '../ui/lostAnswer'
 import './notices.css'
 
 /**
@@ -132,7 +133,7 @@ export function NoticeHost() {
   return modal && notice ? createPortal(host, modal) : host
 }
 
-export type ToggleMessages = { on: string; off: string; error: string; undo: string }
+export type ToggleMessages = { on: string; off: string; error: string; lost: string; undo: string }
 
 /**
  * Applies an on/off change and says what happened. Turning something on is a plain result; turning
@@ -143,8 +144,8 @@ export type ToggleMessages = { on: string; off: string; error: string; undo: str
 export async function announceToggle(next: boolean, apply: (next: boolean) => Promise<unknown>, messages: ToggleMessages, undoable = true): Promise<void> {
   try {
     await apply(next)
-  } catch {
-    notify({ kind: 'error', message: messages.error })
+  } catch (cause) {
+    notify({ kind: 'error', message: noAnswer(cause) ? messages.lost : messages.error })
     return
   }
   if (next) notify({ message: messages.on })

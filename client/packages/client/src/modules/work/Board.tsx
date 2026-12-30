@@ -12,12 +12,13 @@ import { queryKeys } from '../../data/queryKeys'
 import { isSamePlace, placeInBoard, placementAt, placementForStep } from './boardMoves'
 import { BoardColumn } from './BoardColumn'
 import { BulkLifecycleBar } from './BulkLifecycleBar'
-import { archivePlan, finishedSelection, restoreFromTrash, useBulkLifecycle, type LifecycleAction } from './bulkLifecycle'
+import { answerLost, archivePlan, finishedSelection, restoreFromTrash, useBulkLifecycle, type LifecycleAction } from './bulkLifecycle'
 import { announceArchived } from './archiveFeedback'
 import { notify } from '../../design/notices'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useTicketPanel } from './panelParam'
 import { boardHeld, holdBoardRefresh, refreshTicket } from './refresh'
+import { refreshTicketCard } from './boardCards'
 import { moveErrorKey } from './moveErrors'
 import { useTransitionFlow } from './transition'
 import { allTickets } from './ticketModel'
@@ -26,6 +27,7 @@ import { useMirrorMoves } from './MirrorCards'
 import { useStateGate } from './statePaths'
 import { useScrollMemory } from './useScrollMemory'
 import { holdOwnEchoes, refreshOwn } from '../../data/ownWrites'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * The Board layout of a Project's View. Cards are Tickets; columns come from the View's grouping
@@ -114,18 +116,18 @@ export function BoardLayout({
     if (action !== 'TRASH') return
     const moved = outcome.items.filter((item) => item.ok).map((item) => item.ticketId)
     if (outcome.failed > 0) {
-      notify({ kind: 'error', message: t('bulk.lifecycle.trashPartial', { total: outcome.total, ok: outcome.succeeded, failed: outcome.failed }) })
+      notify({ kind: 'error', message: answerLost(outcome) ? t('lost.done') : t('bulk.lifecycle.trashPartial', { total: outcome.total, ok: outcome.succeeded, failed: outcome.failed }) })
     } else if (moved.length > 0) {
       notify({
         message: t('bulk.lifecycle.trashDone', { total: outcome.total }),
         action: {
           label: t('notice.undo'),
-          run: () => void restoreFromTrash(moved).then(({ ok, failed }) => {
+          run: () => void restoreFromTrash(moved).then(({ ok, failed, lost }) => {
             refreshLifecycle()
             // The bar's "moved to the trash" is no longer true once they are back.
             if (ok > 0) lifecycle.clear()
             if (failed === 0) notify({ message: t('bulk.lifecycle.undone', { count: ok }) })
-            else notify({ kind: 'error', message: t('bulk.lifecycle.undonePartial', { total: moved.length, ok: ok, failed: failed }) })
+            else notify({ kind: 'error', message: lost ? t('lost.done') : t('bulk.lifecycle.undonePartial', { total: moved.length, ok: ok, failed: failed }) })
           }),
         },
       })
@@ -234,6 +236,11 @@ export function BoardLayout({
     setMoving((items) => new Set(items).add(ticketId))
     // No read of the Board may land on the card's way, and what is on screen now is what to go back to if the move fails.
     const release = holdBoardRefresh(queryClient, projectId)
+    let failed = false
+    // A Board read that is due or on its way is about to be cancelled, and the card placed below takes its mark off: the
+    // whole Board is then read at the end, not the one card (PFI-325).
+    const state = queryClient.getQueryState(boardKey)
+    const due = state !== undefined && (state.isInvalidated || state.fetchStatus !== 'idle')
     await queryClient.cancelQueries({ queryKey: boardKey })
     const before = queryClient.getQueryData<ProjectBoard>(boardKey) ?? current
     queryClient.setQueryData(boardKey, placeInBoard(before, ticketId, { statusId: toStatus, sprint, placement: placement ?? undefined }))
@@ -268,6 +275,7 @@ export function BoardLayout({
       if (placement || keepFocus) setFocusId(ticketId)
     } catch (cause) {
       // Back to what was there. When the first step (the Sprint) worked and the second did not, the read below shows the truth.
+      failed = true
       queryClient.setQueryData(boardKey, before)
       explain(cause)
     } finally {
@@ -284,8 +292,10 @@ export function BoardLayout({
         release(false)
         if (!boardHeld(projectId)) void refreshOwn(queryClient, [boardKey])
       } else {
-        release(false)
-        void refreshTicket(queryClient, ticketId, projectId)
+        // Only this card is read, unless the move failed or a read of the Board was held back for another change.
+        const missed = release(false)
+        if (failed || missed || due) void refreshTicket(queryClient, ticketId, projectId)
+        else void refreshTicketCard(queryClient, ticketId, projectId)
       }
     }
   }
@@ -359,14 +369,14 @@ export function BoardLayout({
     }
   })
 
-  async function setWip(stateId: string, limit: number | null): Promise<boolean> {
+  async function setWip(stateId: string, limit: number | null): Promise<'saved' | 'lost' | 'failed'> {
     try {
       await api.updateWorkflowState(projectId, stateId, { expectedWorkflowVersion: data.workflowVersion, wipLimit: limit })
       await queryClient.invalidateQueries({ queryKey: boardKey })
-      return true
-    } catch {
+      return 'saved'
+    } catch (cause) {
       await queryClient.invalidateQueries({ queryKey: boardKey })
-      return false
+      return noAnswer(cause) ? 'lost' : 'failed'
     }
   }
 

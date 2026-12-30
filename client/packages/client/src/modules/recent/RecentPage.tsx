@@ -17,6 +17,7 @@ import { QueryError } from '../../ui/QueryError'
 import { GROUP_LABEL, RECENT_FILTERS, groupVisits, visitHref, visitKey } from './recentModel'
 import { useClearVisits } from './useClearVisits'
 import { useRecentSettings } from './useRecentSettings'
+import { noAnswer } from '../../ui/lostAnswer'
 import './recent.css'
 
 const PAGE = 50
@@ -67,14 +68,14 @@ export function RecentPage() {
     try {
       await api.removeRecentVisit(workspaceId, visit.kind, visit.targetId)
       void queryClient.invalidateQueries({ queryKey: queryKeys.recentVisitSettings(workspaceId) })
-    } catch {
+    } catch (error) {
       // The row comes back where it was, with the reason.
       setHidden((current) => {
         const next = new Set(current)
         next.delete(key)
         return next
       })
-      notify({ kind: 'error', message: t('recent.removeFailed') })
+      notify({ kind: 'error', message: t(noAnswer(error) ? 'lost.done' : 'recent.removeFailed') })
     }
   }
 
@@ -113,7 +114,7 @@ export function RecentPage() {
       {paused ? (
         <div className="recent-paused" role="status">
           <span>{t('recent.paused')}</span>
-          <Button type="button" variant="secondary" disabled={change.isPending} onClick={() => change.mutate({ enabled: true }, { onError: () => notify({ kind: 'error', message: t('recent.resumeFailed') }) })}>{t('recent.resume')}</Button>
+          <Button type="button" variant="secondary" disabled={change.isPending} onClick={() => change.mutate({ enabled: true }, { onError: (error) => notify({ kind: 'error', message: t(noAnswer(error) ? 'lost.done' : 'recent.resumeFailed') }) })}>{t('recent.resume')}</Button>
         </div>
       ) : null}
       <Tabs tabs={RECENT_FILTERS.map((item) => ({ id: item.id, label: t(item.label) }))} value={filter} onChange={setFilter} />

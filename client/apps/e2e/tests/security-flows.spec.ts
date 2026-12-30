@@ -324,7 +324,7 @@ test.describe('removed member and rejoin', () => {
     const dialog = ownerSide.page.getByRole('dialog', { name: 'Invite member' })
     await dialog.getByRole('textbox', { name: 'Email' }).fill(member)
     const created = ownerSide.page.waitForResponse((r) => r.request().method() === 'POST' && /\/v1\/workspaces\/[^/]+\/invitations$/.test(r.url()))
-    await dialog.getByRole('button', { name: 'Invite member' }).click()
+    await dialog.getByRole('button', { name: 'Invite', exact: true }).click()
     const token = ((await (await created).json()) as { inviteToken: string }).inviteToken
     await expect(dialog.getByRole('status')).toContainText(/invitation/i)
     const link = `/invite/${token}`

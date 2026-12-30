@@ -341,7 +341,9 @@ pub async fn list_favorites(
     actor_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<FavoriteItem>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     crate::access::require_member(&mut tx, workspace_id, actor_id).await?;
     let rows = sqlx::query(
         "SELECT kind,target_id,position,created_at,folder_id FROM penfii.favorites
@@ -376,11 +378,7 @@ async fn lock_favorites(
     actor_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<(), CoreError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('favorites:' || $1::text || ':' || $2::text, 0))")
-        .bind(actor_id)
-        .bind(workspace_id)
-        .execute(&mut *conn)
-        .await?;
+    crate::locks::favorites(&mut *conn, actor_id, workspace_id).await?;
     Ok(())
 }
 
@@ -694,7 +692,9 @@ pub async fn list_later(
             "state must be ACTIVE, DONE or ARCHIVED",
         ));
     }
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     crate::access::require_member(&mut tx, workspace_id, actor_id).await?;
     let rows = sqlx::query(&format!(
         "SELECT {LATER_COLUMNS} FROM penfii.later_items WHERE user_id=$1 AND workspace_id=$2 AND state=$3
@@ -1181,9 +1181,10 @@ pub async fn set_designation(
     can_manage_pins: bool,
 ) -> Result<((bool, bool), Vec<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Project(project_id),
+        Some(actor_id),
     )
     .await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
@@ -1268,7 +1269,8 @@ pub async fn permissions(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<serde_json::Value, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     if !crate::project_role::can_manage(&role) {
         return Err(CoreError::forbidden(

@@ -6,8 +6,9 @@ RUN /usr/share/opensearch/bin/opensearch-plugin install --batch analysis-nori
 # ML Commons, skills); guava, snappy-java and lz4-java (the security plugin; guava again in job scheduler); json (SQL,
 # observability, reports scheduler, neural search). Removed with the official `opensearch-plugin remove`, in an order
 # that keeps every plugin's dependencies (job scheduler goes only together with everything that extends it: anomaly
-# detection, geospatial, index management, reports scheduler, security analytics, SQL). The rest of the bundle stays
-# as upstream ships it.
+# detection, geospatial, index management, reports scheduler, security analytics, SQL). query-insights goes for another
+# reason: it is on by default and keeps the slowest searches, with the words people looked for, in `top_queries-*` for
+# seven days; core-api removes what it left. The rest of the bundle stays as upstream ships it.
 # Without the security plugin the node has no authentication at all: OpenSearch must stay reachable on the internal
 # Compose `data` network only (the Compose file does not publish it). The base image's entrypoint skips its
 # DISABLE_SECURITY_PLUGIN / demo-configuration step when the plugin is absent, so those Compose settings are inert now.
@@ -18,7 +19,7 @@ RUN set -eu; \
     for p in opensearch-performance-analyzer opensearch-skills opensearch-ml \
              opensearch-security-analytics opensearch-anomaly-detection opensearch-geospatial \
              opensearch-index-management opensearch-reports-scheduler opensearch-sql opensearch-job-scheduler \
-             opensearch-security opensearch-observability opensearch-neural-search; do \
+             opensearch-security opensearch-observability opensearch-neural-search query-insights; do \
       bin/opensearch-plugin remove "$p"; \
       rm -rf "config/$p"; \
     done

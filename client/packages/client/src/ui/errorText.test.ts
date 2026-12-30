@@ -15,7 +15,7 @@ describe('db_unavailable', () => {
 
   it('shows the temporary-unavailable text and not the server sentence', () => {
     expect(errorText(unavailable, 'generic', 'try again')).toBe('try again')
-    expect(errorText(new ApiError(503, 'search_unavailable', 'search is down'), 'generic', 'try again')).toBe('search is down')
+    expect(errorText(new ApiError(503, 'search_unavailable', 'search is down'), 'generic', 'try again')).toBe('generic')
   })
 })
 

@@ -102,6 +102,8 @@ esac
 project="penfii-e2e-$(openssl rand -hex 8)"
 artifacts="$PWD/apps/e2e/runs/$project"
 mkdir -m 700 "$artifacts"
+# A caller that needs this run's folder (scripts/ci/e2e_release.py) names a file to write it to.
+[[ -z "${E2E_ARTIFACTS_FILE:-}" ]] || printf '%s\n' "$artifacts" > "$E2E_ARTIFACTS_FILE"
 settings="$artifacts/compose.env"
 install -m 600 /dev/null "$settings"
 sed '/=CHANGE_ME$/d' "$repo/docker/.env.example" > "$settings"
@@ -240,7 +242,7 @@ done
 record_source "$artifacts" run.sh "$@"
 test_env=("E2E_RUNNER=$runner_kind" "E2E_ARTIFACTS_DIR=$artifacts" "E2E_STACK_PROFILE=$stack_profile" "E2E_MCP_OAUTH=1" "E2E_SECOND_WORKSPACE=1" "E2E_BASE_URL=$app_origin" "E2E_MAILPIT=$mail_origin" "E2E_EMAIL_MEMBER=mu-member@example.test"
   "E2E_BROWSERS=${E2E_BROWSERS:-chromium}" "E2E_MULTI_USER=${E2E_MULTI_USER:-}" "E2E_MCP_ACCESS_TTL_SECONDS=${E2E_MCP_ACCESS_TTL_SECONDS:-}"
-  "E2E_MU_ENGINES=${E2E_MU_ENGINES:-}" "E2E_MU_LOG=$artifacts/multi-user.jsonl" "E2E_LARGE_BOARD_TICKETS=${E2E_LARGE_BOARD_TICKETS:-}"
+  "E2E_MU_ENGINES=${E2E_MU_ENGINES:-}" "E2E_MU_LOG=$artifacts/multi-user.jsonl" "E2E_LARGE_BOARD_TICKETS=${E2E_LARGE_BOARD_TICKETS:-}" "E2E_MEASURE_TICKETS=${E2E_MEASURE_TICKETS:-}"
   "E2E_PASSWORD=${E2E_PASSWORD:-}" "E2E_PASSWORD_A=${E2E_PASSWORD_A:-}" "E2E_PASSWORD_B=${E2E_PASSWORD_B:-}"
   "E2E_PASSWORD_MFA=${E2E_PASSWORD_MFA:-}" "E2E_PASSWORD_PASSWORD=${E2E_PASSWORD_PASSWORD:-}")
 if [[ "$stack_profile" == tls ]]; then

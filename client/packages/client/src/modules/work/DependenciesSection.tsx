@@ -13,8 +13,9 @@ import { CloseIcon } from '../../design/icons'
 import { focusFirstOver } from '../../ui/countedInput'
 import { DEPENDENCY_REASON_MAX } from '../../ui/fieldLimits'
 import { QueryError, lostRead } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
-type Failure = 'cycle' | 'exists' | 'invalid' | 'forbidden' | 'generic' | 'reason' | null
+type Failure = 'cycle' | 'exists' | 'invalid' | 'forbidden' | 'generic' | 'lost' | 'reason' | null
 
 function failureOf(cause: unknown): Failure {
   const code = errorCode(cause)
@@ -23,7 +24,7 @@ function failureOf(cause: unknown): Failure {
   if (code === 'forbidden') return 'forbidden'
   if (code === 'validation' || code === 'not_found') return 'invalid'
   if (code === 'invalid_waiver_state' || code === 'dependency_satisfied') return 'generic'
-  return 'generic'
+  return noAnswer(cause) ? 'lost' : 'generic'
 }
 
 /** Tickets that must finish before this one starts, and the ones waiting for it. */
@@ -71,7 +72,7 @@ export function DependenciesSection({ ticket, ctx, onOpen }: { ticket: Ticket; c
   return (
     <section className="ticket-section dependencies">
       <h3>{t('work.dep.title')}</h3>
-      {failure ? <p className="board-error" role="alert">{t(`work.dep.error.${failure}`)}</p> : null}
+      {failure ? <p className="board-error" role="alert">{t(failure === 'lost' ? 'lost.done' : `work.dep.error.${failure}`)}</p> : null}
       {canceled.length > 0 ? <p className="board-note" role="note">{t('work.dep.canceledNote', { keys: canceled.map((edge) => edge.ticket.key).join(', ') })}</p> : null}
       <EdgeList
         title={t('work.dep.blockedBy')}

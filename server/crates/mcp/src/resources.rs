@@ -13,6 +13,7 @@
 
 use std::time::Instant;
 
+use penfii_core::fairness::Surface;
 use penfii_core::oauth::{Principal, RiskClass, policy, scopes};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -305,9 +306,12 @@ pub(crate) async fn rpc_read(
         );
     };
     if let Err(wait) = ctx.within_rate_limit(principal.grant_id) {
+        ctx.services.metrics.mcp_calls.add("rate_limited", 1);
         return limited(id, wait);
     }
-    let Ok(_turn) = ctx.services.turns.enter(principal.user_id).await else {
+    let turns = &ctx.services.turns;
+    let Ok(_turn) = turns.enter(principal.user_id, Surface::Mcp).await else {
+        ctx.services.metrics.mcp_calls.add("rate_limited", 1);
         return limited(id, 1);
     };
     let call = Uuid::new_v4();
@@ -316,6 +320,8 @@ pub(crate) async fn rpc_read(
         Some(resource) => resource.read(ctx, principal).await,
         None => Err(Failure::new("not_found", "not found")),
     };
+    let counted = found.as_ref().map_or_else(|f| f.counted_as(), |_| "ok");
+    ctx.services.metrics.mcp_calls.add(counted, 1);
     let (outcome, workspace, kind, target) = match &found {
         Ok((done, workspace)) => (
             "ok",

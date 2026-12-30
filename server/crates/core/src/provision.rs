@@ -217,11 +217,13 @@ async fn apply(conn: &mut PgConnection, plan: &Provision) -> Result<Provisioned,
 }
 
 /// The session settings of the runtime role: `lock_timeout`, `statement_timeout` and
-/// `idle_in_transaction_session_timeout` (see docs/operations.md, "Database timeouts").
-pub const RUNTIME_SETTINGS: [(&str, &str); 3] = [
+/// `idle_in_transaction_session_timeout` (see docs/operations.md, "Database timeouts"), and no JIT compilation: the
+/// statements are short, and compiling the page of a Board of 3,000 Tickets took ten times as long as reading it.
+pub const RUNTIME_SETTINGS: [(&str, &str); 4] = [
     ("lock_timeout", "5s"),
     ("statement_timeout", "30s"),
     ("idle_in_transaction_session_timeout", "60s"),
+    ("jit", "off"),
 ];
 
 #[cfg(test)]

@@ -102,9 +102,14 @@ async fn insert_event(
     initiated_by: Option<Uuid>,
 ) -> Result<Uuid, CoreError> {
     let event_id = Uuid::new_v4();
+    // One round trip: the caller's transaction holds the locks of its command meanwhile.
     sqlx::query(
-        "INSERT INTO penfii.domain_events(event_id,workspace_id,target_kind,target_id,target_version,event_kind,actor_kind,actor_user_id,initiated_by_user_id,command_id,schema_version,facts,security_context)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$12,$9,1,$10,$11)",
+        "WITH event AS (
+            INSERT INTO penfii.domain_events(event_id,workspace_id,target_kind,target_id,target_version,event_kind,actor_kind,actor_user_id,initiated_by_user_id,command_id,schema_version,facts,security_context)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$12,$9,1,$10,$11)
+            RETURNING event_id, seq
+         )
+         INSERT INTO penfii.outbox(event_id, seq) SELECT event_id, seq FROM event",
     )
     .bind(event_id)
     .bind(event.workspace_id)
@@ -120,9 +125,6 @@ async fn insert_event(
     .bind(initiated_by)
     .execute(&mut *conn)
     .await?;
-    sqlx::query!("INSERT INTO penfii.outbox(event_id) VALUES($1)", event_id)
-        .execute(&mut *conn)
-        .await?;
     Ok(event_id)
 }
 
@@ -215,6 +217,8 @@ pub struct Registry {
     /// Restricts every step to one Workspace. Tests use it so parallel tests do not take each
     /// other's events; production leaves it empty.
     pub workspace: Option<Uuid>,
+    /// Counts what each consumer has done and what failed.
+    pub metrics: Arc<crate::metrics::Metrics>,
 }
 
 impl Default for Registry {
@@ -228,6 +232,7 @@ impl Default for Registry {
             lease_secs: 60,
             batch: 50,
             workspace: None,
+            metrics: Arc::default(),
         }
     }
 }
@@ -264,48 +269,23 @@ impl Registry {
     }
 }
 
-// The fan-out's claim. `outbox` has no `seq`, and one statement that joins it with `domain_events` in `seq` order is
-// planned from the statistics: while they said that events waited when none did, it walked every event ever stored, at
-// every poll. So each claim first looks, in the index of the undispatched rows, how much is due, at most
-// `FAN_OUT_BOUND` rows and no join. Nothing due: done. Up to the bound: the events of those rows are ordered by `seq`
-// and then locked one at a time, so the history is not in the plan. More: that sorting would be paid again for every
-// batch of a long backlog, so the joined statement is used, which stops as soon as it has its batch.
-
-/// The most due rows that are sorted by the claim itself. About 2,000 buffers and a millisecond at the bound, at every claim.
+/// The claim of the fan-out: limit, Workspace. It reads the index of the undispatched rows in `seq` order and stops as
+/// soon as it has its batch, so neither the history nor the backlog adds to it. A row that is not due yet (the clean-up
+/// of an upload) is passed over. The events are fetched per claimed row, so that no plan reads the history.
 #[doc(hidden)]
-pub const FAN_OUT_BOUND: usize = 1000;
-
-/// What is due, one more than the bound at most: limit.
-#[doc(hidden)]
-pub const FAN_OUT_DUE: &str = "SELECT event_id FROM penfii.outbox
-     WHERE dispatched_at IS NULL AND available_at <= now()
-     ORDER BY available_at, event_id
-     LIMIT $1";
-
-/// The claim of a short queue: limit, Workspace, what is due.
-#[doc(hidden)]
-pub const FAN_OUT_SHORT: &str = "WITH ordered AS MATERIALIZED (
-        SELECT event_id, event_kind, seq FROM penfii.domain_events
-        WHERE event_id = ANY($3) AND ($2::uuid IS NULL OR workspace_id = $2)
-        ORDER BY seq
+pub const FAN_OUT_CLAIM: &str = "WITH picked AS (
+        SELECT o.event_id FROM penfii.outbox o
+        WHERE o.dispatched_at IS NULL AND o.available_at <= now()
+          AND ($2::uuid IS NULL OR EXISTS(
+               SELECT 1 FROM penfii.domain_events w WHERE w.event_id=o.event_id AND w.workspace_id=$2))
+        ORDER BY o.seq NULLS FIRST
+        FOR UPDATE OF o SKIP LOCKED
+        LIMIT $1
      )
-     SELECT q.event_id, q.event_kind, q.seq FROM ordered q
+     SELECT e.event_id, e.event_kind, e.seq FROM picked p
      CROSS JOIN LATERAL (
-        SELECT 1 FROM penfii.outbox l
-        WHERE l.event_id=q.event_id AND l.dispatched_at IS NULL AND l.available_at <= now()
-        FOR UPDATE SKIP LOCKED
-     ) held
-     LIMIT $1";
-
-/// The claim of a long queue: limit, Workspace.
-#[doc(hidden)]
-pub const FAN_OUT_LONG: &str = "SELECT o.event_id, e.event_kind, e.seq
-     FROM penfii.outbox o JOIN penfii.domain_events e ON e.event_id=o.event_id
-     WHERE o.dispatched_at IS NULL AND o.available_at <= now()
-       AND ($2::uuid IS NULL OR e.workspace_id = $2)
-     ORDER BY e.seq
-     FOR UPDATE OF o SKIP LOCKED
-     LIMIT $1";
+        SELECT d.event_id, d.event_kind, d.seq FROM penfii.domain_events d WHERE d.event_id=p.event_id OFFSET 0
+     ) e";
 
 /// Turns undispatched outbox rows into receipts. A crash before the commit leaves the rows
 /// undispatched, so the step can simply run again.
@@ -314,43 +294,42 @@ pub const FAN_OUT_LONG: &str = "SELECT o.event_id, e.event_kind, e.seq
 /// `retention` may remove the receipts and the outbox row of a delivered event.
 pub async fn fan_out(pool: &PgPool, registry: &Registry, limit: i64) -> Result<usize, CoreError> {
     let mut tx = pool.begin().await?;
-    let due: Vec<Uuid> = sqlx::query_scalar(FAN_OUT_DUE)
-        .bind(FAN_OUT_BOUND as i64 + 1)
+    let rows = sqlx::query(FAN_OUT_CLAIM)
+        .bind(limit)
+        .bind(registry.workspace)
         .fetch_all(&mut *tx)
         .await?;
-    let claim = match due.len() {
-        0 => return Ok(0),
-        1..=FAN_OUT_BOUND => sqlx::query(FAN_OUT_SHORT)
-            .bind(limit)
-            .bind(registry.workspace)
-            .bind(&due),
-        _ => sqlx::query(FAN_OUT_LONG)
-            .bind(limit)
-            .bind(registry.workspace),
-    };
-    let rows = claim.fetch_all(&mut *tx).await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut claimed: Vec<Uuid> = Vec::with_capacity(rows.len());
+    // One entry per receipt.
+    let (mut events, mut consumers, mut seqs) = (Vec::new(), Vec::new(), Vec::new());
     for row in &rows {
         let event_id: Uuid = row.try_get("event_id")?;
         let kind: String = row.try_get("event_kind")?;
         let seq: i64 = row.try_get("seq")?;
         for name in registry.interested(&kind) {
-            sqlx::query(
-                "INSERT INTO penfii.consumer_receipts(event_id, consumer, seq) VALUES($1,$2,$3)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(event_id)
-            .bind(name)
-            .bind(seq)
-            .execute(&mut *tx)
-            .await?;
+            events.push(event_id);
+            consumers.push(name);
+            seqs.push(seq);
         }
-        sqlx::query!(
-            "UPDATE penfii.outbox SET dispatched_at=now() WHERE event_id=$1",
-            event_id
-        )
+        claimed.push(event_id);
+    }
+    sqlx::query(
+        "INSERT INTO penfii.consumer_receipts(event_id, consumer, seq)
+         SELECT * FROM unnest($1::uuid[], $2::text[], $3::bigint[])
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&events)
+    .bind(&consumers)
+    .bind(&seqs)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE penfii.outbox SET dispatched_at=now() WHERE event_id = ANY($1)")
+        .bind(&claimed)
         .execute(&mut *tx)
         .await?;
-    }
     tx.commit().await?;
     Ok(rows.len())
 }
@@ -540,6 +519,7 @@ pub async fn run_pg_consumer(
         }
     }
     let mut handled = 0;
+    let mut done: Vec<Uuid> = Vec::new();
     for event in events {
         let mut savepoint = sqlx::Connection::begin(&mut *tx).await?;
         // A panic in the consumer is this event's failure, like an error: the savepoint is rolled back and the
@@ -556,13 +536,7 @@ pub async fn run_pg_consumer(
         match result {
             Ok(()) => {
                 savepoint.commit().await?;
-                sqlx::query(
-                    "UPDATE penfii.consumer_receipts SET state='DONE', last_error_code=NULL, updated_at=now() WHERE event_id=$1 AND consumer=$2",
-                )
-                .bind(event.event_id)
-                .bind(consumer.name())
-                .execute(&mut *tx)
-                .await?;
+                done.push(event.event_id);
             }
             Err(error) => {
                 savepoint.rollback().await?;
@@ -572,7 +546,23 @@ pub async fn run_pg_consumer(
         }
         handled += 1;
     }
+    if !done.is_empty() {
+        sqlx::query(
+            "UPDATE penfii.consumer_receipts SET state='DONE', last_error_code=NULL, updated_at=now()
+             WHERE event_id = ANY($1) AND consumer=$2",
+        )
+        .bind(&done)
+        .bind(consumer.name())
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
+    let metrics = &registry.metrics;
+    metrics.delivered.add(consumer.name(), done.len() as u64);
+    let failed = handled - done.len();
+    metrics
+        .delivery_failures
+        .add(consumer.name(), failed as u64);
     if handled > 0 {
         consumer.committed();
     }
@@ -764,7 +754,9 @@ async fn report_batch(
                     .push(event.clone());
             }
             Err(error) => {
-                if !fail_claimed(pool, registry, event.event_id, consumer, token, &error).await? {
+                if fail_claimed(pool, registry, event.event_id, consumer, token, &error).await? {
+                    registry.metrics.delivery_failures.add(consumer, 1);
+                } else {
                     stale_report(consumer, 1);
                 }
             }
@@ -789,6 +781,7 @@ async fn report_batch(
     .execute(pool)
     .await?
     .rows_affected();
+    registry.metrics.delivered.add(consumer, applied);
     let stale = (done.len() as u64).saturating_sub(applied);
     if stale > 0 {
         stale_report(consumer, stale);

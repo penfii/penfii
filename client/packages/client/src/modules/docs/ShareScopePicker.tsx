@@ -21,16 +21,20 @@ export function startScope(projectId: string | null, parent?: { visibility: DocV
 
 type Translate = (key: MessageKey, params?: Record<string, string>) => string
 
-/** "Everyone in the workspace", "Project Alpha", "Design of Project Alpha", or "Only people invited by name": what the person sees as the current scope. */
-export function scopeLabel(scope: ShareScope, space: Space | undefined, t: Translate): string {
+/**
+ * "Everyone in the workspace", "Project Alpha", "Design of Project Alpha", or "Only people invited by name": what the person sees as the current scope.
+ * `unlistedName` names a Project the space list leaves out (one in the trash), as the page's own answer gave it.
+ */
+export function scopeLabel(scope: ShareScope, space: Space | undefined, t: Translate, unlistedName?: string | null): string {
   if (scope.visibility === 'WORKSPACE') return t('docs.scope.workspace')
   if (scope.visibility === 'RESTRICTED') return t('docs.scope.private')
   const found = space?.projects.find((item) => item.id === scope.projectId)
   const project = found?.name ?? t('docs.scope.project')
   const team = scope.teamId ? space?.teams.find((item) => item.id === scope.teamId)?.name : null
   const name = found ? projectLabel(found, space?.projects ?? []) : undefined
-  if (!name) return project
-  return team ? t('docs.scope.projectTeam', { project: name, team }) : t('docs.scope.projectNamed', { project: name })
+  const shown = name ?? unlistedName
+  if (!shown) return project
+  return team ? t('docs.scope.projectTeam', { project: shown, team }) : t('docs.scope.projectNamed', { project: shown })
 }
 
 /**

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
-import { formatDate } from '../../format'
+import { formatStamp } from '../../format'
 import { CatalogPart, useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { isKnownScope, KNOWN_SCOPES } from '../../pages/consentModel'
@@ -9,8 +9,11 @@ import { queries } from '../../data/queries'
 import { queryKeys } from '../../data/queryKeys'
 import { useClipboardCopy } from '../../ui/clipboard'
 import { useConfirm } from '../../design/ui'
+import { ChevronRightIcon } from '../../design/icons'
 import { QueryError } from '../../ui/QueryError'
+import { McpPolicyNotices } from './McpPolicyNotices'
 import { useReauth } from './reauth'
+import { noAnswer } from '../../ui/lostAnswer'
 import './connectedApps.css'
 
 /** How long the copy button says that it copied. */
@@ -72,9 +75,14 @@ function Grants() {
       await run(action)
       focusRow.current = { index, before: items.length }
       await queryClient.invalidateQueries({ queryKey: queryKeys.oauthGrants })
-    } catch {
-      setError(t('error.generic'))
+    } catch (caught) {
+      setError(t(noAnswer(caught) ? 'lost.done' : 'error.generic'))
     }
+  }
+
+  async function disconnect(app: string, id: string, index: number) {
+    if (!(await confirm({ title: t('apps.disconnectTitle', { app }), body: t('apps.disconnectBody'), confirmLabel: t('apps.disconnect') }))) return
+    await act(() => api.revokeOAuthGrant(id), index)
   }
 
   async function disconnectAll() {
@@ -87,6 +95,7 @@ function Grants() {
     <section className="card settings-card">
       <h2 ref={heading} tabIndex={-1}>{t('apps.title')}</h2>
       <p className="field-hint">{t('apps.lead')}</p>
+      <McpPolicyNotices />
       {dialog}
       {confirmDialog}
       {error ? <p className="form-error">{error}</p> : null}
@@ -95,11 +104,11 @@ function Grants() {
       {grants.isSuccess && items.length === 0 ? <p>{t('apps.none')}</p> : null}
       <ul className="plain-list connected-apps" ref={list}>
         {items.map((grant, index) => (
-          <GrantRow key={grant.id} name={grant.clientName} lastUsedAt={grant.lastUsedAt} scopes={grant.scopes} onDisconnect={() => void act(() => api.revokeOAuthGrant(grant.id), index)} />
+          <GrantRow key={grant.id} name={grant.clientName} lastUsedAt={grant.lastUsedAt} scopes={grant.scopes} onDisconnect={() => void disconnect(grant.clientName, grant.id, index)} />
         ))}
       </ul>
       {items.length > 1 ? (
-        <button type="button" className="secondary" onClick={() => void disconnectAll()}>{t('apps.disconnectAll')}</button>
+        <button type="button" className="secondary connected-apps-all" onClick={() => void disconnectAll()}>{t('apps.disconnectAll')}</button>
       ) : null}
     </section>
   )
@@ -140,7 +149,7 @@ function GrantRow({ name, lastUsedAt, scopes, onDisconnect }: { name: string; la
         <div>
           <strong>{name}</strong>
           <p className="field-hint">
-            {lastUsedAt ? t('apps.lastUsed', { at: formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, new Date(lastUsedAt)) }) : t('apps.neverUsed')}
+            {lastUsedAt ? t('apps.lastUsed', { at: formatStamp(lastUsedAt, locale) }) : t('apps.neverUsed')}
           </p>
         </div>
         <button type="button" className="secondary" data-disconnect onClick={onDisconnect}>{t('apps.disconnect')}</button>
@@ -153,8 +162,9 @@ function GrantRow({ name, lastUsedAt, scopes, onDisconnect }: { name: string; la
           </div>
         ))}
       </dl>
-      <button type="button" className="link-button" aria-expanded={open} onClick={() => setOpen((shown) => !shown)}>
+      <button type="button" className="link-button connected-app-more" aria-expanded={open} onClick={() => setOpen((shown) => !shown)}>
         {open ? t('apps.hideDetails') : t('consent.group.details', { count: scopes.length })}
+        <ChevronRightIcon />
       </button>
     </li>
   )

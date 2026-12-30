@@ -125,6 +125,24 @@ describe('Sprint report', () => {
     expect(within(results).getByText('Added after the start')).toBeTruthy()
   })
 
+  it('PFI-323: puts its tables in the box of the charts, which can be focused and is named while it scrolls', async () => {
+    api.getSprintReport.mockResolvedValue(scn019())
+    // A phone: every box has less room than its content.
+    const wide = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(400)
+    const room = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(218)
+    try {
+      mount(<SprintReportPanel sprint={sprint()} />)
+      await screen.findByRole('region', { name: 'Sprint report' })
+      const boxes = screen.getAllByRole('table').map((table) => table.parentElement as HTMLElement)
+      expect(boxes.map((box) => [box.className, box.getAttribute('role'), box.tabIndex, box.getAttribute('aria-label')])).toEqual([
+        ['chart-scroll', 'region', 0, 'Burndown'], ['chart-scroll', 'region', 0, 'Scope changes'], ['chart-scroll', 'region', 0, 'Result by Ticket'],
+      ])
+    } finally {
+      wide.mockRestore()
+      room.mockRestore()
+    }
+  })
+
   it('says what a total leaves out: unestimated Tasks and estimates in another unit', async () => {
     api.getSprintReport.mockResolvedValue(scn019({ startPlan: amount('3', 5, 1, 3), completed: amount('3', 3, 1, 1) }))
     mount(<SprintReportPanel sprint={sprint()} />)

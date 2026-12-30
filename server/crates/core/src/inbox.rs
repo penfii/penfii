@@ -535,7 +535,8 @@ async fn decorate(
         }
     }
     // A rule that a closed channel stopped names the channel (PFI-178), but only to a person who may read it now: the name
-    // was kept when the item was made, and reading access can change after that.
+    // was kept when the item was made, and reading access can change after that. The channel may have another name by now
+    // (PFI-360): the row says the present one, never one from a time in which the reader could not read it.
     let named_channels: Vec<Uuid> = out
         .iter()
         .filter_map(|item| {
@@ -547,16 +548,52 @@ async fn decorate(
         })
         .collect();
     if !named_channels.is_empty() {
-        let readable = crate::visibility::channels(conn, actor, &named_channels).await?;
+        let readable: Vec<Uuid> = crate::visibility::channels(conn, actor, &named_channels)
+            .await?
+            .into_iter()
+            .collect();
+        let names: HashMap<Uuid, String> =
+            sqlx::query_as("SELECT id, name FROM penfii.channels WHERE id = ANY($1)")
+                .bind(&readable)
+                .fetch_all(&mut *conn)
+                .await?
+                .into_iter()
+                .collect();
         for item in &mut out {
-            let readable_here = item
+            let name = item
                 .params
                 .get("targetId")
                 .and_then(Value::as_str)
                 .and_then(|c| Uuid::parse_str(c).ok())
-                .is_some_and(|c| readable.contains(&c));
-            if !readable_here && let Some(map) = item.params.as_object_mut() {
-                map.remove("targetName");
+                .and_then(|c| names.get(&c));
+            if let Some(map) = item.params.as_object_mut() {
+                match name {
+                    Some(name) if map.get("targetName").is_some_and(|n| !n.is_null()) => {
+                        map.insert("targetName".into(), json!(name));
+                    }
+                    Some(_) => {}
+                    None => {
+                        map.remove("targetName");
+                    }
+                }
+            }
+        }
+    }
+    // A released dependency names the finished predecessor, which its recipient, who sees the freed Ticket, may not.
+    let predecessor = |item: &InboxItem| {
+        item.params
+            .get("predecessorId")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+    };
+    let predecessors: Vec<Uuid> = out.iter().filter_map(predecessor).collect();
+    if !predecessors.is_empty() {
+        let readable = crate::visibility::tickets_in_any_state(conn, actor, &predecessors).await?;
+        for item in &mut out {
+            if predecessor(item).is_some_and(|id| !readable.contains(&id))
+                && let Some(map) = item.params.as_object_mut()
+            {
+                map.remove("predecessorId");
             }
         }
     }

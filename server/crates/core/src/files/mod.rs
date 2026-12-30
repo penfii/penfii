@@ -308,6 +308,7 @@ pub async fn sweep_unbound(pool: &PgPool, older_than_seconds: i64) -> Result<usi
            AND NOT EXISTS (SELECT 1 FROM penfii.doc_comment_files WHERE file_id = f.id)
            AND NOT EXISTS (SELECT 1 FROM penfii.message_version_files WHERE file_id = f.id)
            AND NOT EXISTS (SELECT 1 FROM penfii.doc_version_files WHERE file_id = f.id)
+           AND NOT EXISTS (SELECT 1 FROM penfii.doc_record_files WHERE file_id = f.id)
          ORDER BY f.created_at
          LIMIT 200
          FOR UPDATE OF f SKIP LOCKED",
@@ -431,7 +432,8 @@ pub async fn locate_attachment(
     actor_id: Uuid,
     attachment_id: Uuid,
 ) -> Result<FileSource, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let Some(row) = sqlx::query_as::<_, AttachmentRow>(
         "SELECT a.id, a.file_id, f.filename, f.byte_size, f.detected_mime, f.state,
                 f.storage_key, f.deleted_at, m.conversation_id, m.deleted_at AS message_deleted_at

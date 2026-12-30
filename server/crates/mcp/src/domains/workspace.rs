@@ -53,8 +53,21 @@ pub(super) async fn run(
             }
             "workspace.overview" => {
                 let workspace_id = uuid_arg(args, "workspaceId")?;
-                let space = organization::space(&ctx.pool, user, workspace_id).await?;
-                Ok(done(to_value(&space)?))
+                // Read first: access that changes meanwhile then makes the next answer's version differ.
+                let version = penfii_core::platform::access_version(&ctx.pool, user).await?;
+                let (space, positions) =
+                    organization::space_with_positions(&ctx.pool, user, workspace_id).await?;
+                let mut overview = to_value(&space)?;
+                for (shown, channel) in overview["channels"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .zip(&space.channels)
+                {
+                    shown["lastChangeSeq"] = json!(positions.get(&channel.id));
+                }
+                overview["accessVersion"] = json!(version);
+                Ok(done(overview))
             }
             "member.search" => {
                 let workspace_id = uuid_arg(args, "workspaceId")?;

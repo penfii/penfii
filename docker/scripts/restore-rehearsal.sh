@@ -43,6 +43,8 @@ compose() (
   for key in $(compgen -e); do
     case "$key" in PENFII_*|POSTGRES_PASSWORD|COMPOSE_*) unset "$key";; esac
   done
+  # Compose writes each container it creates to stderr, and cron mails that after every good run. Errors still show.
+  [ -t 2 ] || export COMPOSE_PROGRESS=quiet
   docker compose "$@"
 )
 src() {

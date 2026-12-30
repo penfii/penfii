@@ -31,7 +31,7 @@ describe('Bulk archive and trash as one operation', () => {
     expect(chunk([1, 2, 3], 2)).toEqual([[1, 2], [3]])
   })
 
-  it('does not end as a success when a request fails: the rest are reported as not processed', async () => {
+  it('does not end as a success when a request fails: what was not sent is not processed, and of what had no answer nothing is claimed', async () => {
     api.bulkTickets
       .mockResolvedValueOnce({ total: 100, succeeded: 100, failed: 0, items: ids(100).map(ok) })
       .mockRejectedValueOnce(new Error('offline'))
@@ -40,7 +40,10 @@ describe('Bulk archive and trash as one operation', () => {
     expect(result.total).toBe(250)
     expect(result.succeeded).toBe(100)
     expect(result.failed).toBe(150)
-    expect(result.items.filter((item) => item.code === 'not_processed')).toHaveLength(150)
+    expect(result.items.filter((item) => item.code === 'no_answer')).toHaveLength(100)
+    expect(result.items.filter((item) => item.code === 'not_processed')).toHaveLength(50)
+    renderWithProviders(<BulkLifecycleBar count={1} plan={plan} scope="" running={null} last="TRASH" names={new Map()} onRun={() => undefined} onClear={() => undefined} result={result} />)
+    expect(screen.getByRole('alert').textContent).toMatch(/we do not know whether it was done/)
   })
 
   it('asks the server to archive only finished work, and says why a reopened ticket was refused', async () => {

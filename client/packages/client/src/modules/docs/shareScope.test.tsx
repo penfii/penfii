@@ -51,6 +51,8 @@ describe('share scope', () => {
     expect(scopeLabel({ visibility: 'RESTRICTED', projectId: null, teamId: null }, space, t as never)).toBe('P')
     expect(scopeLabel({ visibility: 'PROJECT', projectId: 'pa', teamId: null }, space, t as never)).toBe('Project Alpha')
     expect(scopeLabel({ visibility: 'PROJECT', projectId: 'pa', teamId: 't-design' }, space, t as never)).toBe('Design of Project Alpha')
+    // A Project the space list leaves out (one in the trash) keeps its Team: "the Project" alone reads wider than it is.
+    expect(scopeLabel({ visibility: 'PROJECT', projectId: 'gone', teamId: 't-design' }, space, t as never, 'Harbor')).toBe('Design of Project Harbor')
   })
 
   it('offers a Project, then only that Project\'s Teams, and never a Team on its own', async () => {

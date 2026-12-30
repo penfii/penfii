@@ -25,8 +25,15 @@ function Probe() {
   return null
 }
 
+/** A Space as the server answers it, both lists of conversations always there; `marker` tells one answer from another. */
+const aSpace = (marker?: string, projects: object[] = []) => ({ teams: [], projects, channels: [], dms: [], ...(marker ? { marker } : {}) })
+
+// Every client of a test ends with it: a read still on its way would be followed up in a later one.
+const clients: QueryClient[] = []
+
 function open(seed?: (client: QueryClient) => void) {
   const client = new QueryClient()
+  clients.push(client)
   seed?.(client)
   const spy = vi.spyOn(client, 'invalidateQueries')
   render(
@@ -41,8 +48,12 @@ beforeEach(() => {
   FakeSocket.last = null
   vi.stubGlobal('WebSocket', FakeSocket)
 })
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  for (const client of clients.splice(0)) {
+    await client.cancelQueries()
+    client.clear()
+  }
 })
 
 describe('the signed-in person’s socket', () => {
@@ -145,6 +156,20 @@ describe('the signed-in person’s socket', () => {
     expect(read, 'an open page has its own socket, which reads it').not.toHaveBeenCalled()
   })
 
+  // PFI-346: a history window shows past texts, with the references the person could see when they were read.
+  it('reads an open history again when the socket opens again after a role change', async () => {
+    const read = vi.fn(async () => [])
+    const keys = [queryKeys.docVersions('d1'), queryKeys.docVersion('d1', 1), queryKeys.docRecords('d1'), queryKeys.docRecord('d1', 'r1'), queryKeys.ticketSnapshot('t1', 1)]
+    const { socket } = open((c) => {
+      for (const key of keys) {
+        c.setQueryData(key, [])
+        new QueryObserver(c, { queryKey: key, queryFn: read, staleTime: Infinity }).subscribe(() => {})
+      }
+    })
+    ;(await socket()).say({ v: 1, type: 'user.ready' })
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(keys.length))
+  })
+
   // PFI-201: a Board stays current for minutes, and a role change ends its Project socket without reading it again.
   it('reads the Board again after a role change', async () => {
     const { client, socket } = open((c) => { c.setQueryData(queryKeys.projectBoard('p1'), {}) })
@@ -165,7 +190,7 @@ describe('the signed-in person’s socket', () => {
     const unavailable = vi.fn(async () => ({}))
     const { client, socket } = open((c) => {
       for (const key of [...keys, ['project-pins', 'lost'], ['channel-lifecycle', 'c1']]) c.setQueryData(key, {})
-      c.setQueryData(['space', 'w1'], { projects: [{ id: 'kept', participating: true }] })
+      c.setQueryData(['space', 'w1'], aSpace(undefined, [{ id: 'kept', participating: true }]))
       c.setQueryData(['me'], { id: 'u1', email: 'a@b.c', displayName: 'A', accessVersion: 'v1' })
     })
     const watch = (queryKey: readonly unknown[], queryFn: () => Promise<unknown>) => new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity, retry: false }).subscribe(() => undefined)
@@ -173,7 +198,7 @@ describe('the signed-in person’s socket', () => {
       ...keys.map((key, index) => watch(key, reads[index]!)),
       watch(['project-pins', 'lost'], lost),
       watch(['channel-lifecycle', 'c1'], unavailable),
-      watch(['space', 'w1'], async () => ({ projects: [{ id: 'kept', participating: true }] })),
+      watch(['space', 'w1'], async () => aSpace(undefined, [{ id: 'kept', participating: true }])),
     ]
     ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'v2' })
     await waitFor(() => expect(reads.filter((read) => read.mock.calls.length === 0).length).toBe(0))
@@ -188,7 +213,7 @@ describe('the signed-in person’s socket', () => {
   describe('the Docs of one Project, after the access of the person changed', () => {
     // The side list of a Project reads that Project's Docs. A person let out of the Project is told by the Space; the Docs would
     // answer "not found" in the same moment, so they are read again only once the Space has answered, and not for a lost Project.
-    const space = (participating: boolean) => ({ projects: [{ id: 'kept', participating: true }, { id: 'lost', participating }] })
+    const space = (participating: boolean) => ({ projects: [{ id: 'kept', participating: true }, { id: 'lost', participating }], channels: [], dms: [] })
     const setup = (held: ReturnType<typeof space> = space(true)) => {
       let answer!: (value: unknown) => void
       let fail!: (reason: unknown) => void
@@ -204,7 +229,8 @@ describe('the signed-in person’s socket', () => {
       const seeded = { updatedAt: tick }
       const { client, socket } = open((c) => {
         c.setQueryData(['space', 'w1'], held, seeded)
-        for (const id of ['kept', 'lost', 'all']) c.setQueryData(['doc-tree', 'w1', id], [], seeded)
+        // Dated after the `ready`: what was read before it is asked again (PFI-344, `readyGap.test.tsx`), which is not this.
+        for (const id of ['kept', 'lost', 'all']) c.setQueryData(['doc-tree', 'w1', id], [], { updatedAt: tick + 3_600_000 })
         c.setQueryData(['me'], { id: 'u1', email: 'a@b.c', displayName: 'A', accessVersion: 'v1' }, seeded)
       })
       const watch = (queryKey: readonly unknown[], queryFn: () => Promise<unknown>) => new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity, retry: false }).subscribe(() => undefined)
@@ -342,7 +368,7 @@ describe('the signed-in person’s socket', () => {
     const person = (accessVersion?: string) => ({ id: 'u1', email: 'a@b.c', displayName: 'A', accessVersion })
     const seeded = (version: string | undefined, reads: Array<[readonly unknown[], number]> = []) => (c: QueryClient) => {
       if (version !== undefined) c.setQueryData(queryKeys.me, person(version), { updatedAt: ME_AT })
-      for (const [key, at] of reads) c.setQueryData(key, [], { updatedAt: at })
+      for (const [key, at] of reads) c.setQueryData(key, key[0] === 'space' ? aSpace() : [], { updatedAt: at })
     }
     const SPACE = ['space', 'w1'] as const
     const TICKET = ['ticket', 't1'] as const
@@ -356,7 +382,8 @@ describe('the signed-in person’s socket', () => {
       window.addEventListener('penfii:access-changed', announced)
       ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
       window.removeEventListener('penfii:access-changed', announced)
-      for (const key of everything) expect(invalidated(client, key), JSON.stringify(key)).toBe(false)
+      // Nothing for access. What no notice could tell before this `ready` is read again (PFI-344, `readyGap.test.tsx`).
+      for (const key of [SPACE, TICKET]) expect(invalidated(client, key), JSON.stringify(key)).toBe(false)
       expect(announced).not.toHaveBeenCalled()
     })
 
@@ -374,8 +401,8 @@ describe('the signed-in person’s socket', () => {
     describe('judges a read by when it was sent', () => {
       afterEach(() => vi.useRealTimers())
       const deferred = () => {
-        let resolve: (value: unknown[]) => void = () => undefined
-        const promise = new Promise<unknown[]>((done) => { resolve = done })
+        let resolve: (value: unknown) => void = () => undefined
+        const promise = new Promise<unknown>((done) => { resolve = done })
         return { promise, resolve }
       }
 
@@ -386,7 +413,7 @@ describe('the signed-in person’s socket', () => {
         const answer = deferred()
         const read = client.fetchQuery({ queryKey: SPACE, queryFn: () => answer.promise })
         vi.setSystemTime(ME_AT + 100)
-        answer.resolve([])
+        answer.resolve(aSpace())
         await read
         expect(client.getQueryState(SPACE)?.dataUpdatedAt, 'it finished after /v1/me').toBeGreaterThan(ME_AT)
         ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
@@ -402,7 +429,7 @@ describe('the signed-in person’s socket', () => {
         vi.setSystemTime(ME_AT + 100)
         ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
         expect(invalidated(client, SPACE)).toBe(true)
-        answer.resolve([])
+        answer.resolve(aSpace())
         await read.catch(() => undefined)
       })
 
@@ -422,11 +449,11 @@ describe('the signed-in person’s socket', () => {
         vi.setSystemTime(ME_AT + 100)
         ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: version })
         await waitFor(() => expect(spaceFn).toHaveBeenCalledTimes(2))
-        answers[1].resolve(['after'])
-        answers[0].resolve(['before'])
-        await waitFor(() => expect(client.getQueryData(SPACE)).toEqual(['after']))
+        answers[1].resolve(aSpace('after'))
+        answers[0].resolve(aSpace('before'))
+        await waitFor(() => expect(client.getQueryData(SPACE)).toEqual(aSpace('after')))
         await Promise.resolve()
-        expect(client.getQueryData(SPACE), 'the read sent before is not taken').toEqual(['after'])
+        expect(client.getQueryData(SPACE), 'the read sent before is not taken').toEqual(aSpace('after'))
         stop()
       })
 
@@ -439,8 +466,10 @@ describe('the signed-in person’s socket', () => {
         const stop = new QueryObserver(client, { queryKey: SPACE, queryFn: spaceFn, retry: false }).subscribe(() => undefined)
         await waitFor(() => expect(spaceFn).toHaveBeenCalledTimes(1))
         ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
-        answer.resolve(['only'])
-        await waitFor(() => expect(client.getQueryData(SPACE)).toEqual(['only']))
+        answer.resolve(aSpace('only'))
+        await waitFor(() => expect(client.getQueryData(SPACE)).toEqual(aSpace('only')))
+        // What follows the read (PFI-344 counts from it) ends inside the test.
+        await new Promise((resolve) => setTimeout(resolve, 0))
         expect(spaceFn).toHaveBeenCalledTimes(1)
         stop()
       })
@@ -454,7 +483,7 @@ describe('the signed-in person’s socket', () => {
         const first = client.fetchQuery({ queryKey: SPACE, queryFn: () => finished.promise })
         const second = client.fetchQuery({ queryKey: TICKET, queryFn: () => onItsWay.promise })
         vi.setSystemTime(ME_AT + 500)
-        finished.resolve([])
+        finished.resolve(aSpace())
         await first
         ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'v1' })
         expect(invalidated(client, SPACE), 'finished').toBe(false)
@@ -572,6 +601,8 @@ describe('a version the heartbeat brought (PFI-240)', () => {
     visibility = 'visible'
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    // The first `ready` counts the conversations of the Space held (PFI-344). These screens are about the version: no answer.
+    vi.spyOn(api, 'getConversationCounts').mockReturnValue(new Promise(() => undefined))
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -579,7 +610,7 @@ describe('a version the heartbeat brought (PFI-240)', () => {
   })
   const space = (over: object = {}, channels: string[] = ['c1']) => ({
     projects: [{ id: 'p', participating: true, canManage: false, canEdit: true, ...over }],
-    channels: channels.map((id) => ({ id })),
+    channels: channels.map((id) => ({ id, conversationId: id })),
     teams: [],
     dms: [],
   })

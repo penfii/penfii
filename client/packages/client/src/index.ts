@@ -5,6 +5,9 @@ import { withTexts } from './i18n/withTexts'
 
 export { App } from './app/App'
 export { claimTab } from './app/tabDrafts'
+/** Removes the Doc drafts past their time (PFI-307); call once, after `claimTab`. */
+export const sweepExpiredDocDrafts = (): Promise<void> => import('./modules/docs/draftSweep').then((module) => module.sweepExpiredDocDrafts())
+export { startDisplay } from './design/display'
 export { startPushOwner } from './app/userBoundary'
 export { loadPreview } from './preview/load'
 export { loadInitialCatalog } from './i18n/catalog'

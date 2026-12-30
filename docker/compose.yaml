@@ -110,7 +110,7 @@ services:
   # set, the account core-api uses; the key pair set here is MinIO's root account.
   minio:
     logging: *logging
-    image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
     restart: unless-stopped
     command: ["server", "/data"]
     environment:
@@ -135,7 +135,7 @@ services:
   # backup of that volume holds it. Safe to run again.
   minio-setup:
     logging: *logging
-    image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
     restart: "no"
     entrypoint: ["sh", "/setup.sh"]
     depends_on:

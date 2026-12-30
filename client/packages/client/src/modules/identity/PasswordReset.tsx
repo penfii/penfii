@@ -5,6 +5,7 @@ import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
 import { errorText } from '../../ui/errorText'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Asks for a reset mail. The answer is the same for every address, so the page says only that a mail is on its way if there is an account. */
 export function ForgotPasswordForm() {
@@ -24,7 +25,7 @@ export function ForgotPasswordForm() {
       if (isApiError(caught) && caught.status === 404) setState('off')
       else {
         setState('idle')
-        setError(isApiError(caught) && caught.status === 400 ? t('reset.badEmail') : t('error.generic'))
+        setError(isApiError(caught) && caught.status === 400 ? t('reset.badEmail') : t(noAnswer(caught) ? 'lost.done' : 'error.generic'))
       }
     }
   }
@@ -96,7 +97,7 @@ export function ResetPasswordForm() {
       else {
         setState('idle')
         const reason = passwordReasonKey(caught)
-        setError(reason ? t(reason) : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+        setError(reason ? t(reason) : noAnswer(caught) ? t('lost.done') : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
       }
     }
   }

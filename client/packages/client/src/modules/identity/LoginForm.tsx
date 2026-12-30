@@ -121,7 +121,8 @@ export function LoginForm({
       await queryClient.prefetchQuery(queries.me())
       clearSessionExpired()
       signedIn = true
-      void navigate(takeReturn('/', queryClient.getQueryData<Me>(queryKeys.me)?.id))
+      // Replaced, so one Back from what was asked for does not come to the sign-in page (PFI-347).
+      void navigate(takeReturn('/', queryClient.getQueryData<Me>(queryKeys.me)?.id), { replace: true })
     } catch (caught) {
       if (isApiError(caught) && caught.code === 'mfa_required') {
         setNeedsCode(true)

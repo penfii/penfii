@@ -1090,7 +1090,7 @@ test('a failed attachment send retries once without losing the draft or duplicat
   }, { times: 1 })
   await composer.getByRole('button', { name: 'Send', exact: true }).click()
   await stalled
-  const failed = owner.page.getByRole('article').filter({ hasText: text }).filter({ hasText: 'Not sent' })
+  const failed = owner.page.getByRole('article').filter({ hasText: text }).filter({ hasText: 'Not confirmed' })
   await expect(failed).toBeVisible()
   await expect(composer.getByRole('button', { name: `Remove file: retry-${tag}.txt` })).toBeVisible()
   await expect(box).toHaveValue(text)
@@ -1099,7 +1099,7 @@ test('a failed attachment send retries once without losing the draft or duplicat
 
   const sent = owner.page.getByRole('article').filter({ hasText: text }).filter({ hasText: `retry-${tag}.txt` })
   await expect(sent).toBeVisible()
-  await expect(sent).not.toContainText('Not sent')
+  await expect(sent).not.toContainText('Not confirmed')
   await expect(composer.locator('.upload-tray')).toHaveCount(0)
   const fromMember = member.page.getByRole('article').filter({ hasText: text })
   await expect(fromMember).toContainText(`retry-${tag}.txt`)

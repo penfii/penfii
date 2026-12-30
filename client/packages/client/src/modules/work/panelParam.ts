@@ -1,3 +1,4 @@
+import { dropHistory } from '../../ui/historyParams'
 import { useCallback } from 'react'
 import { useSearchParams } from 'react-router'
 import type { HierarchyKind } from '@penfii/contracts'
@@ -95,6 +96,7 @@ export function useTicketPanel() {
     (ticketId: string) => {
       const next = withoutCreate(params)
       next.set('panel', `${TICKET_PANEL}:${ticketId}`)
+      dropHistory(next)
       setParams(next)
     },
     [params, setParams],
@@ -102,6 +104,7 @@ export function useTicketPanel() {
   const close = useCallback(() => {
     const next = withoutCreate(params)
     next.delete('panel')
+    dropHistory(next)
     setParams(next)
   }, [params, setParams])
   /** The one way every entry point (Board, a parent Ticket, a shortcut) starts a new Ticket. */

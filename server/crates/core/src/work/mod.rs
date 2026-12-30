@@ -4,6 +4,7 @@ mod activity;
 pub(crate) use activity::client_names;
 pub mod automation_hooks;
 mod board;
+mod change_list;
 mod changes;
 pub mod child_candidates;
 mod comments;
@@ -20,6 +21,7 @@ pub mod ticket_files;
 pub mod ticket_key;
 pub mod ticket_lifecycle;
 mod ticket_lists;
+pub(crate) mod ticket_query;
 pub mod ticket_watchers;
 mod tickets;
 pub mod transition;
@@ -31,11 +33,13 @@ pub mod workflow_definition;
 
 pub use activity::{activity, revision_detail, revisions, ticket_activity};
 pub use board::{
-    FullBoard, FullBoardColumn, MAX_BOARD_CARDS, board, board_cards, create_project_label,
-    create_project_label_keyed, full_board, project_labels, project_members, project_readable,
-    project_ticket_types, ticket_announceable, ticket_change_visible, ticket_readable,
+    FullBoard, FullBoardColumn, MAX_BOARD_CARDS, board, board_cards, board_top,
+    create_project_label, create_project_label_keyed, full_board, project_labels, project_members,
+    project_readable, project_ticket_types, ticket_announceable, ticket_change_visible,
+    ticket_changes_visible, ticket_readable,
 };
-pub use changes::{ProjectChange, ProjectChanges, project_changes_since};
+pub use change_list::{ListedChange, ProjectChangeList, project_change_list};
+pub use changes::{ProjectChange, ProjectChanges, project_changes_since, project_feed_head};
 pub(crate) use changes::{project_change, record_change, record_status_category, unchanged_values};
 pub(crate) use comments::comment_change;
 pub use comments::{
@@ -53,6 +57,7 @@ pub use templates::{
     MAX_TEMPLATES_PER_PROJECT, TemplateInput, TemplateUpdate, create_template, delete_template,
     get_template, list_templates, update_template,
 };
+pub use ticket_query::{TicketFilter, TicketPage, ticket_page};
 pub(crate) use tickets::load_event_ticket;
 pub use tickets::{
     AssigneeProblem, TicketInput, TicketUpdate, assignee_problem, change_status,

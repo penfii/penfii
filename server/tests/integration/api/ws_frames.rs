@@ -2,7 +2,7 @@
 //! renamed, added or left out is a change of the protocol, however the server builds the frame. Notices are published
 //! straight onto the router's broadcast, so nothing here depends on a consumer or on how long one takes.
 
-use super::board_realtime::{Live, Ws, connect, is_heartbeat};
+use super::board_realtime::{Live, NO_HEARTBEAT_SEC, Ws, connect, is_heartbeat};
 use super::{World, call, channel, invite_member, make_ticket, new_project, send};
 use axum::http::StatusCode;
 use futures_util::{SinkExt, StreamExt};
@@ -139,25 +139,29 @@ async fn the_project_socket(pool: PgPool) {
     hello(&mut ws, 0).await;
     assert_eq!(
         frame(&mut ws).await,
-        json!({"v": 1, "type": "project.ready", "projectId": project_id, "headSeq": 1, "heartbeatSec": 15})
+        json!({"v": 1, "type": "project.ready", "projectId": project_id, "headSeq": 1, "heartbeatSec": NO_HEARTBEAT_SEC})
     );
 
     let session = world.owner_cookie.split_once('=').unwrap().1;
     let mark = WriteId::new("write-1", session);
-    for (write_id, shown) in [(None, None), (Some(mark.clone()), Some("write-1"))] {
+    for (change_seq, write_id, shown) in [
+        (100, None, None),
+        (101, Some(mark.clone()), Some("write-1")),
+    ] {
         tell(
             &live,
             ChangeNotice::Ticket {
                 project_id,
-                change_seq: 100,
+                change_seq,
                 ticket_id,
                 ticket_revision_no: 7,
                 change_kind: "ticket.updated".to_owned(),
                 write_id,
+                shown_in: Default::default(),
             },
         );
         let mut expected = json!({"v": 1, "type": "project.ticket.change", "projectId": project_id,
-            "ticketId": ticket_id, "ticketRevisionNo": 7, "changeKind": "ticket.updated", "changeSeq": 100});
+            "ticketId": ticket_id, "ticketRevisionNo": 7, "changeKind": "ticket.updated", "changeSeq": change_seq});
         if let Some(shown) = shown {
             expected["writeId"] = json!(shown);
         }
@@ -180,14 +184,14 @@ async fn the_project_socket(pool: PgPool) {
         &live,
         ChangeNotice::Project {
             project_id,
-            change_seq: Some(101),
+            change_seq: Some(102),
             write_id: Some(mark),
         },
     );
     assert_eq!(
         frame(&mut ws).await,
         json!({"v": 1, "type": "project.resync_required", "projectId": project_id,
-               "changeSeq": 101, "writeId": "write-1"})
+               "changeSeq": 102, "writeId": "write-1"})
     );
 
     // Caught up from the feed: the same frame, from what is stored.
@@ -237,7 +241,7 @@ async fn the_user_socket(pool: PgPool) {
     let mut ws = connect(&live, &world.owner_cookie, "/v1/ws/user").await;
     assert_eq!(
         frame(&mut ws).await,
-        json!({"v": 1, "type": "user.ready", "heartbeatSec": 15, "accessVersion": version})
+        json!({"v": 1, "type": "user.ready", "heartbeatSec": NO_HEARTBEAT_SEC, "accessVersion": version})
     );
 
     tell(&live, ChangeNotice::Inbox { user_id: owner });
@@ -323,7 +327,7 @@ async fn the_doc_socket(pool: PgPool) {
     let mut ws = connect(&live, &reader, &format!("/v1/ws/docs/{id}")).await;
     assert_eq!(
         frame(&mut ws).await,
-        json!({"v": 1, "type": "doc.ready", "docId": page_id, "heartbeatSec": 15})
+        json!({"v": 1, "type": "doc.ready", "docId": page_id, "heartbeatSec": NO_HEARTBEAT_SEC})
     );
     tell(&live, ChangeNotice::Doc { page_id });
     assert_eq!(
@@ -353,6 +357,8 @@ async fn the_doc_socket(pool: PgPool) {
 /// version as well.
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn the_heartbeats(pool: PgPool) {
+    let product = penfii_http_api::RouterConfig::new(pool.clone(), crate::common::limits(), false);
+    assert_eq!(product.ws_session_recheck, Duration::from_secs(15));
     let world = &World::new(pool).await;
     let conversation_id = channel(world, world.workspace_id, "frames", "PRIVATE").await;
     let version = access_version(world).await;

@@ -3,7 +3,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { openLiveSocket, type LiveSocket } from '../../realtime/liveSocket'
 import { settleProjectStop } from './projectGone'
-import { dropChanges, handleProjectFrame, helloFor, newSyncState, type SyncState } from './projectSync'
+import { dropChanges, handleProjectFrame, helloFor, visitSyncState, type SyncState } from './projectSync'
 
 /**
  * One socket per Project for the whole tab, shared by every screen of that Project (Board, Planning, Timeline).
@@ -25,7 +25,7 @@ function connect(queryClient: QueryClient, projectId: string, entry: Entry): voi
   // What the client holds (`state`) is the Project's; this only keeps a connection for it.
   entry.live = openLiveSocket({
     path: () => `/v1/ws/projects/${encodeURIComponent(projectId)}`,
-    hello: () => helloFor(entry.state),
+    hello: () => helloFor(queryClient, projectId, entry.state),
     probe: () => api.getProjectBoard(projectId),
     // The server ended it because this person lost the Project, or it went to the trash (or the probe said so). A lost role is
     // read again, and the screens find out ("not found"); for "not found" the Space is asked first and the Project's own reads
@@ -52,7 +52,7 @@ function shutdown(projectId: string, entry: Entry): void {
 export function acquireProjectLive(queryClient: QueryClient, projectId: string): () => void {
   let entry = entries.get(projectId)
   if (!entry) {
-    entry = { refs: 0, state: newSyncState(), live: null, close: 0 }
+    entry = { refs: 0, state: visitSyncState(queryClient, projectId), live: null, close: 0 }
     entries.set(projectId, entry)
     connect(queryClient, projectId, entry)
   }

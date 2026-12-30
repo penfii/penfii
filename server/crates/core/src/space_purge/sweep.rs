@@ -352,9 +352,7 @@ pub fn spawn_space_sweeper(
                         );
                     }
                     if let Some(changes) = &changes {
-                        for notice in notices {
-                            let _ = changes.send(notice);
-                        }
+                        crate::platform::send_changes(changes, notices);
                     }
                 }
                 Err(error) => tracing::warn!(?error, "space sweep failed"),

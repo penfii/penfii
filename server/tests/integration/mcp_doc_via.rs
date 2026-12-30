@@ -204,20 +204,20 @@ async fn activity_and_versions_name_the_app_and_nothing_else(pool: PgPool) {
     let theirs = rest(&env, "GET", &path, &other, None, None).await;
     assert_eq!(theirs.status, StatusCode::NOT_FOUND, "{}", theirs.body);
 
-    // Once the call log is gone the lists still answer, without an app.
+    // Once the call log is gone the feed still answers, without an app; a Version keeps its app's name (PFI-356).
     sqlx::query("DELETE FROM penfii.mcp_call_log")
         .execute(&env.pool)
         .await
         .unwrap();
     assert!(feed(&env, 50).await.iter().all(|row| row.1.is_null()));
     let versions = web(&env, "GET", &format!("/v1/docs/{doc}/versions"), None).await;
-    assert!(
-        versions["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|v| v["via"].is_null())
-    );
+    let kept: Vec<Value> = versions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["via"].clone())
+        .collect();
+    assert_eq!(kept, via, "{versions}");
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]

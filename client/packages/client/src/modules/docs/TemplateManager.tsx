@@ -18,6 +18,7 @@ import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
 import { useTextMerge } from '../markdown-editor/textDraft'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 // The editor and its Markdown parser load when a template is edited, not with the Doc home (bundle budget, M8).
 const DocEditor = lazy(() => import('./DocEditor'))
@@ -27,9 +28,10 @@ export function mayChangeTemplate(template: DocTemplate, userId: string | undefi
   return (userId !== undefined && template.createdBy === userId) || role === 'OWNER' || role === 'ADMIN'
 }
 
-type Failure = 'conflict' | 'forbidden' | 'gone' | 'invalid' | 'other'
+type Failure = 'conflict' | 'forbidden' | 'gone' | 'invalid' | 'lost' | 'other'
 
 function failureOf(error: unknown): Failure {
+  if (noAnswer(error)) return 'lost'
   if (!isApiError(error)) return 'other'
   if (error.status === 409) return 'conflict'
   if (error.status === 403) return 'forbidden'
@@ -169,7 +171,6 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
       <p className="hint">{t('docs.template.editHint')}</p>
       {textMerge.dropped.current > 0 ? <p className="board-error" role="alert">{t('draft.dropped', { count: textMerge.dropped.current })}</p> : null}
       <DraftNotice draft={form} reread={reread} readFailed={detail.isError} describe={(_key, latest) => ({ name: t('docs.template.name'), latest: latest.name })} />
-      {failure ? <p className="board-error" role="alert">{t(`docs.template.failed.${failure}` as 'docs.template.failed.other')}</p> : null}
       {leaving ? (
         <div ref={leaveBox} className="doc-template-leave" role="group" aria-label={t('docs.template.leaveTitle')}>
           <p>{t('docs.template.leaveBody')}</p>
@@ -180,6 +181,7 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
         </div>
       ) : (
         <div className="dialog-actions">
+          {failure ? <p className="board-error" role="alert">{failure === 'lost' ? t('lost.save') : t(`docs.template.failed.${failure}` as 'docs.template.failed.other')}</p> : null}
           <Button type="button" variant="ghost" onClick={askLeave}>{t('docs.cancel')}</Button>
           <Button type="submit" disabled={busy || form.applying || unsettled || !currentName.trim() || failure === 'forbidden' || failure === 'gone'}>{t('docs.template.saveChanges')}</Button>
         </div>
@@ -243,7 +245,7 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
       setAfter({ gone: template.id, next: ids[at + 1] ?? ids[at - 1] ?? null })
     } catch (error) {
       const reason = failureOf(error)
-      setNote({ text: reason === 'gone' ? t('docs.template.gone') : reason === 'forbidden' ? t('docs.template.failed.forbidden') : t('docs.template.deleteFailed'), error: true })
+      setNote({ text: reason === 'gone' ? t('docs.template.gone') : reason === 'forbidden' ? t('docs.template.failed.forbidden') : t(reason === 'lost' ? 'lost.done' : 'docs.template.deleteFailed'), error: true })
     } finally {
       setBusy(false)
       setDeleting(null)

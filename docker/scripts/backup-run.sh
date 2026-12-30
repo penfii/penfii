@@ -28,7 +28,8 @@ usage() { sed -n '2,7p' "${BASH_SOURCE[0]}" >&2; exit 1; }
 note() { echo "note: $*" >&2; }
 warn() { echo "warning: $*" >&2; }
 
-# Reads every file to the end: the checksums match, and no file of the backup is missing from the list.
+# Reads every file to the end: the checksums match, and no file of the backup is missing from the list. The one file
+# that is never on the list is verify.txt, the result a rehearsal writes into the backup it read.
 verified() {
   local dir=$1 file
   [ -s "$dir/SHA256SUMS" ] && [ ! -e "$dir/BEST-EFFORT.sha256" ] || return 1
@@ -37,7 +38,7 @@ verified() {
   done
   (cd "$dir" && sha256sum --strict --status -c SHA256SUMS) || return 1
   for file in "$dir"/* "$dir"/.[!.]*; do
-    [ -f "$file" ] && [ "${file##*/}" != SHA256SUMS ] || continue
+    [ -f "$file" ] && [ "${file##*/}" != SHA256SUMS ] && [ "${file##*/}" != verify.txt ] || continue
     awk -v f="${file##*/}" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' "$dir/SHA256SUMS" || return 1
   done
 }

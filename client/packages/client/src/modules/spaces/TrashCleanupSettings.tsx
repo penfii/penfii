@@ -13,6 +13,7 @@ import './lifecycle.css'
 import { mergeUnits, useVersionedDraft, type Versioned } from '../../app/useVersionedDraft'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { DraftNotice } from '../../ui/DraftNotice'
+import { noAnswer } from '../../ui/lostAnswer'
 
 const MIN_DAYS = 1
 const MAX_DAYS = 3650
@@ -78,7 +79,7 @@ export function TrashCleanupSettings({ workspaceId }: { workspaceId: string }) {
         await queryClient.invalidateQueries({ queryKey: purgeKeys.settings(workspaceId) })
       } else {
         setAsk(null)
-        setError(t('life.cleanup.error'))
+        setError(t(noAnswer(caught) ? 'lost.save' : 'life.cleanup.error'))
       }
     } finally {
       setBusy(false)

@@ -47,6 +47,7 @@ export function normalizeMe(payload: unknown): Me {
     emailVerifiedAt: typeof payload.emailVerifiedAt === 'string' ? payload.emailVerifiedAt : null,
     ...(typeof payload.accessVersion === 'string' ? { accessVersion: payload.accessVersion } : {}),
     ...(typeof payload.sessionId === 'string' ? { sessionId: payload.sessionId } : {}),
+    ...(typeof payload.notificationLocale === 'string' ? { notificationLocale: payload.notificationLocale } : {}),
   }
 }
 

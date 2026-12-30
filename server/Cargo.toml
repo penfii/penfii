@@ -39,6 +39,8 @@ url = "2"
 unicode-segmentation = "1"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+# One call: core-api asks the kernel never to write its memory to a core dump.
+nix = { version = "0.32", default-features = false, features = ["process"] }
 bytes = "1"
 futures-util = "0.3"
 base64 = "0.22"

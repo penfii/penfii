@@ -179,7 +179,7 @@ export function ColumnMenu({
   name: string
   wipLimit: number | null
   canManage: boolean
-  onSetWip: (limit: number | null) => Promise<boolean>
+  onSetWip: (limit: number | null) => Promise<'saved' | 'lost' | 'failed'>
 }) {
   const { t } = useI18n()
   const { active, setActive } = useWorkflowUi()
@@ -266,7 +266,7 @@ export function ColumnMenu({
 }
 
 /** The WIP limit form. What is typed is kept while the menu closes by itself and comes back; Cancel and a save forget it. */
-function WipForm({ projectId, stateId, name, limit, onSave, onDone }: { projectId: string; stateId: string; name: string; limit: number | null; onSave: (limit: number | null) => Promise<boolean>; onDone: () => void }) {
+function WipForm({ projectId, stateId, name, limit, onSave, onDone }: { projectId: string; stateId: string; name: string; limit: number | null; onSave: (limit: number | null) => Promise<'saved' | 'lost' | 'failed'>; onDone: () => void }) {
   const { t } = useI18n()
   const key = draftKey.wip(projectId, stateId)
   const saved = limit === null ? '' : String(limit)
@@ -287,12 +287,12 @@ function WipForm({ projectId, stateId, name, limit, onSave, onDone }: { projectI
     }
     setBusy(true)
     // The result belongs to this State's edit, whether or not the form is still open when it arrives.
-    const ok = await onSave(value)
+    const result = await onSave(value)
     setBusy(false)
-    if (ok) {
+    if (result === 'saved') {
       writeDraft(key, undefined)
       onDone()
-    } else setError(t('work.wip.error'))
+    } else setError(t(result === 'lost' ? 'lost.save' : 'work.wip.error'))
   }
   return (
     <form className="view-form" onSubmit={(event) => { event.preventDefault(); void save(parsed) }}>
@@ -302,8 +302,8 @@ function WipForm({ projectId, stateId, name, limit, onSave, onDone }: { projectI
         <input type="number" min={1} max={1000} inputMode="numeric" aria-label={t('work.wip.field')} value={draft} onChange={(event) => { setDraft(event.target.value); setError('') }} />
       </label>
       <small className="field-hint">{t('work.wip.help')}</small>
-      {error ? <p className="board-error" role="alert">{error}</p> : null}
       <div className="dialog-actions">
+        {error ? <p className="board-error" role="alert">{error}</p> : null}
         <Button type="button" variant="ghost" disabled={busy} onClick={() => { setDraft(''); void save(null) }}>{t('work.wip.clear')}</Button>
         <Button type="button" variant="ghost" disabled={busy} onClick={() => { writeDraft(key, undefined); onDone() }}>{t('workflow.cancel')}</Button>
         <Button type="submit" disabled={busy}>{t('work.wip.save')}</Button>

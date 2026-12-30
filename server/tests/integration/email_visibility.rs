@@ -167,6 +167,7 @@ impl Seed {
                 "{user_id}" => "marked",
                 "{organization_id}" => "workspace",
                 "{templateId}" => "docTemplate",
+                "{recordId}" => "docRecord",
                 "{key}" => "ticketKey",
                 "{revision_no}" | "{versionNo}" => "one",
                 _ if part.starts_with('{') => "unknown",
@@ -370,6 +371,24 @@ async fn seed(env: &Env) -> (Seed, String) {
         json!({"expectedRevisionNo": 1}),
     )
     .await;
+    // The second save is by another person: what the first one wrote becomes an automatic record.
+    let content = format!("/v1/docs/{doc_id}/content");
+    for (writer, revision) in [(&marked, 1), (&viewer, 2)] {
+        let body = json!({"expectedRevisionNo": revision, "title": "zz doc", "contentMd": format!("zz {revision}")});
+        made(env, writer, "PUT", &content, body).await;
+    }
+    let records = rest(
+        env,
+        "GET",
+        &format!("/v1/docs/{doc_id}/records"),
+        &viewer,
+        None,
+        None,
+    )
+    .await;
+    let record = &records.body["items"][0];
+    assert_eq!(record["writtenBy"], json!(marked_id), "{}", records.body);
+    let record_id = text(record, "id");
     let doc_template = made(
         env,
         owner,
@@ -436,6 +455,7 @@ async fn seed(env: &Env) -> (Seed, String) {
         ("ticket", ticket_id),
         ("ticketKey", text(&ticket, "key")),
         ("doc", doc_id),
+        ("docRecord", record_id),
         ("docTemplate", text(&doc_template, "id")),
         ("ticketTemplate", text(&ticket_template, "id")),
         ("sprint", text(&sprint, "id")),
@@ -570,6 +590,7 @@ async fn another_members_address_is_in_the_lists_of_people_and_nowhere_else(pool
                 "projectId" => "project",
                 "ticketId" => "ticket",
                 "docId" => "doc",
+                "recordId" => "docRecord",
                 "conversationId" | "channelId" => "channel",
                 "messageId" | "rootId" | "threadRootId" => "message",
                 "teamId" => "team",

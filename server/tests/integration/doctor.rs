@@ -123,12 +123,16 @@ impl World {
         let objects = ObjectStore::in_memory();
 
         let sockets = Arc::default();
+        let metrics = Arc::<penfii_core::metrics::Metrics>::default();
+        let turns = Arc::new(penfii_core::fairness::UserGates::new(1));
         let database_full = penfii_http_api::DatabaseFullMark::default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let app_addr = listener.local_addr().unwrap();
         let app = penfii_http_api::router_from(penfii_http_api::RouterConfig {
             open_sockets: Arc::clone(&sockets),
             database_full: database_full.clone(),
+            metrics: Arc::clone(&metrics),
+            turns: Arc::clone(&turns),
             ..penfii_http_api::RouterConfig::new(pool.clone(), common::limits(), false)
         });
         tokio::spawn(async move {
@@ -150,6 +154,8 @@ impl World {
             started_at: chrono::Utc::now(),
             objects: Some(objects.clone()),
             database_full,
+            metrics,
+            turns,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ops_url = format!("http://{}", listener.local_addr().unwrap());
@@ -527,6 +533,93 @@ async fn the_backup_and_files_checks_follow_the_recorded_runs(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_backup_made_by_another_tool_is_reported_by_what_was_recorded(pool: PgPool) {
+    use penfii_core::doctor::{Offsite, record_backup};
+    let world = World::new(pool).await;
+    // `admin-cli` records with the runtime role.
+    let runtime = PgPool::connect(&world.database_url).await.unwrap();
+    sqlx::query("DELETE FROM penfii.operator_records")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let report = world.report().await;
+    assert_eq!(
+        report.check("backup").unwrap().summary,
+        "no backup recorded"
+    );
+
+    record_backup(&runtime, true, true, Offsite::Off)
+        .await
+        .unwrap();
+    let report = world.report().await;
+    assert_eq!(troubled(&report), []);
+    let check = report.check("backup").unwrap();
+    assert_eq!(check.summary, "recent (reported by another tool)");
+    let succeeded = check.values["lastSuccessAt"].clone();
+
+    for (ok, verified, offsite, expected, summary) in [
+        (
+            true,
+            false,
+            Offsite::Off,
+            Status::Warn,
+            "the last backup was not verified",
+        ),
+        (
+            true,
+            true,
+            Offsite::Failed,
+            Status::Warn,
+            "the off-site copy failed",
+        ),
+        (
+            false,
+            false,
+            Offsite::Off,
+            Status::Fail,
+            "the last backup failed",
+        ),
+    ] {
+        record_backup(&runtime, true, true, Offsite::Ok)
+            .await
+            .unwrap();
+        record_backup(&runtime, ok, verified, offsite)
+            .await
+            .unwrap();
+        let report = world.report().await;
+        let check = report.check("backup").unwrap();
+        assert_eq!((check.status, check.summary), (expected, summary));
+        assert!(check.next_action.unwrap().contains("backup-record"));
+    }
+
+    // A failure keeps the time of the last success.
+    record_backup(&runtime, true, true, Offsite::Off)
+        .await
+        .unwrap();
+    let before = world.report().await.check("backup").unwrap().values["lastSuccessAt"].clone();
+    assert_ne!(before, succeeded);
+    record_backup(&runtime, false, false, Offsite::Off)
+        .await
+        .unwrap();
+    let report = world.report().await;
+    assert_eq!(
+        report.check("backup").unwrap().values["lastSuccessAt"],
+        before
+    );
+
+    sqlx::query("UPDATE penfii.operator_records SET ok = true, last_ok_at = now() - interval '48 hours', detail = '{\"class\":\"external\",\"offsite\":\"off\"}'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let report = world.report().await;
+    assert_eq!(
+        report.check("backup").unwrap().summary,
+        "the last backup is old"
+    );
+    runtime.close().await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
 async fn a_database_ahead_of_this_build_fails_the_schema_check_alone(pool: PgPool) {
     let world = World::new(pool).await;
     sqlx::query(
@@ -668,8 +761,10 @@ async fn the_operator_listener_counts_open_sockets_and_the_public_router_has_no_
     let report = world.report().await;
     assert_eq!(report.check("api").unwrap().values["openSockets"], 1);
 
-    let public = reqwest::get(format!("http://{}/status", world.app_addr))
-        .await
-        .unwrap();
-    assert_eq!(public.status().as_u16(), 404);
+    for path in ["status", "metrics"] {
+        let public = reqwest::get(format!("http://{}/{path}", world.app_addr))
+            .await
+            .unwrap();
+        assert_eq!(public.status().as_u16(), 404, "{path}");
+    }
 }

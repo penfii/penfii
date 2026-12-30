@@ -16,9 +16,9 @@ export function PushBar({ fallback, title, backLabel, onBack }: { fallback: stri
     <header className="mobile-bar">
       {/* The name says where it goes and contains the words on the button, so voice control can say them. */}
       <button type="button" className="mobile-back" onClick={back} aria-label={t('mobile.backTo', { name: backLabel })}>
-        <span aria-hidden="true">‹</span> <span className="mobile-back-label">{backLabel}</span>
+        <span aria-hidden="true">‹</span> <span className="mobile-back-label" title={backLabel}>{backLabel}</span>
       </button>
-      <h1>{title}</h1>
+      <h1 title={title}>{title}</h1>
       <span className="mobile-bar-end"><ConnectionPill iconOnly /></span>
     </header>
   )

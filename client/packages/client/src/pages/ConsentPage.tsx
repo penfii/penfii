@@ -10,6 +10,7 @@ import { LocaleToggle, useI18n, CatalogPart } from '../i18n/I18nProvider'
 import type { MessageKey } from '../i18n/messages'
 import { useReauth, useSession } from '../modules/identity'
 import { ConnectSteps } from '../modules/identity/ConnectSteps'
+import { McpPolicyNotices } from '../modules/identity/McpPolicyNotices'
 import { queries } from '../data/queries'
 import {
   chosenScopes,
@@ -351,6 +352,7 @@ function ConsentPageBody() {
           </p>
           {data.loopback ? <p>{t('consent.loopback')}</p> : null}
         </div>
+        <McpPolicyNotices />
         {data.replacesExisting ? <p className="consent-warning" role="note">{t('consent.replaces')}</p> : null}
         {notice === 'reset' ? <p className="consent-notice" role="status">{t('consent.reset')}</p> : null}
         {notice === 'restoredProvider' || notice === 'restoredLogin' ? (

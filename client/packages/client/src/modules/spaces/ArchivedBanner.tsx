@@ -34,7 +34,7 @@ export function ProjectArchivedBanner({ workspaceId, project, canManage }: { wor
     const result = await run('PROJECT', project.id, 'unarchive', stateOf(project))
     setBusy(false)
     if (result.ok) notify({ message: t('life.done.projectUnarchived', { name: project.name }) })
-    else notify({ kind: 'error', message: result.failure === 'forbidden' ? t('life.failed.permission') : t('life.failed.unarchive') })
+    else notify({ kind: 'error', message: result.failure === 'forbidden' ? t('life.failed.permission') : t(result.failure === 'uncertain' ? 'lost.done' : 'life.failed.unarchive') })
   }
   return (
     <section className="life-banner" role="status" aria-label={t('life.badge.archived')}>
@@ -64,7 +64,7 @@ export function ChannelReadOnlyBar({ workspaceId, channel, by, canChange }: { wo
     const result = await run('CHANNEL', channel.id, 'unarchive', stateOf(channel))
     setBusy(false)
     if (result.ok) notify({ message: t('life.done.channelUnarchived', { name: channel.name }) })
-    else notify({ kind: 'error', message: result.failure === 'forbidden' ? t('life.failed.permission') : t('life.failed.unarchive') })
+    else notify({ kind: 'error', message: result.failure === 'forbidden' ? t('life.failed.permission') : t(result.failure === 'uncertain' ? 'lost.done' : 'life.failed.unarchive') })
   }
   return (
     <div className="life-banner is-channel" role="status">

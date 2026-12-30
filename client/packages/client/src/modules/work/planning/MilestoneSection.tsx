@@ -12,14 +12,16 @@ import { ShortMarkdownField } from '../../markdown-editor/ShortField'
 import { shortLength, shortText } from '../../../ui/shortCount'
 import { buildSections, defaultDefinition, emptyFilter } from '../viewModel'
 import { focusFirstOver } from '../../../ui/countedInput'
+import { noAnswer, useRetryKey } from '../../../ui/lostAnswer'
 import { SHORT_NAME_MAX } from '../../../ui/fieldLimits'
 import { useSession } from '../../identity/useSession'
 import { keptEditBase } from '../../../app/keptEdit'
 import { planningScope } from '../../../app/unsent'
-import { SHORT_TEXT_MAX, type Run, useShortWrite, useProjectRows, useRowStateChange, StateRefusals, labelSet, useRetryKey } from './shared'
+import { SHORT_TEXT_MAX, type Run, useShortWrite, useProjectRows, useRowStateChange, StateRefusals, labelSet } from './shared'
 import { PlanningDeleteDialog } from './DeleteDialog'
+import { type Command, createFailure, DialogFailure, useDialogCommand, useDoneAfterAll, useSentItem } from './command'
 
-export function MilestoneSection({ projectId, workspaceId, planning, run }: { projectId: string; workspaceId: string; planning: ProjectPlanning; run: Run }) {
+export function MilestoneSection({ projectId, workspaceId, planning, run, command }: { projectId: string; workspaceId: string; planning: ProjectPlanning; run: Run; command: Command }) {
   const { t } = useI18n()
   const manage = planning.canManage
   const [creating, setCreating] = useState(false)
@@ -28,8 +30,8 @@ export function MilestoneSection({ projectId, workspaceId, planning, run }: { pr
     <div className="planning-body">
       {/* Made the way a Sprint is made: a button at the top that opens a dialog (PR-12). */}
       {manage ? <div className="planning-head-actions"><Button type="button" onClick={() => setCreating(true)}>{t('planning.milestone.new')}</Button></div> : null}
-      {creating ? <MilestoneCreateDialog projectId={projectId} run={run} onDone={() => setCreating(false)} /> : null}
-      {removing ? <PlanningDeleteDialog kind="milestones" item={removing} targets={planning.milestones.filter((item) => item.state === 'OPEN')} run={run} onDone={() => setRemoving(null)} /> : null}
+      {creating ? <MilestoneCreateDialog projectId={projectId} planning={planning} command={command} onDone={() => setCreating(false)} /> : null}
+      {removing ? <PlanningDeleteDialog kind="milestones" item={removing} gone={!planning.milestones.some((item) => item.id === removing.id)} manage={manage} targets={planning.milestones.filter((item) => item.state === 'OPEN')} command={command} onDone={() => setRemoving(null)} /> : null}
       {planning.milestones.length === 0 ? <p className="hint" data-empty="milestones">{t(manage ? 'planning.milestone.empty' : 'planning.milestone.emptyReadOnly')}</p> : null}
       {planning.milestones.map((milestone) => (
         <MilestoneCard key={milestone.id} milestone={milestone} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} onRemove={() => setRemoving(milestone)} />
@@ -39,23 +41,25 @@ export function MilestoneSection({ projectId, workspaceId, planning, run }: { pr
   )
 }
 
-function MilestoneCreateDialog({ projectId, run, onDone }: { projectId: string; run: Run; onDone: () => void }) {
+function MilestoneCreateDialog({ projectId, planning, command, onDone }: { projectId: string; planning: ProjectPlanning; command: Command; onDone: () => void }) {
   const { t } = useI18n()
   const [name, setName] = useState('')
   const [target, setTarget] = useState('')
   const [description, setDescription] = useState('')
-  const [busy, setBusy] = useState(false)
-  const keyFor = useRetryKey()
+  const { keyFor } = useRetryKey()
+  const asked = useDialogCommand(command, t('planning.milestone.new'), onDone)
+  const { send, busy, refused } = asked
+  const body = { name: name.trim(), ...(shortText(description) ? { description: shortText(description) } : {}), targetOn: target || null }
+  const sent = useSentItem(planning.milestones, body, (item, was) => item.name === was.name && item.targetOn === was.targetOn && (item.description ?? '') === (was.description ?? ''))
+  useDoneAfterAll(asked.lost && sent.made, t('planning.done.created', { name: body.name }), onDone)
+  const off = busy || refused || !planning.canManage
 
   async function create(event: FormEvent) {
     event.preventDefault()
     if (focusFirstOver(event.currentTarget)) return
-    if (!name.trim() || busy || shortLength(description) > SHORT_TEXT_MAX) return
-    setBusy(true)
-    const body = { name: name.trim(), ...(shortText(description) ? { description: shortText(description) } : {}), targetOn: target || null }
-    const ok = await run(() => api.createMilestone(projectId, body, keyFor(body)))
-    setBusy(false)
-    if (ok) onDone()
+    if (!name.trim() || off || shortLength(description) > SHORT_TEXT_MAX) return
+    sent.note()
+    if (await send(() => api.createMilestone(projectId, body, keyFor(body)))) asked.close()
   }
   return (
     <TypedDialog open title={t('planning.milestone.new')} onClose={onDone}>
@@ -67,8 +71,9 @@ function MilestoneCreateDialog({ projectId, run, onDone }: { projectId: string; 
         </div>
         <label className="field planning-target"><span>{t('planning.milestone.target')}</span><input type="date" value={target} onChange={(event) => setTarget(event.target.value)} /></label>
         <div className="dialog-actions">
+          <DialogFailure text={planning.canManage ? createFailure(t, asked, sent) : t('planning.error.refused')} />
           <Button type="button" variant="secondary" onClick={onDone}>{t('view.cancel')}</Button>
-          <Button type="submit" disabled={!name.trim() || busy}>{t('planning.milestone.create')}</Button>
+          <Button type="submit" disabled={!name.trim() || off}>{t('planning.milestone.create')}</Button>
         </div>
       </form>
     </TypedDialog>
@@ -133,7 +138,7 @@ function MilestoneCard({ milestone, projectId, workspaceId, manage, run, onRemov
         reread={async () => { const latest = (await writes.planning()).milestones.find((item) => item.id === milestone.id)!; return { value: latest.description, version: latest.version } }}
         kept={{ base: keptBase, part: 'description' }}
         unsent={{ scope: planningScope(projectId, milestone.id), part: 'description' }}
-        errorText={() => t('planning.milestone.descriptionFailed')}
+        errorText={(cause) => t(noAnswer(cause) ? 'lost.save' : 'planning.milestone.descriptionFailed')}
       />
       {manage ? (
         <div className="planning-actions">

@@ -85,7 +85,9 @@ async fn check_content_files_in(
     if let Some(page) = page_id {
         let attached: std::collections::HashSet<Uuid> = sqlx::query_scalar(
             "SELECT file_id FROM penfii.doc_page_files WHERE page_id=$1
-             UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1",
+             UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1
+             UNION SELECT f.file_id FROM penfii.doc_record_files f
+                   JOIN penfii.live_doc_records r ON r.id = f.record_id WHERE r.page_id=$1",
         )
         .bind(page)
         .fetch_all(conn)
@@ -284,6 +286,7 @@ pub async fn create_once(
         }
     }
     replace_references(&mut tx, id, &found, None).await?;
+    super::records::started(&mut tx, id).await?;
     events::emit(
         &mut tx,
         emit_doc(

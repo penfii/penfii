@@ -46,6 +46,8 @@ export type MarkdownViewProps = {
   renderLink?: (href: string, children: ReactNode) => ReactNode | undefined
   /** Person names the caller already knows, by id, for the default resolver. */
   names?: Readonly<Record<string, string>>
+  /** Further steps on the drawn tree (a comparison marks the changed words, PFI-347). */
+  rehypeExtra?: PluggableList
 }
 
 function textOf(node: ReactNode): string {
@@ -108,7 +110,7 @@ function MdInput({ checked, type }: ComponentProps<'input'>) {
 
 const COMPONENTS: Components = { a: MdLink, img: MdImage, pre: MdPre, table: MdTable, input: MdInput }
 
-export function MarkdownView({ source, context, density = 'comfortable', headingIdPrefix: givenPrefix, resolveRef, resolveFile, onRefsFound, onOpenRef, onHeadings, renderLink, names }: MarkdownViewProps) {
+export function MarkdownView({ source, context, density = 'comfortable', headingIdPrefix: givenPrefix, resolveRef, resolveFile, onRefsFound, onOpenRef, onHeadings, renderLink, names, rehypeExtra }: MarkdownViewProps) {
   // A message or comment shares its page with many others: without a prefix of its own its heading ids are unique per instance.
   const { t } = useI18n()
   const instance = useId()
@@ -158,7 +160,7 @@ export function MarkdownView({ source, context, density = 'comfortable', heading
   return (
     <div className="md-body" data-context={context} data-density={density}>
       <RenderContext.Provider value={inputs}>
-        <ReactMarkdown remarkPlugins={plugins} rehypePlugins={REHYPE} components={COMPONENTS} urlTransform={safeUrl}>{source}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={plugins} rehypePlugins={rehypeExtra ? [...REHYPE, ...rehypeExtra] : REHYPE} components={COMPONENTS} urlTransform={safeUrl}>{source}</ReactMarkdown>
       </RenderContext.Provider>
     </div>
   )

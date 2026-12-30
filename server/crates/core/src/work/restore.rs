@@ -1,12 +1,14 @@
 //! Restoring a Ticket to an earlier revision.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use penfii_contracts::{Ticket, TicketEstimate, TicketSchedule};
+use penfii_contracts::{
+    RestoreOutcome, RestoredTicket, SkippedField, Ticket, TicketEstimate, TicketSchedule,
+};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::changes::{record_change, save_snapshot, snapshot_value, status_names};
+use super::changes::{history_row, record_change, save_snapshot, snapshot_value, status_names};
 use super::tickets::{
     check_description_attachments, project_ticket, replace_labels, title_is_valid,
 };
@@ -285,7 +287,7 @@ pub async fn restore_ticket(
     expected_revision: i64,
     input: RestoreInput,
     idem: &str,
-) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
+) -> Result<(RestoredTicket, Option<ChangeNotice>), CoreError> {
     let mut fields = input.fields.clone();
     fields.sort();
     fields.dedup();
@@ -312,7 +314,7 @@ pub async fn restore_ticket(
     require_ticket_editor(&mut tx, old.project_id, old.channel_id, actor_id).await?;
     attach_labels(&mut tx, &mut old).await?;
     let body = json!({"ticketId":ticket_id,"expectedRevision":expected_revision,"sourceRevision":input.source_revision,"fields":fields});
-    if let Some(mut replay) = platform::replay::<Ticket>(
+    if let Some(mut replay) = platform::replay::<RestoredTicket>(
         &mut tx,
         old.workspace_id,
         actor_id,
@@ -322,7 +324,7 @@ pub async fn restore_ticket(
     )
     .await?
     {
-        project_ticket(&mut tx, actor_id, &mut replay).await?;
+        project_ticket(&mut tx, actor_id, &mut replay.ticket).await?;
         tx.commit().await?;
         return Ok((replay, None));
     }
@@ -334,14 +336,16 @@ pub async fn restore_ticket(
             old.revision_no,
         ));
     }
+    let source_revision = history_row(&mut tx, ticket_id, input.source_revision)
+        .await?
+        .ok_or(CoreError::NotFound)?;
     let source: Value = sqlx::query_scalar(
         "SELECT snapshot FROM penfii.ticket_revisions WHERE ticket_id=$1 AND revision_no=$2",
     )
     .bind(ticket_id)
-    .bind(input.source_revision)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(CoreError::NotFound)?;
+    .bind(source_revision)
+    .fetch_one(&mut *tx)
+    .await?;
     let names = status_names(&mut tx, old.project_id).await?;
     let current_snapshot = snapshot_value(&mut tx, &old).await?;
     let changed: Vec<String> = work_history::diff(
@@ -354,10 +358,15 @@ pub async fn restore_ticket(
     .collect();
     if changed.is_empty() {
         attach_derived(&mut tx, &mut old, actor_id).await?;
-        platform::finish(&mut tx, old.workspace_id, actor_id, idem, 200, &old).await?;
-        project_ticket(&mut tx, actor_id, &mut old).await?;
+        let workspace = old.workspace_id;
+        let mut answer = RestoredTicket {
+            ticket: old,
+            restore: Some(RestoreOutcome::default()),
+        };
+        platform::finish(&mut tx, workspace, actor_id, idem, 200, &answer).await?;
+        project_ticket(&mut tx, actor_id, &mut answer.ticket).await?;
         tx.commit().await?;
-        return Ok((old, None));
+        return Ok((answer, None));
     }
     let mut blocked = Vec::new();
     // An estimate written in another unit than the Project's now is skipped on its own and the
@@ -420,7 +429,7 @@ pub async fn restore_ticket(
     if has("schedule") {
         plan_fields::write_schedule(&mut tx, ticket_id, schedule.as_ref()).await?;
     }
-    let mut updated = live_ticket(&mut tx, ticket_id, actor_id).await?;
+    let updated = live_ticket(&mut tx, ticket_id, actor_id).await?;
     let command_id = Uuid::new_v4();
     let metadata = json!({"selected":fields,"applied":changed,"skipped":skipped});
     save_snapshot(
@@ -428,7 +437,7 @@ pub async fn restore_ticket(
         &updated,
         actor_id,
         command_id,
-        Some((input.source_revision, metadata)),
+        Some((source_revision, metadata)),
     )
     .await?;
     let (seq, _) = record_change(
@@ -437,14 +446,28 @@ pub async fn restore_ticket(
         actor_id,
         command_id,
         "ticket.restored",
-        json!({"ticketId":ticket_id,"revisionNo":updated.revision_no,"sourceRevision":input.source_revision,"fields":changed,"skipped":skipped}),
+        json!({"ticketId":ticket_id,"revisionNo":updated.revision_no,"sourceRevision":source_revision,"fields":changed,"skipped":skipped}),
     )
     .await?;
-    platform::finish(&mut tx, old.workspace_id, actor_id, idem, 200, &updated).await?;
-    project_ticket(&mut tx, actor_id, &mut updated).await?;
+    let outcome = RestoreOutcome {
+        skipped: skipped
+            .iter()
+            .map(|entry| SkippedField {
+                field: entry["field"].as_str().unwrap_or_default().to_owned(),
+                reason: entry["reason"].as_str().unwrap_or_default().to_owned(),
+            })
+            .collect(),
+        applied: changed,
+    };
+    let mut answer = RestoredTicket {
+        ticket: updated,
+        restore: Some(outcome),
+    };
+    platform::finish(&mut tx, old.workspace_id, actor_id, idem, 200, &answer).await?;
+    project_ticket(&mut tx, actor_id, &mut answer.ticket).await?;
     tx.commit().await?;
     Ok((
-        updated,
+        answer,
         Some(ChangeNotice::Ticket {
             project_id: old.project_id,
             change_seq: seq,
@@ -452,6 +475,7 @@ pub async fn restore_ticket(
             ticket_revision_no: expected_revision + 1,
             change_kind: "ticket.restored".into(),
             write_id: None,
+            shown_in: Default::default(),
         }),
     ))
 }

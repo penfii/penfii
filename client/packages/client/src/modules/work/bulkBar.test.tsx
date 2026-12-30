@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 import type { WorkTicket } from './viewModel'
 
 const api = vi.hoisted(() => ({ bulkTickets: vi.fn() }))
@@ -57,8 +58,16 @@ describe('Bulk bar', () => {
     expect(apply.disabled).toBe(false)
   })
 
+  it('does not say it failed when no answer came', async () => {
+    api.bulkTickets.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    mount(() => undefined)
+    choose('No priority')
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByText(/we do not know whether it was done/)).toBeTruthy()
+  })
+
   it('says so when the request fails, and clears that on the next try', async () => {
-    api.bulkTickets.mockRejectedValueOnce(new Error('offline'))
+    api.bulkTickets.mockRejectedValueOnce(new ApiError(403, 'forbidden', 'x'))
     mount(() => undefined)
     choose('No priority')
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))

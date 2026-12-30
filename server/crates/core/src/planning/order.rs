@@ -45,10 +45,7 @@ pub(crate) async fn lock_project(
     conn: &mut PgConnection,
     project_id: Uuid,
 ) -> Result<(), CoreError> {
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(penfii.project_state_key($1))")
-        .bind(project_id)
-        .execute(&mut *conn)
-        .await?;
+    crate::locks::project_shared(&mut *conn, project_id).await?;
     sqlx::query("SELECT id FROM penfii.projects WHERE id=$1 FOR NO KEY UPDATE")
         .bind(project_id)
         .fetch_one(&mut *conn)

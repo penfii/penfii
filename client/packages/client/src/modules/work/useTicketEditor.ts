@@ -6,10 +6,12 @@ import { api } from '../../api'
 import { queryKeys } from '../../data/queryKeys'
 import { isAccessRefusal } from '../../ui/accessRefusal'
 import { refreshTicket } from './refresh'
+import { refreshTicketCard } from './boardCards'
 import { errorCode, errorDetails } from './ticketModel'
 import { hasRestricted } from '../markdown-editor/restricted'
 import type { TransitionRunner } from './transition'
 import { isOfflineRefusal, useClearWhenOnline } from '../../app/offlineWrites'
+import { noAnswer } from '../../ui/lostAnswer'
 
 export type TicketPatch = {
   title?: string
@@ -38,7 +40,7 @@ function accessFailure(code: string): EditFailure | null {
 
 export type TicketConflict = { patch: TicketPatch; latest: Ticket; again: boolean }
 
-export type EditFailure = 'save' | 'accessEnded' | 'notEditable' | 'invalidValue' | 'unfinished' | 'notAllowed' | 'move' | 'moveConflict' | 'blocked' | 'blockedCanceled' | 'parentArchived' | 'transitionNotAllowed' | 'transitionForbidden' | 'transitionInvalid' | 'transitionValidation'
+export type EditFailure = 'save' | 'lost' | 'accessEnded' | 'notEditable' | 'invalidValue' | 'unfinished' | 'notAllowed' | 'move' | 'moveConflict' | 'blocked' | 'blockedCanceled' | 'parentArchived' | 'transitionNotAllowed' | 'transitionForbidden' | 'transitionInvalid' | 'transitionValidation'
 
 /**
  * Edits one Ticket against the revision the person read. A stale revision never overwrites:
@@ -65,7 +67,7 @@ export function useTicketEditor(ticket: Ticket | undefined, runTransition?: Tran
       queryClient.setQueryData(queryKeys.ticket(updated.id), previous?.origin && !updated.origin ? { ...updated, origin: previous.origin } : updated)
       // The lists are read in the background: the controls are free as soon as the server has answered. What is read now
       // is also what lets the feed's echo of this write be left alone (ownWrites.ts).
-      void refreshTicket(queryClient, updated.id, updated.projectId)
+      void refreshTicketCard(queryClient, updated.id, updated.projectId)
     },
     [queryClient],
   )
@@ -107,7 +109,7 @@ export function useTicketEditor(ticket: Ticket | undefined, runTransition?: Tran
           // The value was understood and the data does not allow it; the person fixes the value.
           fail('invalidValue')
         } else {
-          fail('save', cause)
+          fail(noAnswer(cause) ? 'lost' : 'save', cause)
         }
         return false
       } finally {
@@ -159,7 +161,7 @@ export function useTicketEditor(ticket: Ticket | undefined, runTransition?: Tran
           : code === 'transition_selection_invalid' ? 'transitionInvalid'
           : code === 'transition_validation_failed' ? 'transitionValidation'
           : code === 'parent_archived' ? 'parentArchived'
-          : 'move',
+          : noAnswer(cause) ? 'lost' : 'move',
           cause,
         )
         void refreshTicket(queryClient, ticket.id, ticket.projectId)
@@ -181,7 +183,7 @@ export function useTicketEditor(ticket: Ticket | undefined, runTransition?: Tran
         store(await action())
         return true
       } catch (cause) {
-        fail(accessFailure(errorCode(cause)) ?? 'save', cause)
+        fail(accessFailure(errorCode(cause)) ?? (noAnswer(cause) ? 'lost' : 'save'), cause)
         void refreshTicket(queryClient, ticket.id, ticket.projectId)
         return false
       } finally {

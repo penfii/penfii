@@ -15,7 +15,7 @@ import type { useDocMoved } from './useDocMoved'
  * where the page is now, the draft kept in this browser, and the state of the page (untitled, in the trash, read only).
  */
 export function DocBanners({
-  data, workspaceId, docId, viewer, scopeProjectId, notice, restoreFlow, purgeFlow, session, conflict, moved,
+  data, workspaceId, docId, viewer, scopeProjectId, notice, restoreFlow, purgeFlow, session, conflict, moved, closedBy,
 }: {
   data: DocPage
   workspaceId: string
@@ -28,6 +28,8 @@ export function DocBanners({
   session: ReturnType<typeof useDocEditSession>
   conflict: ReturnType<typeof useDocConflict>
   moved: ReturnType<typeof useDocMoved>
+  /** Why the page's Project takes no writes, when it takes none. */
+  closedBy: 'archived' | 'trashed' | null
 }) {
   const editing = session.editing !== null
   const { problem, setProblem, draft, dirty, draftUnavailable, beginEdit, draftTick, setDraftTick, stored } = session
@@ -96,7 +98,7 @@ export function DocBanners({
       {!data.title.trim() && !editing ? <p className="doc-banner is-warning" role="status">{t('docs.untitled.notice')}</p> : null}
       {trash ? (
         <TrashBanner page={data} trash={trash} busy={restoreFlow.busy} onRestore={() => restoreFlow.restore({ id: data.id, title: data.title, projectId: data.projectId })} onPurge={() => purgeFlow.purge({ id: data.id, title: data.title })} />
-      ) : !canEdit ? <p className="doc-banner">{t('docs.readOnly')}</p> : null}
+      ) : !canEdit ? <p className="doc-banner">{t(closedBy === 'trashed' ? 'docs.readOnly.projectTrashed' : closedBy === 'archived' ? 'docs.readOnly.projectArchived' : 'docs.readOnly')}</p> : null}
       {/* Trashed, or the right to edit gone, while something was unsaved: it is out of sight here, not lost. */}
       {!canEdit && (localDraft || dirty) ? <p className="doc-banner is-warning" role="status">{t('docs.edit.draftWaits')}</p> : null}
     </>

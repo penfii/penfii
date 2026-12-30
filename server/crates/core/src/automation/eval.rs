@@ -727,4 +727,258 @@ mod tests {
         ));
         assert!(!plain(json!({"field": "dueOn", "operator": "overdue"}), &t));
     }
+
+    // PFI-341: every kind a rule can be written with is evaluated here, and each must both hold and not hold. The lists
+    // are walked through exhaustive matches, so a new kind does not compile, or fails, until it has its case.
+    use super::super::definition::operators;
+
+    fn next_type(t: FieldType) -> Option<FieldType> {
+        match t {
+            FieldType::Text => Some(FieldType::Enum),
+            FieldType::Enum => Some(FieldType::Ref),
+            FieldType::Ref => Some(FieldType::User),
+            FieldType::User => Some(FieldType::UserSet),
+            FieldType::UserSet => Some(FieldType::Set),
+            FieldType::Set => Some(FieldType::Date),
+            FieldType::Date => Some(FieldType::Number),
+            FieldType::Number => None,
+        }
+    }
+
+    /// The value compared with, the field's (before, after) for which the condition holds, and those for which not.
+    type Case = (Value, (Value, Value), (Value, Value));
+
+    /// Today is 2026-12-09 (`run`).
+    fn case(t: FieldType, operator: &str) -> Case {
+        let now = |yes: Value, no: Value| ((yes.clone(), yes), (no.clone(), no));
+        let change = |yes: (Value, Value), no: (Value, Value)| (yes, no);
+        let (rhs, (holds, fails)) = match (t, operator) {
+            (_, "isEmpty") => (Value::Null, now(Value::Null, json!("x"))),
+            (_, "isNotEmpty") => (Value::Null, now(json!("x"), Value::Null)),
+            (_, "changed") => (
+                Value::Null,
+                change((json!("a"), json!("b")), (json!("a"), json!("a"))),
+            ),
+            (_, "changedFrom") => (
+                json!("a"),
+                change((json!("a"), json!("b")), (json!("b"), json!("a"))),
+            ),
+            (_, "changedTo") => (
+                json!("b"),
+                change((json!("a"), json!("b")), (json!("b"), json!("a"))),
+            ),
+            (FieldType::Text, "equals") => (json!("abc"), now(json!("abc"), json!("abcd"))),
+            (FieldType::Text, "notEquals") => (json!("abc"), now(json!("abcd"), json!("abc"))),
+            (FieldType::Text, "contains") => (json!("abc"), now(json!("The ABC"), json!("ab"))),
+            (FieldType::Text, "notContains") => (json!("abc"), now(json!("ab"), json!("The ABC"))),
+            (FieldType::Text, "startsWith") => (json!("abc"), now(json!("ABCdef"), json!("xabc"))),
+            (_, "is") => (json!("a"), now(json!("a"), json!("b"))),
+            (_, "isNot") => (json!("a"), now(json!("b"), json!("a"))),
+            (_, "in") => (json!(["a", "b"]), now(json!("b"), json!("c"))),
+            (_, "notIn") => (json!(["a", "b"]), now(json!("c"), json!("b"))),
+            (FieldType::Set | FieldType::UserSet, "hasAny") => {
+                (json!(["a", "b"]), now(json!(["b"]), json!(["c"])))
+            }
+            (FieldType::Set | FieldType::UserSet, "hasAll") => {
+                (json!(["a", "b"]), now(json!(["a", "b", "c"]), json!(["a"])))
+            }
+            (FieldType::Set | FieldType::UserSet, "hasNone") => {
+                (json!(["a", "b"]), now(json!(["c"]), json!(["a", "c"])))
+            }
+            (FieldType::Date, "before") => (
+                json!("2026-12-09"),
+                now(json!("2026-12-08"), json!("2026-12-09")),
+            ),
+            (FieldType::Date, "after") => (
+                json!("2026-12-09"),
+                now(json!("2026-12-10"), json!("2026-12-09")),
+            ),
+            (FieldType::Date, "on") => (
+                json!("2026-12-09"),
+                now(json!("2026-12-09"), json!("2026-12-10")),
+            ),
+            (FieldType::Date, "withinDays") => {
+                (json!(2), now(json!("2026-12-11"), json!("2026-12-12")))
+            }
+            (FieldType::Date, "lastDays") => {
+                (json!(2), now(json!("2026-12-07"), json!("2026-12-06")))
+            }
+            (FieldType::Date, "overdue") => {
+                (Value::Null, now(json!("2026-12-08"), json!("2026-12-09")))
+            }
+            (FieldType::Number, "eq") => (json!(3), now(json!(3), json!(4))),
+            (FieldType::Number, "ne") => (json!(3), now(json!(4), json!(3))),
+            (FieldType::Number, "gt") => (json!(3), now(json!(4), json!(3))),
+            (FieldType::Number, "gte") => (json!(3), now(json!(3), json!(2))),
+            (FieldType::Number, "lt") => (json!(3), now(json!(2), json!(3))),
+            (FieldType::Number, "lte") => (json!(3), now(json!(3), json!(4))),
+            (_, other) => {
+                panic!("no case for the operator {other}: add one that holds and one that does not")
+            }
+        };
+        (rhs, holds, fails)
+    }
+
+    #[test]
+    fn every_operator_of_every_field_type_holds_and_does_not() {
+        let mut t = Some(FieldType::Text);
+        while let Some(kind) = t {
+            let field = match kind {
+                FieldType::Text => "title",
+                FieldType::Enum => "priority",
+                FieldType::Ref => "status",
+                FieldType::User => "assignee",
+                FieldType::UserSet => "watchers",
+                FieldType::Set => "labels",
+                FieldType::Date => "dueOn",
+                FieldType::Number => "estimate",
+            };
+            for operator in operators(kind) {
+                let (rhs, holds, fails) = case(kind, operator);
+                let mut leaf = json!({"field": field, "operator": operator});
+                if !rhs.is_null() {
+                    leaf["value"] = rhs;
+                }
+                // No event records the watchers' values, so their change never holds (reported with PFI-341).
+                let recorded = kind != FieldType::UserSet || *operator != "changed";
+                for ((before, after), expected) in [(holds, recorded), (fails, false)] {
+                    let (before, after) =
+                        (view(json!({field: before})), view(json!({field: after})));
+                    let found = run(
+                        leaf.clone(),
+                        &after,
+                        Some(&before),
+                        Some(&after),
+                        &HashMap::new(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        found, expected,
+                        "{field} {operator}: {before:?} -> {after:?}"
+                    );
+                }
+            }
+            t = next_type(kind);
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_requester_is_seen() {
+        let (before, after) = (
+            view(json!({"requester": "u1"})),
+            view(json!({"requester": "u2"})),
+        );
+        for (operator, value) in [
+            ("changed", None),
+            ("changedFrom", Some("u1")),
+            ("changedTo", Some("u2")),
+        ] {
+            let leaf = json!({"field": "requester", "operator": operator, "value": value});
+            assert!(
+                run(leaf, &after, Some(&before), Some(&after), &HashMap::new()).unwrap(),
+                "{operator}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_form_group_source_and_quantifier_holds_and_does_not() {
+        let high = json!({"field": "priority", "operator": "is", "value": "HIGH"});
+        let low = json!({"field": "priority", "operator": "is", "value": "LOW"});
+        let now = view(json!({"priority": "HIGH"}));
+        let before = view(json!({"priority": "LOW"}));
+        let judge = |c: Value, sets: &HashMap<Context, ContextSet>| {
+            run(c, &now, Some(&before), Some(&now), sets).unwrap()
+        };
+        let none = HashMap::new();
+
+        let mut form = Some(cond(high.clone()));
+        while let Some(kind) = form {
+            let (holds, fails, next) = match kind {
+                Condition::Leaf(_) => (high.clone(), low.clone(), Some(cond(json!({"not": high})))),
+                Condition::Not(_) => (
+                    json!({"not": low}),
+                    json!({"not": high}),
+                    Some(cond(json!({"op": "all", "children": []}))),
+                ),
+                Condition::Group(_) => (
+                    json!({"op": "all", "children": [high]}),
+                    json!({"op": "all", "children": [low]}),
+                    None,
+                ),
+            };
+            assert!(judge(holds.clone(), &none), "{holds}");
+            assert!(!judge(fails.clone(), &none), "{fails}");
+            form = next;
+        }
+
+        let mut group = Some(GroupOp::All);
+        while let Some(op) = group {
+            let (name, holds, fails, next) = match op {
+                GroupOp::All => ("all", [&high, &high], [&high, &low], Some(GroupOp::Any)),
+                GroupOp::Any => ("any", [&low, &high], [&low, &low], Some(GroupOp::None)),
+                GroupOp::None => ("none", [&low, &low], [&low, &high], None),
+            };
+            assert!(
+                judge(json!({"op": name, "children": holds}), &none),
+                "{name}"
+            );
+            assert!(
+                !judge(json!({"op": name, "children": fails}), &none),
+                "{name}"
+            );
+            group = next;
+        }
+
+        let mut source = Some(Source::After);
+        while let Some(side) = source {
+            let (name, value, next) = match side {
+                Source::After => ("AFTER", "HIGH", Some(Source::Before)),
+                Source::Before => ("BEFORE", "LOW", None),
+            };
+            let other = if value == "HIGH" { "LOW" } else { "HIGH" };
+            for (compared, expected) in [(value, true), (other, false)] {
+                let leaf = json!({"source": name, "field": "priority", "operator": "is", "value": compared});
+                assert_eq!(judge(leaf, &none), expected, "{name} {compared}");
+            }
+            source = next;
+        }
+
+        let mut quantifier = Some(Quantifier::Any);
+        while let Some(how) = quantifier {
+            let (name, holds, fails, next) = match how {
+                Quantifier::Any => (
+                    "ANY",
+                    vec!["LOW", "HIGH"],
+                    vec!["LOW"],
+                    Some(Quantifier::All),
+                ),
+                Quantifier::All => (
+                    "ALL",
+                    vec!["HIGH", "HIGH"],
+                    vec!["LOW", "HIGH"],
+                    Some(Quantifier::None),
+                ),
+                Quantifier::None => ("NONE", vec!["LOW"], vec!["LOW", "HIGH"], None),
+            };
+            for (priorities, expected) in [(holds, true), (fails, false)] {
+                let items = priorities
+                    .iter()
+                    .map(|p| view(json!({"priority": p})))
+                    .collect();
+                let sets = [(
+                    Context::Children,
+                    ContextSet {
+                        items,
+                        hidden: 0,
+                        truncated: false,
+                    },
+                )]
+                .into();
+                let leaf = json!({"context": "CHILDREN", "quantifier": name, "field": "priority", "operator": "is", "value": "HIGH"});
+                assert_eq!(judge(leaf, &sets), expected, "{name} {priorities:?}");
+            }
+            quantifier = next;
+        }
+    }
 }

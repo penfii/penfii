@@ -22,6 +22,9 @@ import type { Reapplied } from '../markdown-editor/restrictedMerge'
 import { markdownFits } from '../work/ticketModel'
 import { useKeepRowFocus } from '../work/useKeepRowFocus'
 import { readOnlyRefusal } from '../spaces/lifecycle'
+import { lifecycleMessageKey } from '../../ui/errorText'
+import type { MessageKey } from '../../i18n/messages'
+import { ArchivedDraft } from './ArchivedDraft'
 import { DocMarkdown } from './DocMarkdown'
 import { useDocProviders } from './markdownProviders'
 import { focusEditButton } from '../comments/CommentEditBox'
@@ -32,6 +35,7 @@ import { useFileUploads } from '../files/useFileUploads'
 import { LinkedComment } from '../comments/LinkedComment'
 import { PersonAvatar } from '../people/faces'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer, useRetryKey } from '../../ui/lostAnswer'
 
 /**
  * Comments of a page (`doc_comments`). They are a flat list with no anchor in the text. Anyone who can
@@ -48,6 +52,7 @@ export function DocComments({
   refreshTick,
   onMakeTicket,
   projectArchived = false,
+  projectTrashed = false,
 }: {
   workspaceId: string
   docId: string
@@ -60,6 +65,8 @@ export function DocComments({
   onMakeTicket?: (comment: DocComment) => void | Promise<void>
   /** The page's Project is archived: nothing is saved there, so an edit that was kept is only shown. */
   projectArchived?: boolean
+  /** With `projectArchived`: the Project is in the trash, which is the reason given. */
+  projectTrashed?: boolean
 }) {
   const { t, locale, num } = useI18n()
   const queryClient = useQueryClient()
@@ -70,30 +77,32 @@ export function DocComments({
   // SI-12/M52: what is typed outlives a reload, a closed tab and the end of the session.
   const [draft, setDraft, clearDraft] = useKeptDraft(commentDraftBase(userId, 'doc', docId))
   const composerRef = useRef<MarkdownEditorHandle>(null)
-  const [failed, setFailed] = useState<false | 'error' | 'archived'>(false)
+  const [failed, setFailed] = useState<false | MessageKey>(false)
   // The line about an archived Project goes with the archiving.
-  useEffect(() => { if (!projectArchived) setFailed((now) => (now === 'archived' ? false : now)) }, [projectArchived])
+  useEffect(() => { if (!projectArchived) setFailed((now) => (now === 'life.refused.project' ? false : now)) }, [projectArchived])
   // Edit and Delete are taken away when the Project is archived; the keyboard stays on their comment.
   useKeepRowFocus('[data-comment-id]')
-  /** A write the Project's archiving refused: said so, and the Project list is read again so that the actions follow. */
-  function refused(cause: unknown) {
+  /** A write the Project's archiving (or its move to the trash) refused: said so, and the Project list is read again so that the actions follow. */
+  function refused(cause: unknown, lost: MessageKey) {
     const archived = readOnlyRefusal(cause) === 'project'
-    setFailed(archived ? 'archived' : 'error')
+    setFailed(lifecycleMessageKey(cause) ?? (noAnswer(cause) ? lost : 'docs.comments.error'))
     if (archived) void queryClient.invalidateQueries({ queryKey: queries.space(workspaceId).queryKey })
   }
   const [posting, setPosting] = useState(false)
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy: posting })
   const blank = draft.trim() === ''
   const postingNow = useRef(false)
+  const { keyFor, forget } = useRetryKey()
   const post = useMutation({
-    mutationFn: () => api.createDocComment(docId, draft, readyIds),
+    mutationFn: () => api.createDocComment(docId, draft, readyIds, keyFor({ draft, readyIds })),
     onSuccess: async () => {
+      forget()
       clearDraft()
       settle()
       await refresh()
     },
     // The text stays in the box for another try.
-    onError: (cause) => refused(cause),
+    onError: (cause) => refused(cause, 'lost.again'),
     onSettled: () => { postingNow.current = false },
   })
   const busy = post.isPending
@@ -161,7 +170,7 @@ export function DocComments({
       if (readOnlyRefusal(error) === null && isApiError(error) && (error.status === 409 || error.code === 'restricted_token_invalid')) {
         // The text stays as written, hidden references included; the Editor offers the choice (M63).
         setEditing({ ...editing, conflict: 1 })
-      } else refused(error)
+      } else refused(error, 'lost.save')
       return false
     } finally {
       savingNow.current = false
@@ -174,7 +183,7 @@ export function DocComments({
     if (!editing) return null
     const previousUpdatedAt = comments.dataUpdatedAt
     const fresh = await comments.refetch({ cancelRefetch: false })
-    if (!hasFreshQueryResult(fresh, previousUpdatedAt) || !fresh.isSuccess) { setFailed('error'); return null }
+    if (!hasFreshQueryResult(fresh, previousUpdatedAt) || !fresh.isSuccess) { setFailed('docs.comments.error'); return null }
     const comment = fresh.data.items.find((item) => item.id === editing.id)
     if (!comment) { setEditing(null); return null }
     const merged = reapply ? shortConflict.reapply(editing.initial, editing.draft, comment.bodyMd) : null
@@ -192,7 +201,7 @@ export function DocComments({
       await api.deleteDocComment(docId, commentId)
       await refresh()
     } catch (cause) {
-      refused(cause)
+      refused(cause, 'lost.done')
     } finally {
       setRemoving(null)
     }
@@ -260,6 +269,14 @@ export function DocComments({
           ))}
         </ol>
       ) : null}
+      {/* Nothing is posted in an archived Project: no box, and what was being written is kept to be copied (PFI-299). */}
+      {projectArchived ? (
+        <>
+          <p className="board-note" role="note">{t(projectTrashed ? 'docs.comments.trashed' : 'life.banner.project')}</p>
+          {blank ? null : <ArchivedDraft text={draft} trashed={projectTrashed} />}
+          {failed ? <p className="board-error" role="alert">{t(failed)}</p> : null}
+        </>
+      ) : (
       <form
         className="comment-form"
         onSubmit={(event) => {
@@ -290,9 +307,10 @@ export function DocComments({
         />
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
-        {failed ? <p className="board-error" role="alert">{t(failed === 'archived' ? 'life.refused.project' : 'docs.comments.error')}</p> : null}
+        {failed ? <p className="board-error" role="alert">{t(failed)}</p> : null}
         </FileDropZone>
       </form>
+      )}
     </section>
   )
 }

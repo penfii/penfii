@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use penfii_core::fairness::UserGates;
+use penfii_core::fairness::{Surface, UserGates};
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -135,7 +135,7 @@ async fn an_mcp_resource_read_keeps_its_persons_turn(pool: PgPool) {
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn the_bytes_of_files_and_photos_take_no_turn(pool: PgPool) {
     let (env, gates) = one_turn(pool).await;
-    let _held = gates.enter(env.owner_id).await.unwrap();
+    let _held = gates.enter(env.owner_id, Surface::Web).await.unwrap();
     let id = Uuid::new_v4();
     for (method, path) in [
         ("GET", format!("/v1/files/{id}/content")),

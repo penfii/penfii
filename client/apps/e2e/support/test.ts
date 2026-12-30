@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test as base, type Page } from '@playwright/test'
-import { isSignInSessionCheck, LazyModules } from './browserProblems'
+import { isSignInSessionCheck, LazyModules, isDriverLayoutWarning } from './browserProblems'
 
 type Watch = {
   /** Starts watching another page (one made with `browser.newContext()`); the test's own `page` is watched already. */
@@ -58,6 +58,8 @@ export const test = base.extend<Watch, { engineRecord: void }>({
         // The sign-in page asks the server whether a session exists (to take a signed-in person on); for a person who is
         // signed out the answer is 401, and the browser reports that as a failed request and a console error.
         /^sign-in page session check:/,
+        // Said by Firefox about the test driver itself (browserProblems.ts).
+        /^test driver:/,
       ]
       const problems: string[] = []
       const consoleDetails: Array<Promise<void>> = []
@@ -145,7 +147,8 @@ export const test = base.extend<Watch, { engineRecord: void }>({
           // WebKit names a Cache Storage write that ended with its page (the push record, which every page load writes again).
           const cutOffCache = recentNavigation && message.text() === 'Cache API operation failed: Context is stopped'
           const cutOff = cutOffModule || cutOffSocket || cutOffCache || modules.isCutOffWarning(message.text())
-          note(`${sessionCheck ? 'sign-in page session check: ' : cutOff ? 'navigation cancellation: ' : ''}console.${message.type()}: ${message.text()}`)
+          const driver = isDriverLayoutWarning(target.context().browser()?.browserType().name(), message.text())
+          note(`${driver ? 'test driver: ' : sessionCheck ? 'sign-in page session check: ' : cutOff ? 'navigation cancellation: ' : ''}console.${message.type()}: ${message.text()}`)
         })
         target.on('pageerror', (error) => {
           // WebKit reports a fetch that a navigation cut off as "... due to access control checks"; the app's query

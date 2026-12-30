@@ -72,6 +72,21 @@ class Observe(unittest.TestCase):
         self.assertNotIn('run3: a delivery waits', printed.getvalue())
         self.assertNotIn('run1: a delivery waits', printed.getvalue())
 
+    def test_two_releases_are_compared_only_where_both_have_enough_answers(self):
+        with tempfile.TemporaryDirectory() as old, tempfile.TemporaryDirectory() as new:
+            for folder, latency, many in ((old, 10, 200), (new, 20, 250)):
+                with open(os.path.join(folder, 'requests.tsv'), 'w') as handle:
+                    for route, count, status in (('/v1/me', many, 200), ('/v1/some', 20, 200), ('/v1/few', 19, 200), ('/v1/refused', 300, 401)):
+                        handle.write(f'2026-12-24T01:00:00Z\tGET\t{route}\t{status}\t{latency}\n' * count)
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                observe.compare(old, new)
+        text = printed.getvalue()
+        self.assertIn('| GET | /v1/me | 200 | 250 | 10 | 20 | 10 | 20 |', text)
+        self.assertIn('| GET | /v1/some | 20 | 20 | 10 | 20 | unverified | unverified |', text)
+        self.assertNotIn('/v1/few', text)
+        self.assertNotIn('/v1/refused', text)
+
 
 if __name__ == '__main__':
     unittest.main()

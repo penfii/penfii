@@ -89,7 +89,8 @@ pub async fn transition_options(
     ticket_id: Uuid,
     to_status_id: Option<Uuid>,
 ) -> Result<TransitionOptions, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let ticket = load_live_ticket(&mut tx, ticket_id, false).await?;
     require_ticket_editor(&mut tx, ticket.project_id, ticket.channel_id, actor_id).await?;
     let workflow = sqlx::query("SELECT mode,version FROM penfii.workflows WHERE project_id=$1")
@@ -177,7 +178,7 @@ pub async fn transition_options(
                     .collect();
             }
             if block.is_none()
-                && let Err(error) = check_system_rules(&mut tx, &ticket, category).await
+                && let Err(error) = check_system_rules(&mut tx, &ticket, category, false).await
             {
                 block = Some(blocked(error)?);
             }

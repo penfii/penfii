@@ -28,7 +28,8 @@ import { DocBackrefs } from './DocBackrefs'
 import { DocComments } from './DocComments'
 import { usePurgeDoc, useRestoreDoc } from './DocTrash'
 import { DocSelectionTicket, useTicketFromDoc } from './ticketFromDoc'
-import { DocHistoryDialog } from './DocHistoryDialog'
+import { useHistoryAddress } from '../history/historyAddress'
+import { withTexts } from '../../i18n/withTexts'
 import { UnsavedBlocker } from '../../ui/UnsavedBlocker'
 import { ResizablePanel } from '../../shell/ResizablePanel'
 import { useScopeLabel } from './useScopeLabel'
@@ -45,6 +46,8 @@ import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
 
 // Only an editing session loads the editor.
 const DocEditor = lazy(() => import('./DocEditor'))
+// The history window brings the comparison with it.
+const DocHistory = lazy(() => withTexts(() => import('./DocHistory'), 'DocHistory')().then((module) => ({ default: module.DocHistory })))
 
 /** The draft of one editing session. It lives in the browser until Save. */
 
@@ -104,12 +107,27 @@ export function DocPageView({
   const restoreFlow = useRestoreDoc(workspaceId)
   const purgeFlow = usePurgeDoc(workspaceId, () => void navigate(`/w/${workspaceId}/docs`))
   const moved = useDocMoved(workspaceId, docId, page.data)
-  const sharedWith = useScopeLabel(workspaceId, { visibility: page.data?.visibility ?? 'WORKSPACE', projectId: page.data?.scopeProjectId ?? null, teamId: page.data?.scopeTeamId ?? null })
+  const scopeProject = page.data?.projects?.find((project) => project.id === page.data?.scopeProjectId)
+  const sharedWith = useScopeLabel(workspaceId, { visibility: page.data?.visibility ?? 'WORKSPACE', projectId: page.data?.scopeProjectId ?? null, teamId: page.data?.scopeTeamId ?? null }, scopeProject?.name)
   // For whether the page's Project is archived, where its comments take no writes.
   const space = useQuery(queries.space(workspaceId))
+  // The page's answer says where its Projects stand; the space list, which changes sooner, has no Project in the trash.
+  const inProjects = [page.data?.projectId, page.data?.scopeProjectId].flatMap((id) => (id ? [id] : []))
+  const stands = page.data?.projects ?? []
+  const projectTrashed = stands.some((project) => project.state === 'TRASHED')
+  const projectClosed = projectTrashed || stands.some((project) => project.state === 'ARCHIVED') || inProjects.some((id) => isArchived(space.data?.projects.find((project) => project.id === id)))
+  // A Project archived, trashed or given back while the page is open: the page is read again, so that what it offers follows.
+  const listed = space.data ? inProjects.map((id) => { const found = space.data.projects.find((project) => project.id === id); return found ? (isArchived(found) ? 'archived' : 'open') : 'missing' }).join() : null
+  const listedBefore = useRef<{ docId: string; listed: string } | null>(null)
+  useEffect(() => {
+    if (listed === null || page.data === undefined) return
+    const before = listedBefore.current
+    listedBefore.current = { docId, listed }
+    if (before && before.docId === docId && before.listed !== listed) void queryClient.invalidateQueries({ queryKey: queryKeys.doc(docId) })
+  }, [docId, listed, page.data, queryClient])
   // Opening a page I can read is noted in my own history once per open (the page itself is not touched).
-  // A page in the trash is not noted: the server refuses it (and its incoming links) until it is restored.
-  const opened = page.isSuccess && !page.data.trash
+  // A page in the trash, or of a Project in the trash, is not noted: the server refuses it until it is restored.
+  const opened = page.isSuccess && !page.data.trash && !projectTrashed
   useEffect(() => {
     if (!opened) return
     void Promise.resolve().then(() => api.recordDocView(docId)).catch(() => undefined)
@@ -117,7 +135,8 @@ export function DocPageView({
   // The saved title as last read, kept to compare a draft's title with once the page itself is gone from the cache.
   const [lastRead, setLastRead] = useState<string>()
   if (page.data && page.data.title !== lastRead) setLastRead(page.data.title)
-  const [historyOpen, setHistoryOpen] = useState(false)
+  const history = useHistoryAddress()
+  const panelTicket = new URLSearchParams(useLocation().search).get('panel')?.startsWith('ticket') === true
   const [accessOpen, setAccessOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const actions = useDocActions(workspaceId, docId, page.data, setNotice)
@@ -188,7 +207,7 @@ export function DocPageView({
     <article className={data.fullWidth === true ? 'doc-page is-wide' : 'doc-page'}>
       <DocTopbar
         topbar={topbar} data={data} workspaceId={workspaceId} scopeProjectId={scopeProjectId} session={session} actions={actions} aside={aside}
-        setAccessOpen={setAccessOpen} setHistoryOpen={setHistoryOpen} setPlaceAction={setPlaceAction}
+        setAccessOpen={setAccessOpen} onHistory={() => history.open()} setPlaceAction={setPlaceAction}
       />
       <div className="doc-body">
       <div className="doc-column">
@@ -221,6 +240,7 @@ export function DocPageView({
       <DocBanners
         data={data} workspaceId={workspaceId} docId={docId} viewer={viewer} scopeProjectId={scopeProjectId} session={session} conflict={conflict}
         notice={notice} moved={moved} restoreFlow={restoreFlow} purgeFlow={purgeFlow}
+        closedBy={projectTrashed ? 'trashed' : projectClosed ? 'archived' : null}
       />
       {!editing && canEdit && !savedMd.trim() ? (
         <EmptyState title={t('docs.empty.title')} body={t('docs.empty.body')}>
@@ -251,7 +271,7 @@ export function DocPageView({
       )}
       {editing ? null : <DocSelectionTicket containerRef={contentRef} onCreate={(text) => void makeTicket({ selection: text })} />}
       {user && !trash ? (
-        <DocComments workspaceId={workspaceId} docId={docId} userId={user.id} canManage={data.myRole === 'MANAGER'} refreshTick={0} onMakeTicket={editing ? undefined : (comment) => makeTicket({ comment })} projectArchived={[data.projectId, data.scopeProjectId].some((id) => isArchived(space.data?.projects.find((project) => project.id === id)))} />
+        <DocComments workspaceId={workspaceId} docId={docId} userId={user.id} canManage={data.myRole === 'MANAGER'} refreshTick={0} onMakeTicket={editing ? undefined : (comment) => makeTicket({ comment })} projectArchived={projectClosed} projectTrashed={projectTrashed} />
       ) : null}
       </div>
       {editing || aside.collapsed || aside.asSheet ? null : <DocAside items={headings} page={data} workspaceId={workspaceId} sharedWith={sharedWith} locale={locale} onClose={() => aside.setCollapsed(true)} />}
@@ -262,16 +282,24 @@ export function DocPageView({
       {restoreFlow.dialogs}
       {purgeFlow.dialogs}
       <DocAccessDialog open={accessOpen} page={data} workspaceId={workspaceId} onClose={() => setAccessOpen(false)} />
-      <DocHistoryDialog
-        open={historyOpen}
-        page={data}
-        workspaceId={workspaceId}
-        onClose={() => setHistoryOpen(false)}
-        onRestore={canEdit ? actions.restore : undefined}
-        restoreBlocked={editing !== null}
-      />
+      {/* A Ticket open over the page has its own history in the same address. */}
+      {history.record === null || panelTicket ? null : (
+        <Suspense fallback={null}>
+          <DocHistory
+            page={data}
+            workspaceId={workspaceId}
+            address={history}
+            restoreBlocked={editing !== null || (viewer !== undefined && ownEditDraft(viewer, docId) !== null)}
+            draftKept={() => viewer !== undefined && ownEditDraft(viewer, docId) !== null}
+            onRestore={actions.restore}
+            onCreateVersion={actions.createVersion}
+            creating={actions.versioning}
+          />
+        </Suspense>
+      )}
       {/* Mounted only while there is something to lose: a router has room for one blocker, and the Ticket form beside a Doc has its own. */}
-      {dirty ? <UnsavedBlocker kept active onSave={save} /> : null}
+      {/* "Discard" drops this tab's draft and ends the edit: an open editor would write it again (PFI-307). */}
+      {dirty ? <UnsavedBlocker kept active onSave={save} onLeave={session.leaveEditing} /> : null}
       <DocDialogs
         page={data} session={session} conflict={conflict} actions={actions}
       />

@@ -86,7 +86,7 @@ describe('Profile: unsaved changes', () => {
     fireEvent.change(name, { target: { value: 'Alicia' } })
     api.updateProfile.mockRejectedValueOnce(new ApiError(502, 'error', 'HTTP 502'))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByText(/Could not save the profile/)).toBeTruthy()
+    expect(await screen.findByText(/we do not know whether it was saved/)).toBeTruthy()
     expect(name.value).toBe('Alicia')
     expect(screen.getByText('Unsaved changes · 1 items')).toBeTruthy()
     api.updateProfile.mockRejectedValueOnce(new ApiError(400, 'validation', 'name is invalid'))

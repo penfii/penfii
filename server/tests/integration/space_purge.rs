@@ -1484,6 +1484,8 @@ const BELOW_A_PROJECT: &[&str] = &[
     "doc_page_participants",
     "doc_page_targets",
     "doc_pages",
+    "doc_record_files",
+    "doc_records",
     "doc_version_files",
     "doc_versions",
     "label_groups",

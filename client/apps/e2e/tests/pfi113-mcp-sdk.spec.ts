@@ -103,7 +103,7 @@ for (const { name, era, version } of ERAS) {
 }
 
 test.describe('tokens', () => {
-  test('a refresh rotates both tokens; replaying a used refresh token ends the whole grant', async ({ browser }) => {
+  test('a refresh rotates both tokens; sent twice it gets the same answer; replaying an older refresh token ends the whole grant', async ({ browser }) => {
     const provider = new SdkOAuth('e2e-sdk-client', 'workspace:read')
     const { client } = await connectWithConsent(browser, accountA.email, provider, ['workspace:read'], 'auto')
     try {
@@ -118,12 +118,20 @@ test.describe('tokens', () => {
       expect(old.status, 'the previous access token ended with the refresh').toBe(401)
       expect(old.challenge).toContain('invalid_token')
 
+      // The same request again, as after a lost answer (PFI-365): the same tokens, and nothing ends.
+      const again = await oauthForm('/oauth/token', { grant_type: 'refresh_token', refresh_token: first.refresh_token!, client_id: clientId })
+      expect(again.status).toBe(200)
+      expect(again.body.access_token).toBe(refreshed.body.access_token)
+      expect(again.body.refresh_token).toBe(refreshed.body.refresh_token)
+      const second = await oauthForm('/oauth/token', { grant_type: 'refresh_token', refresh_token: refreshed.body.refresh_token, client_id: clientId })
+      expect(second.status).toBe(200)
+
       const replay = await oauthForm('/oauth/token', { grant_type: 'refresh_token', refresh_token: first.refresh_token!, client_id: clientId })
       expect(replay.status).toBe(400)
       expect(replay.body.error).toBe('invalid_grant')
-      // A used refresh token being presented again is a stolen one as far as the server can tell: the family ends.
-      expect((await listStatus(refreshed.body.access_token)).status).toBe(401)
-      const latest = await oauthForm('/oauth/token', { grant_type: 'refresh_token', refresh_token: refreshed.body.refresh_token, client_id: clientId })
+      // An older refresh token being presented is a stolen one as far as the server can tell: the family ends.
+      expect((await listStatus(second.body.access_token)).status).toBe(401)
+      const latest = await oauthForm('/oauth/token', { grant_type: 'refresh_token', refresh_token: second.body.refresh_token, client_id: clientId })
       expect(latest.status).toBe(400)
       expect(latest.body.error).toBe('invalid_grant')
     } finally {

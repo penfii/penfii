@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Software bill of materials (SBOM) and a container vulnerability report for this checkout. CI runs the
-# same two commands in .github/workflows/ci.yml and .forgejo/workflows/ci.yml (job `supply-chain`); run them
+# same two commands in .github/workflows/ci.yml (job `supply-chain`); run them
 # here to see what CI sees.
 #
 #   docker/scripts/supply-chain.sh sbom OUTDIR   CycloneDX JSON SBOMs of the source tree (Cargo.lock,

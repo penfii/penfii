@@ -58,7 +58,7 @@
 /* A required field of the transition dialog: a marker after the label, drawn by CSS so the accessible name stays the label. */
 .field-required > span::after, fieldset.field-required > legend::after { content: ' *'; color: var(--danger); }
 .wfe-checks { --cell-min: 11rem; gap: 0 var(--space-3); }
-.wfe-edge-label { font-size: 0.6875rem; fill: var(--text-muted); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; pointer-events: none; }
+.wfe-edge-label { font-size: max(0.6875rem, 10px); fill: var(--text-muted); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; pointer-events: none; }
 
 /* PFI-126: the States tab, the list/graph choice inside Transitions, and the draft notes. */
 .wfe-view { display: inline-flex; gap: 0; border: 1px solid var(--border); border-radius: 0.5rem; overflow: hidden; align-self: flex-start; }

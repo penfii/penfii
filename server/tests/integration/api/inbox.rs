@@ -917,6 +917,21 @@ async fn dependency_released_is_about_the_freed_ticket_and_asks_whether_that_tic
     assert_eq!(mine[0]["subject"]["id"], d_id.as_str());
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.inbox_items WHERE recipient_id=$1 AND notification_kind='dependency.released'").bind(m_id).fetch_one(&world.pool).await.unwrap();
     assert_eq!(held, 1, "no item was stored for the Ticket m cannot open");
+
+    // The item also names the finished predecessor, which v is told only while v may read it (PFI-306).
+    assert_eq!(released[0]["params"]["predecessorId"], a_id.as_str());
+    let (s, other, _) = call(&world.app, "POST", &format!("/v1/workspaces/{ws}/channels"), Some(&o), None,
+        Some(json!({"name":"freed-hidden","visibility":"PRIVATE","teamId":null,"projectId":project_id}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{other}");
+    sqlx::query("UPDATE penfii.tickets SET channel_id=$2 WHERE id=$1")
+        .bind(Uuid::parse_str(&a_id).unwrap())
+        .bind(Uuid::parse_str(other["id"].as_str().unwrap()).unwrap())
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let page = inbox(world, &v, ws, "").await;
+    assert!(page.to_string().contains("dependency.released"), "{page}");
+    assert!(!page.to_string().contains(&a_id), "{page}");
 }
 
 async fn inbox_command(

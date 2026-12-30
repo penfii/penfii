@@ -1007,3 +1007,70 @@ async fn a_restore_gives_no_one_a_new_way_to_read_a_file(pool: PgPool) {
     .await;
     assert_eq!(rows(page).await, 1);
 }
+
+/// PFI-348: a Version says how it came to be, and one made before that was recorded says nothing. What a restore saves
+/// is the Version's own stored title and text, taken through the save rule, compared row with row.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_version_says_its_origin_and_a_restore_saves_its_stored_text(pool: PgPool) {
+    let env = setup(pool).await;
+    let p = people(&env).await;
+    let s = scene(&env, &p, "origin").await;
+    let done = http_restore(&env, &p.editor, &s, 1, s.plain_revision).await;
+    assert_eq!(done.status, 200, "{:?}", done.body);
+
+    let (title, text): (String, String) = sqlx::query_as(
+        "SELECT title, content_md FROM penfii.doc_versions WHERE page_id=$1::uuid AND version_no=1",
+    )
+    .bind(&s.page)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    let checked = penfii_core::mdbody::check(
+        &text,
+        penfii_core::mdbody::Rules {
+            max_bytes: usize::MAX,
+            allow_blank: true,
+        },
+    )
+    .unwrap();
+    let saved = stored(&env, &s).await;
+    assert_eq!((saved.0, saved.1), (title, checked.text));
+    assert!(!stored(&env, &s).await.1.contains("penfii:restricted/"));
+
+    // A row as an earlier release wrote it.
+    sqlx::query(
+        "INSERT INTO penfii.doc_versions(page_id,version_no,title,content_hash,source_revision_no,created_by,content_md)
+         SELECT page_id,3,'earlier',content_hash,source_revision_no,created_by,content_md
+         FROM penfii.doc_versions WHERE page_id=$1::uuid AND version_no=1",
+    )
+    .bind(&s.page)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let list = mcp_ok(
+        &env,
+        &p.editor.token,
+        "doc_version_list",
+        json!({"docId": s.page}),
+    )
+    .await;
+    let origins: Vec<(i64, Option<&str>)> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["versionNo"].as_i64().unwrap(), v["origin"].as_str()))
+        .collect();
+    assert_eq!(
+        origins,
+        [(3, None), (2, Some("beforeRestore")), (1, Some("manual"))]
+    );
+    assert!(!list["items"][0].as_object().unwrap().contains_key("origin"));
+    let one = mcp_ok(
+        &env,
+        &p.editor.token,
+        "doc_version_get",
+        json!({"docId": s.page, "versionNo": 2}),
+    )
+    .await;
+    assert_eq!(one["origin"], "beforeRestore");
+}

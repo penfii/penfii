@@ -95,7 +95,8 @@ pub async fn list_groups(
     actor: Uuid,
     project_id: Uuid,
 ) -> Result<Vec<LabelGroup>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     require_project_role(&mut tx, project_id, actor, false).await?;
     let groups = groups_of(&mut tx, project_id).await?;
     tx.commit().await?;

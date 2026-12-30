@@ -617,7 +617,20 @@ async fn full_flow_tokens_tools_refresh_and_revocation(pool: PgPool) {
     .await;
     assert_eq!(widen.body["error"], "invalid_scope");
 
-    // Reusing the rotated-out refresh token revokes the whole family.
+    // Reusing an older refresh token revokes the whole family (`oauth_refresh.rs` has the cases).
+    let rotated = form(
+        &env.app,
+        "/oauth/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh2),
+            ("client_id", CLIENT),
+        ],
+    )
+    .await;
+    assert_eq!(rotated.status, StatusCode::OK, "{:?}", rotated.body);
+    let access2 = rotated.body["access_token"].as_str().unwrap().to_string();
+    let refresh2 = rotated.body["refresh_token"].as_str().unwrap().to_string();
     let reuse = form(
         &env.app,
         "/oauth/token",
@@ -1258,10 +1271,12 @@ async fn a_client_whose_last_tokens_are_revoked_is_no_longer_listed(pool: PgPool
     form(&env.app, "/oauth/revoke", &[("token", &refresh)]).await;
     assert_eq!(listed().await, 0);
 
-    // A new authorization works as before, until a refresh token is used twice.
+    // A new authorization works as before, until an old refresh token is used again.
     let (_, first) = token_pair(&env, ALL_SCOPE_TEXT, ALL_SCOPES).await;
     assert_eq!(listed().await, 1);
-    assert_eq!(refresh_with(&first).await.status, StatusCode::OK);
+    let next = refresh_with(&first).await;
+    let next = next.body["refresh_token"].as_str().unwrap();
+    assert_eq!(refresh_with(next).await.status, StatusCode::OK);
     assert_eq!(listed().await, 1);
     assert_eq!(refresh_with(&first).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(listed().await, 0);

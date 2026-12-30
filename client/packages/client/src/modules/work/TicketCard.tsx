@@ -106,13 +106,16 @@ export function TicketCard({
       onDragStart={onDragStart}
     >
       {pick ? (
-        <input
-          type="checkbox"
-          className="card-pick"
-          checked={pick.checked}
-          aria-label={t('bulk.lifecycle.pick', { key: ticket.key })}
-          onChange={pick.onToggle}
-        />
+        // The label is what a finger presses: 44px round a smaller box.
+        <label className="card-pick-target">
+          <input
+            type="checkbox"
+            className="card-pick"
+            checked={pick.checked}
+            aria-label={t('bulk.lifecycle.pick', { key: ticket.key })}
+            onChange={pick.onToggle}
+          />
+        </label>
       ) : null}
       <button
         type="button"
@@ -180,6 +183,11 @@ export function TicketCard({
         ) : null}
       </button>
       <span className="card-tools">
+      {onMoveToTop && !moving ? (
+        <button type="button" className="card-top" aria-label={t('work.card.moveTop', { key: ticket.key })} title={`${t('work.card.moveTop', { key: ticket.key })} (Alt+Home)`} onClick={onMoveToTop}>
+          ⤒
+        </button>
+      ) : null}
       {mobile && moveChoices && onMoveTo && !moving ? (
         <>
           <button type="button" className="card-move" aria-haspopup="dialog" aria-label={t('work.card.moveTo', { key: ticket.key })} onClick={() => setMoveOpen(true)}>⇄</button>
@@ -189,11 +197,6 @@ export function TicketCard({
             ))}
           </Sheet>
         </>
-      ) : null}
-      {onMoveToTop && !moving ? (
-        <button type="button" className="card-top" aria-label={t('work.card.moveTop', { key: ticket.key })} title={`${t('work.card.moveTop', { key: ticket.key })} (Alt+Home)`} onClick={onMoveToTop}>
-          ⤒
-        </button>
       ) : null}
       {/* Last, at the card's edge (where a starred card keeps it shown). Its own control: starring never opens,
           drags, selects or moves the card. */}

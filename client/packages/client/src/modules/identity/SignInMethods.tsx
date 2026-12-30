@@ -7,7 +7,8 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { useReauth } from './reauth'
 import { queries } from '../../data/queries'
 import { queryKeys } from '../../data/queryKeys'
-import { formatDate } from '../../format'
+import { formatStamp } from '../../format'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Account → sign-in methods and sessions. Every change goes through the one reauth dialog. */
 export function SignInMethods() {
@@ -25,7 +26,7 @@ export function SignInMethods() {
       await queryClient.invalidateQueries({ queryKey: queryKeys.me })
     } catch (caught) {
       if (isApiError(caught) && caught.code === 'last_method') setError(t('methods.lastMethod'))
-      else setError(t('error.generic'))
+      else setError(t(noAnswer(caught) ? 'lost.done' : 'error.generic'))
     }
   }
 
@@ -80,7 +81,7 @@ export function SignInMethods() {
           <li key={session.id} className={session.current ? 'is-current' : undefined}>
             <span className="row-text">
               <b>{session.deviceLabel ?? t('sessions.unknownDevice')}</b>
-              <small>{formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, new Date(session.lastSeenAt ?? session.createdAt))}</small>
+              <small>{formatStamp(session.lastSeenAt ?? session.createdAt, locale)}</small>
             </span>
             {session.longLived ? <span className="current-badge">{t('sessions.longLived')}</span> : null}
             {session.current ? <span className="current-badge">{t('sessions.current')}</span> : null}

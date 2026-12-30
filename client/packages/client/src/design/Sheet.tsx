@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useI18n } from '../i18n/I18nProvider'
-import { useFocusLayer, useScrollLock } from './sheetBehavior'
+import { ModalContext, useFocusLayer, useScrollLock } from './sheetBehavior'
 import { useSheetBack } from './sheetHistory'
 import './sheet.css'
 
@@ -32,6 +32,7 @@ export function Sheet({ open, title, onClose, children }: { open: boolean; title
   const { t } = useI18n()
   const inset = useKeyboardInset(open)
   const layer = useRef<HTMLDivElement>(null)
+  const modal = useContext(ModalContext)
   useScrollLock(open)
   useSheetBack(open, onClose)
   useFocusLayer(open, layer, 'root')
@@ -40,6 +41,8 @@ export function Sheet({ open, title, onClose, children }: { open: boolean; title
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.stopPropagation()
+      // Or the browser closes the modal dialog around the sheet as well.
+      event.preventDefault()
       onClose()
     }
     document.addEventListener('keydown', onKey, true)
@@ -58,7 +61,7 @@ export function Sheet({ open, title, onClose, children }: { open: boolean; title
         <div className="m-sheet-body">{children}</div>
       </div>
     </div>,
-    document.body,
+    modal?.current ?? document.body,
   )
 }
 

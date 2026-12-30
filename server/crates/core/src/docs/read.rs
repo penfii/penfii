@@ -100,6 +100,16 @@ pub(super) async fn page_json_with(
     .bind(actor)
     .fetch_optional(&mut *conn)
     .await?;
+    let in_projects: Vec<Uuid> = page
+        .project_id
+        .into_iter()
+        .chain(page.scope_project_id)
+        .collect();
+    let projects: Vec<Value> = super::project::project_states(conn, actor, &in_projects)
+        .await?
+        .into_iter()
+        .map(|(id, state, name)| json!({"id": id, "state": state, "name": name}))
+        .collect();
     // The latest Version and whether the saved page has moved on from it.
     let latest = sqlx::query(
         "SELECT v.version_no, (v.content_hash = p.content_hash AND v.title = p.title) AS same
@@ -145,6 +155,7 @@ pub(super) async fn page_json_with(
         "createdBy": page.created_by,
         "myRole": role,
         "rights": {"edit": rights.edit, "manage": rights.manage},
+        "projects": projects,
     }))
 }
 
@@ -188,6 +199,17 @@ pub async fn tree(
         .iter()
         .map(|r| r.try_get("id"))
         .collect::<Result<_, _>>()?;
+    let in_projects: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|r| r.try_get::<Option<Uuid>, _>("project_id").transpose())
+        .collect::<Result<_, _>>()?;
+    let trashed: std::collections::HashMap<Uuid, Option<String>> =
+        super::project::project_states(&mut conn, actor, &in_projects)
+            .await?
+            .into_iter()
+            .filter(|(_, state, _)| *state == "TRASHED")
+            .map(|(id, _, name)| (id, name))
+            .collect();
     let rights = visibility::doc_rights(&mut conn, actor, &ids).await?;
     let readable = |id: &Uuid| rights.get(id).is_some_and(|r| r.read);
     let mut nodes = Vec::new();
@@ -200,16 +222,22 @@ pub async fn tree(
         // A readable page under a page the person cannot read is shown at the top, with no hint.
         let parent = parent.filter(readable);
         let mine = rights[&id];
-        nodes.push(json!({
+        let project: Option<Uuid> = row.try_get("project_id")?;
+        let mut node = json!({
             "id": id,
             "parentId": parent,
             "title": row.try_get::<String, _>("title")?,
             "position": row.try_get::<i32, _>("position")?,
             "visibility": row.try_get::<String, _>("visibility")?,
-            "projectId": row.try_get::<Option<Uuid>, _>("project_id")?,
+            "projectId": project,
             "updatedAt": time(row.try_get("updated_at")?),
             "rights": {"edit": mine.edit, "manage": mine.manage},
-        }));
+        });
+        // Listed to nobody while it is in the trash, so the tree could not name it otherwise.
+        if let Some(name) = project.and_then(|project| trashed.get(&project)) {
+            node["trashedProject"] = json!({ "name": name });
+        }
+        nodes.push(node);
     }
     Ok(json!({"nodes": nodes}))
 }

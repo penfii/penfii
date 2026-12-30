@@ -5,7 +5,7 @@ import { shortLength, shortState } from '../ui/shortCount'
 import { focusIsLost, focusMainRegion } from './focusMain'
 import { CloseIcon } from './icons'
 import { useSheetBack } from './sheetHistory'
-import { useScrollLock } from './sheetBehavior'
+import { ModalContext, useScrollLock } from './sheetBehavior'
 import { useIsMobile } from './useIsMobile'
 import './sheet.css'
 
@@ -189,15 +189,21 @@ const isField = (element: HTMLElement) => {
 const isFocusable = (element: HTMLElement) =>
   isField(element) || (element instanceof HTMLButtonElement && !element.disabled) || element.matches('a[href]') || (element.hasAttribute('tabindex') && element.getAttribute('tabindex') !== '-1')
 
+const chosenOf = (element: HTMLElement | undefined, all: HTMLElement[]) =>
+  element instanceof HTMLInputElement && element.type === 'radio'
+    ? all.find((other) => other instanceof HTMLInputElement && other.type === 'radio' && other.name === element.name && other.checked && isField(other)) ?? element
+    : element
+
 /**
  * First focus of a dialog: the element that asks for it (`data-autofocus`), else the first enabled form field of the
  * body (people start typing at once), else the link of what the body shows (`aria-current`, a dialog with its own
  * sidebar), else the first focusable of the body, else the close button. A confirmation
- * without fields marks its safe answer with `data-autofocus`.
+ * without fields marks its safe answer with `data-autofocus`. In a group of radio buttons it is the chosen one, as with Tab:
+ * on another one, Space would change the choice.
  */
 function initialFocus(dialog: HTMLDialogElement) {
   const all = [...(dialog.querySelector<HTMLElement>('.dialog-body')?.querySelectorAll<HTMLElement>('*') ?? [])].filter((element) => element.closest('[hidden], [aria-hidden="true"]') === null)
-  const target = dialog.querySelector<HTMLElement>('[data-autofocus]') ?? all.find(isField) ?? all.find((element) => element.hasAttribute('aria-current') && isFocusable(element)) ?? all.find(isFocusable) ?? dialog.querySelector<HTMLElement>('.dialog-head button')
+  const target = dialog.querySelector<HTMLElement>('[data-autofocus]') ?? chosenOf(all.find(isField), all) ?? all.find((element) => element.hasAttribute('aria-current') && isFocusable(element)) ?? all.find(isFocusable) ?? dialog.querySelector<HTMLElement>('.dialog-head button')
   // A window lower than the dialog (a 400 % zoom) would scroll it to the button that takes the focus, past the title and
   // the text to be read before that button is pressed. It stays at the top instead, with the focus on the dialog itself.
   // Decided before anything is focused: WebKit scrolls to the focused element only later, too late to be seen here.
@@ -315,7 +321,9 @@ export function Dialog({
           <CloseIcon />
         </button>
       </div>
-      <div {...bodyProps} className="dialog-body">{children}</div>
+      <ModalContext.Provider value={ref}>
+        <div {...bodyProps} className="dialog-body">{children}</div>
+      </ModalContext.Provider>
     </dialog>
   )
 }

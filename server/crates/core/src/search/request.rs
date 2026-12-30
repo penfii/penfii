@@ -5,7 +5,8 @@ use super::korean;
 use super::mapping;
 use super::query;
 use super::{SearchError, SearchParams, decode_cursor, hash_of};
-use crate::visibility;
+use crate::visibility::{self, ArchivedKind};
+use crate::{access, project_role};
 use query::{Invalid, Parsed};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
@@ -336,7 +337,8 @@ pub(super) async fn resolve(
 
 fn text_fields(kind: &str) -> Vec<&'static str> {
     match kind {
-        "message" => vec!["text^2", "text.ngram", "text.en", "text.raw^2"],
+        // A message is one short field beside the titles the other kinds are boosted by.
+        "message" => vec!["text^4", "text.ngram^1.5", "text.en^1.5", "text.raw^3"],
         "ticket" => vec![
             "title^6",
             "title.ngram^2",
@@ -383,6 +385,51 @@ fn text_fields(kind: &str) -> Vec<&'static str> {
     }
 }
 
+/// What a hit whose title or name holds every word scores on top of its own: more than a message can reach, so that it
+/// comes before the messages that only contain the words. Kinds are scored in indexes of their own, where field weights
+/// cannot promise that. Among such hits the order is still that of their own scores. See [`title_counts`] for which kinds
+/// get it.
+const HELD_IN_TITLE: f64 = 10_000.0;
+
+/// Whether a title or name that holds the query says enough about a hit of this kind to put it before the messages. Two
+/// words or a phrase do for every kind. One word does for a Doc, a space or a view, which people look for by it; in the
+/// title of a Ticket or the name of a file a single word is common and says little, and would bury the messages.
+/// Filters are not words.
+fn title_counts(kind: &str, parsed: &Parsed) -> bool {
+    parsed.keywords.len() > 1
+        || !parsed.phrases.is_empty()
+        || matches!(kind, "doc" | "space" | "view")
+}
+
+/// The fields of the title or name of a kind. A message has none.
+fn title_fields(kind: &str) -> Vec<&'static str> {
+    text_fields(kind)
+        .into_iter()
+        .filter(|field| {
+            ["title", "name", "filename"]
+                .contains(&field.split(['.', '^']).next().unwrap_or_default())
+        })
+        .collect()
+}
+
+/// One condition for each word typed: it is in one of `fields`.
+fn every_word(parsed: &Parsed, fields: &[&'static str]) -> Vec<Value> {
+    parsed
+        .keywords
+        .iter()
+        .map(|word| {
+            let held = |text: &str| json!({"multi_match": {"query": text, "fields": fields, "type": "best_fields", "operator": "and"}});
+            // PR-27: a Korean word typed with a particle ("기획서를") also matches by its stem; the word as typed stays.
+            match korean::particle_stem(word) {
+                Some(stem) => {
+                    json!({"bool": {"should": [held(word), held(stem)], "minimum_should_match": 1}})
+                }
+                None => held(word),
+            }
+        })
+        .collect()
+}
+
 fn phrase_fields(kind: &str) -> Vec<&'static str> {
     match kind {
         "message" => vec!["text"],
@@ -399,12 +446,75 @@ fn terms(field: &str, values: &[Uuid]) -> Value {
     json!({"terms": {field: values}})
 }
 
+/// The containers of one Workspace the person can read now, asked of PostgreSQL for each request. The queries of
+/// messages and Tickets are narrowed by them, so their candidates are not spent on what the person may not see.
+/// It only narrows: what is shown is still decided by the check of every candidate, and an index that lags behind a
+/// move can at most leave a result out until it has caught up.
+#[derive(Default)]
+pub(super) struct Readable {
+    /// The person's DMs and the channels they can read.
+    conversations: Vec<Uuid>,
+    /// The Projects the person has a role in.
+    projects: Vec<Uuid>,
+    /// The channels whose Tickets the person may open: the gate of a Ticket's origin channel, which a channel in the
+    /// trash still holds.
+    ticket_channels: Vec<Uuid>,
+}
+
+/// The rules are the ones the check after the search uses ([`visibility::messages`], [`visibility::tickets`] and the
+/// archived places), not copies of them.
+pub(super) async fn readable(
+    conn: &mut PgConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    requested: &[&'static str],
+    include_archived: bool,
+) -> Result<Readable, SearchError> {
+    let mut out = Readable::default();
+    if requested.contains(&"message") {
+        out.conversations = sqlx::query_scalar(&format!(
+            "SELECT c.id FROM penfii.conversations c
+             JOIN penfii.workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=$2 AND wm.state='ACTIVE'
+             LEFT JOIN penfii.channels ch ON ch.id=c.id
+             LEFT JOIN penfii.channel_members cm ON cm.channel_id=ch.id AND cm.user_id=$2
+             WHERE c.workspace_id=$1 AND (
+                 (c.kind='DM' AND EXISTS(SELECT 1 FROM penfii.dm_members dm
+                                         WHERE dm.conversation_id=c.id AND dm.user_id=$2))
+                 OR (c.kind='CHANNEL' AND COALESCE({}, false) AND ($3 OR NOT {})))",
+            access::CHANNEL_READABLE,
+            access::CHANNEL_CLOSED,
+        ))
+        .bind(workspace_id)
+        .bind(actor)
+        .bind(include_archived)
+        .fetch_all(&mut *conn)
+        .await?;
+    }
+    if requested.contains(&"ticket") {
+        let mut projects: Vec<Uuid> =
+            project_role::workspace_project_roles(conn, workspace_id, actor)
+                .await?
+                .into_keys()
+                .collect();
+        if !include_archived {
+            let archived =
+                visibility::in_archived_places(conn, ArchivedKind::Project, &projects).await?;
+            projects.retain(|id| !archived.contains(id));
+        }
+        out.projects = projects;
+        out.ticket_channels =
+            project_role::workspace_channels_allowed(conn, workspace_id, actor).await?;
+    }
+    Ok(out)
+}
+
 /// What the request adds to the query of every kind: the State chip, whether archived places are asked for, and the Ticket
 /// numbers (PFI-187) found in the words.
 pub(super) struct Asked<'a> {
     pub(super) state_ids: &'a [Uuid],
     pub(super) include_archived: bool,
     pub(super) identified: &'a [identifier::Identified],
+    pub(super) readable: &'a Readable,
 }
 
 pub(super) fn kind_query(
@@ -419,6 +529,7 @@ pub(super) fn kind_query(
         state_ids,
         include_archived,
         identified,
+        readable,
     } = *asked;
     let mut filter = vec![
         json!({"term": {"workspaceId": workspace_id}}),
@@ -428,6 +539,11 @@ pub(super) fn kind_query(
     // `project:` / `team:` mean different fields in different kinds.
     match kind {
         "ticket" => {
+            filter.push(terms("projectId", &readable.projects));
+            filter.push(json!({"bool": {"should": [
+                {"bool": {"must_not": {"exists": {"field": "channelId"}}}},
+                terms("channelId", &readable.ticket_channels),
+            ], "minimum_should_match": 1}}));
             if let Some(p) = &r.project_ids {
                 filter.push(terms("projectId", p));
             }
@@ -460,6 +576,7 @@ pub(super) fn kind_query(
             }
         }
         "message" => {
+            filter.push(terms("conversationId", &readable.conversations));
             if let Some(c) = r.message_channel_ids.as_ref().or(r.channel_ids.as_ref()) {
                 filter.push(terms("conversationId", c));
             }
@@ -531,9 +648,9 @@ pub(super) fn kind_query(
         };
         filter.push(json!({"range": {field: range}}));
     }
+    let words = every_word(parsed, &text_fields(kind));
     let mut index = 0;
     while index < parsed.keywords.len() {
-        let word = &parsed.keywords[index];
         // PFI-187: a Ticket number the person may see (`FDS 045`, `fds045`, `FDS-45`) is one thing for Tickets: the Ticket
         // itself, by its Key or a Key it had before, or whatever names that Key in its text. Its words are not looked for
         // one by one. Every other word and filter still has to hold, and the Ticket's own match ranks first.
@@ -551,21 +668,39 @@ pub(super) fn kind_query(
             index += number.words;
             continue;
         }
+        must.push(words[index].clone());
         index += 1;
-        let typed = json!({"multi_match": {"query": word, "fields": text_fields(kind), "type": "best_fields", "operator": "and"}});
-        // PR-27: a Korean word typed with a particle ("기획서를") also matches by its stem; the word as typed stays.
-        let text = match korean::particle_stem(word) {
-            Some(stem) => {
-                json!({"bool": {"should": [typed, {"multi_match": {"query": stem, "fields": text_fields(kind), "type": "best_fields", "operator": "and"}}], "minimum_should_match": 1}})
-            }
-            None => typed,
-        };
-        must.push(text);
     }
     for phrase in &parsed.phrases {
         must.push(json!({"multi_match": {"query": phrase, "fields": phrase_fields(kind), "type": "phrase"}}));
     }
-    Some(json!({"bool": {"filter": filter, "must": must}}))
+    let mut query = json!({"bool": {"filter": filter, "must": must}});
+    let titles = title_fields(kind);
+    if !titles.is_empty() && !(parsed.keywords.is_empty() && parsed.phrases.is_empty()) {
+        let mut holds = Vec::new();
+        if title_counts(kind, parsed) {
+            let mut in_title = every_word(parsed, &titles);
+            in_title.extend(parsed.phrases.iter().map(
+                |phrase| json!({"multi_match": {"query": phrase, "fields": titles, "type": "phrase"}}),
+            ));
+            holds.push(json!({"bool": {"must": in_title}}));
+        }
+        // The Ticket a number in the query means stays first: it is among the hits that get the bonus, however many words.
+        if kind == "ticket" {
+            holds.extend(
+                identified
+                    .iter()
+                    .map(|number| json!({"term": {"id": number.ticket_id}})),
+            );
+        }
+        if !holds.is_empty() {
+            query["bool"]["should"] = json!([{"constant_score": {
+                "filter": {"bool": {"should": holds, "minimum_should_match": 1}},
+                "boost": HELD_IN_TITLE,
+            }}]);
+        }
+    }
+    Some(query)
 }
 
 /// What a search request asks for, once it has been validated. No database access and no

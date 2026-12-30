@@ -222,11 +222,7 @@ pub(crate) async fn lock_project_writes(
     let started = Instant::now();
     let mut pause = Duration::from_millis(2);
     loop {
-        let held: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(penfii.project_state_key($1))")
-                .bind(project_id)
-                .fetch_one(&mut *conn)
-                .await?;
+        let held = crate::locks::try_project(&mut *conn, project_id).await?;
         if held {
             return Ok(());
         }
@@ -235,6 +231,36 @@ pub(crate) async fn lock_project_writes(
         }
         tokio::time::sleep(pause).await;
         pause = (pause * 2).min(Duration::from_millis(25));
+    }
+}
+
+/// The Project's marks, for someone who may run its lifecycle commands: Project admins only, and a Project in the
+/// trash is known only to the people who may restore it. A Workspace owner or admin has no part in a Project they are
+/// not an admin of. `lock` locks the row.
+async fn authorize_project(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    project_id: Uuid,
+    lock: bool,
+) -> Result<Marks, CoreError> {
+    let marks = sqlx::query(&format!(
+        "SELECT workspace_id, name, archived_at, archived_by, trashed_at, trashed_by
+         FROM penfii.projects WHERE id = $1{}",
+        if lock { " FOR UPDATE" } else { "" }
+    ))
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .map(|row| Marks::of_project(&row))
+    .transpose()?
+    .ok_or(CoreError::NotFound)?;
+    let (_, role) = project_role::project_role_in_trash(conn, project_id, actor).await?;
+    match role.as_deref() {
+        Some(role) if project_role::can_manage(role) => Ok(marks),
+        Some(_) if marks.trashed_at.is_none() => {
+            Err(CoreError::forbidden("project admin required"))
+        }
+        _ => Err(CoreError::NotFound),
     }
 }
 
@@ -249,28 +275,14 @@ pub async fn project_command(
     idempotency_key: Option<&str>,
 ) -> Result<(SpaceLifecycle, Vec<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
-    platform::permission_change_gate(&mut tx, ChangeOf::Project(project_id)).await?;
+    platform::permission_admin_gate(&mut tx, ChangeOf::Project(project_id), Some(actor)).await?;
+    // PFI-334: the rights before the wait for the Project's writers. The Workspace's permission lock is held, so
+    // someone who may not do this must not be able to make every other permission change wait behind them. They are
+    // read again under the row lock. (A Project's admin can still hold the lock while the writers finish, up to
+    // `WRITES_LOCK_WAIT`.)
+    authorize_project(&mut tx, actor, project_id, false).await?;
     lock_project_writes(&mut tx, project_id).await?;
-    let marks = sqlx::query(
-        "SELECT workspace_id, name, archived_at, archived_by, trashed_at, trashed_by
-         FROM penfii.projects WHERE id = $1 FOR UPDATE",
-    )
-    .bind(project_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .map(|row| Marks::of_project(&row))
-    .transpose()?
-    .ok_or(CoreError::NotFound)?;
-    // Project admins only, and a Project in the trash is known only to the people who may restore it. A Workspace
-    // owner or admin has no part in a Project they are not an admin of.
-    let (_, role) = project_role::project_role_in_trash(&mut tx, project_id, actor).await?;
-    match role.as_deref() {
-        Some(role) if project_role::can_manage(role) => {}
-        Some(_) if marks.trashed_at.is_none() => {
-            return Err(CoreError::forbidden("project admin required"));
-        }
-        _ => return Err(CoreError::NotFound),
-    }
+    let marks = authorize_project(&mut tx, actor, project_id, true).await?;
     let body =
         json!({"id": project_id, "action": action.word(), "expectedState": request.expected_state});
     if let Some(key) = idempotency_key
@@ -459,7 +471,13 @@ pub async fn channel_command(
     idempotency_key: Option<&str>,
 ) -> Result<(SpaceLifecycle, Vec<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
-    platform::permission_change_gate(&mut tx, ChangeOf::Conversation(channel_id)).await?;
+    platform::permission_admin_gate(&mut tx, ChangeOf::Conversation(channel_id), Some(actor))
+        .await?;
+    // PFI-334: the rights before the row, which a long deletion may hold, and again under its lock.
+    let marks = read_channel(&mut tx, channel_id, false).await?;
+    channel_authority(&mut tx, actor, channel_id, &marks)
+        .await?
+        .check(&marks)?;
     let marks = lock_channel(&mut tx, channel_id).await?;
     let authority = channel_authority(&mut tx, actor, channel_id, &marks).await?;
     authority.check(&marks)?;
@@ -612,16 +630,19 @@ pub(crate) async fn channel_authority(
     ))
     .bind(channel_id)
     .bind(actor)
-    .fetch_one(&mut *conn)
-    .await?;
+    .fetch_optional(&mut *conn)
+    .await?
+    // Deleted for good since `marks` was read: the row is not locked yet.
+    .ok_or(CoreError::NotFound)?;
     let (project_admin, project_trashed) = match marks.project_id {
         Some(project_id) => {
             let trashed: bool = sqlx::query_scalar(
                 "SELECT trashed_at IS NOT NULL FROM penfii.projects WHERE id = $1",
             )
             .bind(project_id)
-            .fetch_one(&mut *conn)
-            .await?;
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(CoreError::NotFound)?;
             let (_, role) = project_role::project_role_in_trash(conn, project_id, actor).await?;
             (
                 role.as_deref().is_some_and(project_role::can_manage),
@@ -687,6 +708,14 @@ pub async fn project_state(
 ) -> Result<SpaceLifecycleState, CoreError> {
     let mut pooled = pool.acquire().await?;
     let mut conn = crate::db::read_snapshot(&mut pooled).await?;
+    project_state_in(&mut conn, actor, project_id).await
+}
+
+async fn project_state_in(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    project_id: Uuid,
+) -> Result<SpaceLifecycleState, CoreError> {
     let row = sqlx::query(
         "SELECT p.name, p.ticket_prefix, p.archived_at, p.archived_by, p.trashed_at, p.trashed_by,
                 (SELECT u.display_name FROM penfii.users u WHERE u.id = p.trashed_by) AS trashed_by_name
@@ -696,7 +725,7 @@ pub async fn project_state(
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(CoreError::NotFound)?;
-    let (_, role) = project_role::project_role_in_trash(&mut conn, project_id, actor).await?;
+    let (_, role) = project_role::project_role_in_trash(conn, project_id, actor).await?;
     let trashed_at: Option<DateTime<Utc>> = row.try_get("trashed_at")?;
     let archived_at: Option<DateTime<Utc>> = row.try_get("archived_at")?;
     let can_manage = role.as_deref().is_some_and(project_role::can_manage);
@@ -751,7 +780,8 @@ pub async fn channel_state(
     actor: Uuid,
     channel_id: Uuid,
 ) -> Result<SpaceLifecycleState, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let marks = read_channel(&mut conn, channel_id, false).await?;
     let authority = channel_authority(&mut conn, actor, channel_id, &marks).await?;
     // A channel of a Project in the trash is hidden with it. A link to it tells the people who may restore the Project that
@@ -761,8 +791,7 @@ pub async fn channel_state(
         let Some(project_id) = marks.project_id else {
             return Err(CoreError::NotFound);
         };
-        drop(conn);
-        return project_state(pool, actor, project_id).await;
+        return project_state_in(&mut conn, actor, project_id).await;
     }
     // A channel in the trash is for the people who run it; otherwise whoever may read it sees its state.
     if marks.trashed_at.is_some() || !authority.could_read {
@@ -1144,7 +1173,8 @@ pub async fn join_guide(
     actor: Uuid,
     project_id: Uuid,
 ) -> Result<penfii_contracts::ProjectJoinGuide, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let row = sqlx::query(
         "SELECT workspace_id, name, archived_at IS NOT NULL AS archived
          FROM penfii.projects WHERE id = $1 AND trashed_at IS NULL",

@@ -1,5 +1,6 @@
 import type { DocContent, DocVisibility } from '@penfii/contracts'
 import { clearOwnDraft, discardOffered, findDraft, ownDraft, settleOwnDraft, takeDraft, withAdoption, writeOwnDraft } from '../../app/tabDrafts'
+import { dropExpiredDrafts, isExpiredDraft } from './draftExpiry'
 
 /**
  * Every new-Doc draft starts with this: `<prefix>:<user>:<workspace>:<tab>`, one per tab (see `tabDrafts`; the sign-out
@@ -29,8 +30,8 @@ type DraftMetadata = { title: string; context?: NewDocContext; attempt?: NewDocA
 type NewDocDraft = DraftMetadata & { v: 2; markdown: string; savedAt: number }
 type LegacyDraft = DraftMetadata & { v: 1; content: DocContent; savedAt: number }
 
-const baseOf = (userId: string, workspaceId: string) => `${NEW_DOC_DRAFT_PREFIX}:${userId}:${workspaceId}`
-export const oldNewDocKey = (userId: string, workspaceId: string) => baseOf(userId, workspaceId)
+export const newDocDraftBase = (userId: string, workspaceId: string) => `${NEW_DOC_DRAFT_PREFIX}:${userId}:${workspaceId}`
+export const oldNewDocKey = (userId: string, workspaceId: string) => newDocDraftBase(userId, workspaceId)
 const oldAttemptKey = (userId: string, workspaceId: string) => `${OLD_ATTEMPT_PREFIX}:${userId}:${workspaceId}`
 
 function storage(): Storage | null {
@@ -89,12 +90,31 @@ function parse(raw: string | null): NewDocDraft | LegacyDraft | null {
 
 /** This tab's own draft. */
 export function readNewDocDraft(userId: string, workspaceId: string): NewDocDraft | LegacyDraft | null {
-  return parse(ownDraft(baseOf(userId, workspaceId)))
+  return parse(ownDraft(newDocDraftBase(userId, workspaceId)))
+}
+
+/** Whether this tab holds a draft that is still kept. */
+export function hasOwnNewDocDraft(userId: string, workspaceId: string): boolean {
+  const raw = ownDraft(newDocDraftBase(userId, workspaceId))
+  return raw !== null && parse(raw) !== null && !isExpiredDraft(raw)
+}
+
+/** Removes the expired new-Doc drafts under `scope` (PFI-307), with the unanswered request of a v0.7.1 draft. */
+export async function dropExpiredNewDocDrafts(scope: string): Promise<void> {
+  for (const key of await dropExpiredDrafts(scope)) {
+    const [, userId, workspaceId, tab] = key.slice(NEW_DOC_DRAFT_PREFIX.length).split(':')
+    if (tab !== undefined || !userId || !workspaceId) continue
+    try {
+      storage()?.removeItem(oldAttemptKey(userId, workspaceId))
+    } catch {
+      // A refused storage holds nothing to remove.
+    }
+  }
 }
 
 /** Writes the exact source. An empty, untitled draft has nothing to keep, unless a request is still unanswered. */
 export function writeNewDocDraft(userId: string, workspaceId: string, draft: DraftMetadata & { markdown: string }): boolean {
-  const base = baseOf(userId, workspaceId)
+  const base = newDocDraftBase(userId, workspaceId)
   const { attempt, oldFormat, ...rest } = draft
   if (!draft.title.trim() && draft.markdown === '' && !attempt) {
     clearOwnDraft(base)
@@ -115,14 +135,15 @@ export type FoundNewDocDraft = {
 }
 
 export async function findNewDocDraft(userId: string, workspaceId: string): Promise<FoundNewDocDraft | null> {
+  await dropExpiredNewDocDrafts(newDocDraftBase(userId, workspaceId))
   // The bare key is the earlier version's, read below.
-  const found = await findDraft(baseOf(userId, workspaceId), (raw) => parse(raw)?.savedAt ?? 0, { bare: false })
+  const found = await findDraft(newDocDraftBase(userId, workspaceId), (raw) => parse(raw)?.savedAt ?? 0, { bare: false })
   const oldRaw = read(oldNewDocKey(userId, workspaceId))
   const old = parse(oldRaw)
   const mine = parse(found.raw)
   const own = readNewDocDraft(userId, workspaceId)
   const rest = found.others + (old ? 1 : 0)
-  if (own) return { draft: own, from: 'own', raw: ownDraft(baseOf(userId, workspaceId)) ?? '', others: rest }
+  if (own) return { draft: own, from: 'own', raw: ownDraft(newDocDraftBase(userId, workspaceId)) ?? '', others: rest }
   if (mine && found.tab !== null && (!old || mine.savedAt >= old.savedAt)) return { draft: mine, from: found.tab, raw: found.raw ?? '', others: rest }
   if (old && oldRaw) return { draft: { ...old, oldFormat: true }, from: 'old', raw: oldRaw, others: found.others + (found.raw === null ? 0 : 1) }
   return null
@@ -138,7 +159,7 @@ function takeOld(userId: string, workspaceId: string): Promise<boolean> {
   return withAdoption(draftKey, '', () => {
     const raw = read(draftKey)
     const old = parse(raw)
-    if (!old || ownDraft(baseOf(userId, workspaceId)) !== null) return false
+    if (!old || ownDraft(newDocDraftBase(userId, workspaceId)) !== null) return false
     let attempt: NewDocAttempt | null = null
     try {
       attempt = parseAttempt(JSON.parse(read(oldAttemptKey(userId, workspaceId)) ?? 'null'))
@@ -146,7 +167,7 @@ function takeOld(userId: string, workspaceId: string): Promise<boolean> {
       // An unreadable request is no request.
     }
     const moved = { ...old, ...(attempt ? { attempt: { ...attempt, unverified: true } } : {}), oldFormat: true }
-    if (!writeOwnDraft(baseOf(userId, workspaceId), JSON.stringify(moved))) return false
+    if (!writeOwnDraft(newDocDraftBase(userId, workspaceId), JSON.stringify(moved))) return false
     removeOld(userId, workspaceId, raw)
     return true
   })
@@ -176,23 +197,23 @@ function asCopy(raw: string): string {
 export function takeNewDocDraft(userId: string, workspaceId: string, found: FoundNewDocDraft): Promise<boolean> {
   if (found.from === 'own') return Promise.resolve(true)
   if (found.from === 'old') return takeOld(userId, workspaceId)
-  return takeDraft(baseOf(userId, workspaceId), found.from, { asCopy })
+  return takeDraft(newDocDraftBase(userId, workspaceId), found.from, { asCopy })
 }
 
 /** The person discards the one draft that was offered (see `discardOffered`); false when nothing was removed. */
 export async function discardNewDocDraft(userId: string, workspaceId: string, found: Pick<FoundNewDocDraft, 'from' | 'raw'>): Promise<boolean> {
   if (found.from === 'own') {
-    clearOwnDraft(baseOf(userId, workspaceId))
+    clearOwnDraft(newDocDraftBase(userId, workspaceId))
     return true
   }
   // Whether the earlier version's tab is open cannot be known: the confirmed choice stands for an unchanged draft.
   if (found.from === 'old') return await withAdoption(oldNewDocKey(userId, workspaceId), '', () => removeOld(userId, workspaceId, found.raw)) === true
-  return discardOffered(baseOf(userId, workspaceId), found.from, found.raw)
+  return discardOffered(newDocDraftBase(userId, workspaceId), found.from, found.raw)
 }
 
 /** This tab's draft became a page. */
 export function settleNewDocDraft(userId: string, workspaceId: string): void {
-  settleOwnDraft(baseOf(userId, workspaceId))
+  settleOwnDraft(newDocDraftBase(userId, workspaceId))
 }
 
 /** A readable fallback while the original block draft stays intact on disk. */

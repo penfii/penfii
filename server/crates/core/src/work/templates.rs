@@ -382,7 +382,9 @@ pub async fn get_template(
     actor: Uuid,
     template_id: Uuid,
 ) -> Result<TicketTemplate, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let row = sqlx::query(&format!(
         "SELECT {COLUMNS} FROM penfii.ticket_templates WHERE id=$1 AND deleted_at IS NULL"
     ))

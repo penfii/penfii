@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useI18n } from '../../i18n/I18nProvider'
+import { PinIcon } from '../../design/icons'
 import { Button } from '../../design/ui'
 
 /** "Show more (50/1,240)", which also shows more on its own once it scrolls into view. */
@@ -34,7 +35,7 @@ export function PinnedHead({ at, total, onUpTo }: { at: number; total: number; o
   const { t, locale } = useI18n()
   return (
     <div className="cap-pinned-head">
-      <span className="hint">{t('work.cap.place', { n: (at + 1).toLocaleString(locale), total: total.toLocaleString(locale) })}</span>
+      <span className="hint cap-pinned-place"><PinIcon />{t('work.cap.place', { n: (at + 1).toLocaleString(locale), total: total.toLocaleString(locale) })}</span>
       <button type="button" className="link-button" onClick={onUpTo}>{t('work.cap.upTo')}</button>
     </div>
   )

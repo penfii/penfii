@@ -275,25 +275,19 @@ describe('Schedule in the Ticket panel', () => {
 describe('History and conflicts show the planning values', () => {
   it('reads an estimate and a schedule change like any other field', async () => {
     const found = ticket({ revisionNo: 3 })
-    api.getTicketRevisions.mockResolvedValue({
-      items: [{ revisionNo: 3, actorName: 'John Park', actorUserId: 'u1', recordedAt: '2026-10-20T00:00:00Z', restoreSourceRevisionNo: null, changedFields: ['estimate', 'schedule'] }],
-      nextBefore: null,
-    })
-    api.getTicketRevision.mockResolvedValue({
-      revisionNo: 3, currentRevisionNo: 3, actorUserId: 'u1', actorName: 'John Park', recordedAt: '2026-10-20T00:00:00Z', restoreSourceRevisionNo: null,
-      changesFromPrevious: [
-        { field: 'estimate', from: null, to: ['5', 'POINTS'] },
-        { field: 'schedule', from: null, to: ['2026-11-02T00:00:00Z', '480', '', ''] },
-      ],
-      changesToCurrent: [],
-      restorable: [],
-    })
+    const row = (revisionNo: number) => ({ revisionNo, actorName: 'John Park', actorUserId: 'u1', recordedAt: '2026-10-20T00:00:00Z', restoreSourceRevisionNo: null, changedFields: ['estimate', 'schedule'] })
+    const stored = { title: 'T', descriptionMd: 'd', status: null, type: null, priority: null, assignee: null, dueOn: null, labels: [], parent: null, estimate: null, schedule: null }
+    api.getTicketRevisions.mockResolvedValue({ items: [row(3), row(2)], nextBefore: null })
+    api.getTicketRevision.mockImplementation(async (_: string, revisionNo: number) => ({
+      ...row(revisionNo), currentRevisionNo: 3, changesFromPrevious: [], changesToCurrent: [], restorable: [],
+      snapshot: revisionNo === 2 ? stored : { ...stored, estimate: { value: '5', unit: 'POINTS' }, schedule: { plannedStartAt: '2026-11-02T00:00:00Z', durationMinutes: 480, isScheduleMilestone: false } },
+    }))
     const panel = await openTicket('POINTS', found)
     fireEvent.click(await within(panel).findByRole('tab', { name: 'History' }))
-    fireEvent.click(await within(panel).findByText('View values'))
-    expect(await within(panel).findByText('5 pt')).toBeTruthy()
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Open v3' }))
+    expect(await screen.findByText('5 pt')).toBeTruthy()
     // The start is shown on the reader's clock, so only its shape is fixed here.
-    expect(within(panel).getByText(/^Planned start .+ · Work time 8h$/)).toBeTruthy()
+    expect(screen.getByText(/^Planned start .+ · Work time 8h$/)).toBeTruthy()
   })
 })
 

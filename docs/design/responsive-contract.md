@@ -5,7 +5,7 @@ Not yet measured in a running browser: runtime measurements (heights, zoom, 320p
 at PFI-094. Where this file says "verify", that is the open item.
 
 Principles (PFI-087, confirmed, not re-litigated): fluid layout, container-driven components, user-resizable panels, content-driven
-sizing. FHD/QHD/UHD/phone are test viewports, not breakpoints. No global scaling, no per-resolution pixels, no UI Density setting.
+sizing. FHD/QHD/UHD/phone are test viewports, not breakpoints. No global scaling, no per-resolution pixels. A person may choose the interface text size, the content text size and a density (PFI-352, the rules below).
 OS scale, browser zoom and user font size are respected: lengths that depend on text use `rem`/`ch`, not `px`. The page-09 mock-up is a
 set of representative states, not a pixel spec.
 
@@ -64,6 +64,16 @@ Rules:
 - **Margins:** reading margin and work margin are intentional (do not fill them); empty space beside capped content is OK; empty space beside content that could use it (cards pinned left, three fixed columns) is a defect. Screen occupancy is not an acceptance criterion.
 - **No horizontal page scroll** at any width ≥320 CSS px; long unbroken values wrap (`overflow-wrap: anywhere`) or scroll inside their container.
 - **No px for text-bound widths; no `transform: scale`; no `zoom`.**
+
+### Personal text size and density (PFI-352)
+
+`design/display.ts` keeps three values in this browser (`penfii.display.ui`, `.content`, `.density`; device keys) and puts them on `<html>`.
+
+- **Interface text size** is the root `font-size` only (13/14/16/18px of body text at a 16px browser default). Write text sizes in `rem`/`em`; a size of `.75rem` or less is `max(Xrem, min(today's px, 10px))`.
+- **Content text size** is `--content-k`, multiplied once: `.md-body` for reading, `.md-textarea` for writing. A new place where content is read or written takes it; titles, rows, names, times and menus do not. On a touch screen an editor is never under 16px.
+- **Density** is `--row-d` (-2/0/+3px), added to the block padding (and twice to the minimum height) of list, table, card, sidebar, property, message and menu rows. Do not scale `--space-*`.
+- A touch target is `max(44px, 2.75rem)`; a field on a touch screen is `max(16px, 1rem)`.
+- Code that measures text in pixels listens with `onDisplayChanged`. The rail is `max(76px, 6.9 × its label font)`; whether the sidebar folds still counts 76px, and a stored pane width is never rewritten.
 
 ## 4. Resizable panels and persistence
 

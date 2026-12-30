@@ -7,6 +7,7 @@ import { api } from '../../api'
 import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { automationQueries } from './queries'
+import { noAnswer, useRetryKey } from '../../ui/lostAnswer'
 
 type Input = { name: string; label?: string; valueType: string; required?: boolean }
 
@@ -21,16 +22,17 @@ export function ManualRunDialog({ rule, projectId, ticketId, workspaceId, onClos
   const { t } = useI18n()
   const inputs = rule.variables as unknown as Input[]
   const [values, setValues] = useState<Record<string, string>>({})
-  // One id per dialog, so a double click or a retry cannot start two runs.
-  const [requestId] = useState(() => crypto.randomUUID())
+  // One id per content, so a double click or a retry cannot start two runs, and changed inputs are a run of their own.
+  const { keyFor } = useRetryKey()
   const run = useMutation({
-    mutationFn: () =>
-      api.runAutomationRule(rule.ruleId, {
-        requestId,
+    mutationFn: () => {
+      const content = {
         ticketIds: ticketId ? [ticketId] : [],
         projectId: ticketId ? null : projectId,
         inputs: Object.fromEntries(inputs.filter((i) => values[i.name]).map((i) => [i.name, i.valueType === 'NUMBER' ? Number(values[i.name]) : values[i.name]])),
-      }),
+      }
+      return api.runAutomationRule(rule.ruleId, { requestId: keyFor(content), ...content })
+    },
   })
   // The run history is on the rule's page, which only those who manage the rule may open: the link is offered when the
   // rule is among the rules the person manages (the same list the Project's Automation card reads).
@@ -66,8 +68,8 @@ export function ManualRunDialog({ rule, projectId, ticketId, workspaceId, onClos
               />
             </Field>
           ))}
-          {run.isError ? <p role="alert" className="form-error">{t('automation.run.failed')}</p> : null}
           <div className="dialog-actions">
+            {run.isError ? <p role="alert" className="form-error">{t(noAnswer(run.error) ? 'lost.again' : 'automation.run.failed')}</p> : null}
             <Button type="button" variant="ghost" onClick={onClose}>{t('automation.cancel')}</Button>
             <Button type="submit" disabled={missing || run.isPending}>{t('automation.run.start')}</Button>
           </div>

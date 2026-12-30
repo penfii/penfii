@@ -29,8 +29,12 @@ async fn admin_of(
     actor: Uuid,
 ) -> Result<Uuid, CoreError> {
     // The gate before the first lock: an Automation step holds the gate and then locks this row (PFI-119).
-    crate::platform::permission_change_gate(conn, crate::platform::ChangeOf::Project(project_id))
-        .await?;
+    crate::platform::permission_admin_gate(
+        conn,
+        crate::platform::ChangeOf::Project(project_id),
+        Some(actor),
+    )
+    .await?;
     require_project_admin(conn, project_id, actor).await?;
     let (workspace, _) = project_role(conn, project_id, actor).await?;
     sqlx::query("SELECT 1 FROM penfii.projects WHERE id = $1 FOR UPDATE")
@@ -383,8 +387,12 @@ pub async fn set_team_participation(
     project_id: Uuid,
     team_id: Uuid,
     role: Option<&str>,
+    expected_role: Option<Option<&str>>,
 ) -> Result<Vec<ChangeNotice>, CoreError> {
     let role = role.map(project_access_role).transpose()?;
+    let expected_role = expected_role
+        .map(|read| read.map(project_access_role).transpose())
+        .transpose()?;
     let mut tx = pool.begin().await?;
     let workspace = admin_of(&mut tx, project_id, actor).await?;
     // An archived Team keeps its participation and may be lowered, changed or unlinked, but is not
@@ -398,6 +406,21 @@ pub async fn set_team_participation(
     .bind(team_id)
     .fetch_optional(&mut *tx)
     .await?;
+    // The link somebody else removed since it was read, with the role it had.
+    if state.is_none() && expected_role.is_some_and(|read| read.is_some()) {
+        return Err(CoreError::conflict(
+            "version_conflict",
+            "someone else changed this first; read it again",
+        ));
+    }
+    if let Some((_, stored)) = &state {
+        let stored = stored.as_deref().map(normalize);
+        CoreError::unless_read(expected_role, &stored, &role)?;
+        if stored == role {
+            // Nothing changes (a request sent again): no audit entry and no notice.
+            return Ok(Vec::new());
+        }
+    }
     if let Some((true, None)) = state
         && role.is_some()
     {
@@ -428,12 +451,7 @@ pub async fn set_team_participation(
         Default::default()
     };
     // What the Team's people may do changes with any other role, so their screens are told of each.
-    let changed = state.and_then(|(_, role)| role).as_deref() != role;
-    let people = if changed {
-        team_people(&mut tx, team_id).await?
-    } else {
-        Vec::new()
-    };
+    let people = team_people(&mut tx, team_id).await?;
     audit(
         &mut tx,
         workspace,
@@ -620,11 +638,20 @@ pub async fn recover_admin(
     user_id: Uuid,
 ) -> Result<(AdminRecovery, Vec<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    crate::platform::permission_admin_gate(
         &mut tx,
         crate::platform::ChangeOf::Project(project_id),
+        Some(actor),
     )
     .await?;
+    // PFI-334: the rights before the row, which a long deletion may hold, and again under its lock.
+    let workspace: Uuid =
+        sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id = $1")
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(CoreError::NotFound)?;
+    crate::admin::require_manager(&mut tx, workspace, actor).await?;
     let workspace: Uuid =
         sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id = $1 FOR UPDATE")
             .bind(project_id)
@@ -749,14 +776,45 @@ pub(crate) async fn offboarding_impact_in(
         .collect())
 }
 
+/// The open Tickets assigned to the person that `actor` can read (PFI-359): not done or canceled, not archived or in the
+/// trash, in a Project that is neither. What the actor cannot read is not counted, and nothing says whether there is any.
+async fn open_assigned_visible(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<i64, CoreError> {
+    let assigned: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT t.id FROM penfii.tickets t
+         JOIN penfii.projects p ON p.id = t.project_id
+         JOIN penfii.workflow_statuses s ON s.id = t.status_id
+         WHERE p.workspace_id = $1 AND t.assignee_id = $2 AND s.category NOT IN ('DONE', 'CANCELED')
+           AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
+           AND p.archived_at IS NULL AND p.trashed_at IS NULL",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let visible = crate::visibility::tickets(conn, actor, &assigned).await?;
+    Ok(visible.len() as i64)
+}
+
+/// The Project half of the offboarding impact, and the count of open Tickets, read together.
+pub struct Offboarding {
+    pub projects: Vec<ProjectImpact>,
+    pub open_assigned_tickets_visible: i64,
+}
+
 /// `GET .../members/{user_id}/offboarding-impact`: what removing the member or disabling their
-/// account would leave without an admin. Workspace owners and admins only.
+/// account would leave without an admin, and how many open Tickets the reader sees assigned to them. Workspace owners
+/// and admins only.
 pub async fn offboarding_impact(
     pool: &PgPool,
     actor: Uuid,
     workspace_id: Uuid,
     user_id: Uuid,
-) -> Result<Vec<ProjectImpact>, CoreError> {
+) -> Result<Offboarding, CoreError> {
     let mut pooled = pool.acquire().await?;
     let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     crate::admin::require_manager(&mut conn, workspace_id, actor).await?;
@@ -771,5 +829,14 @@ pub async fn offboarding_impact(
     if !member {
         return Err(CoreError::NotFound);
     }
-    offboarding_impact_in(&mut conn, workspace_id, user_id).await
+    Ok(Offboarding {
+        projects: offboarding_impact_in(&mut conn, workspace_id, user_id).await?,
+        open_assigned_tickets_visible: open_assigned_visible(
+            &mut conn,
+            actor,
+            workspace_id,
+            user_id,
+        )
+        .await?,
+    })
 }

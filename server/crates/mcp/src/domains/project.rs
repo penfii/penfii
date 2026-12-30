@@ -17,7 +17,6 @@ use penfii_core::work::{
 };
 use penfii_core::{calendar, conversation, organization, personal, project_access};
 use serde_json::{Value, json};
-use sqlx::Row;
 use uuid::Uuid;
 
 use crate::McpContext;
@@ -1030,7 +1029,8 @@ fn schema_participation() -> Value {
         json!({"projectId": uuid_property("Project id."),
                "teamId": uuid_property("Team id."),
                "role": {"type": ["string", "null"], "enum": ["ADMIN", "EDITOR", "VIEWER", null],
-                        "description": "Role the Team's members get in the Project; null ends their participation."}}),
+                        "description": "Role the Team's members get in the Project; null ends their participation."},
+               "expectedRole": super::expected_role_property(&["ADMIN", "EDITOR", "VIEWER"])}),
         &["projectId", "teamId", "role"],
     )
 }
@@ -1052,8 +1052,15 @@ async fn project_team_participation(
             ));
         }
     };
-    let notices =
-        project_access::set_team_participation(pool, user, project_id, team_id, role).await?;
+    let notices = project_access::set_team_participation(
+        pool,
+        user,
+        project_id,
+        team_id,
+        role,
+        super::expected_role(args)?,
+    )
+    .await?;
     for notice in notices {
         announce(ctx, Some(notice));
     }
@@ -1120,24 +1127,16 @@ async fn project_get(ctx: &McpContext, user: Uuid, args: &Value) -> Result<Done,
     let (version, states) = work::workflow(pool, project_id, user).await?;
     let labels = work::project_labels(pool, user, project_id).await?;
     let types = work::project_ticket_types(pool, user, project_id).await?;
-    let row = sqlx::query(
-        "SELECT workspace_id, name, ticket_prefix, estimate_unit, archived_at
-         FROM penfii.projects WHERE id = $1",
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| Failure::new("not_found", "not found"))?;
-    let archived: Option<chrono::DateTime<chrono::Utc>> = row.try_get("archived_at")?;
+    let head = organization::project_head(pool, user, project_id).await?;
     Ok(Done::about(
         json!({
             "project": {
                 "id": project_id,
-                "workspaceId": row.try_get::<Uuid, _>("workspace_id")?,
-                "name": row.try_get::<String, _>("name")?,
-                "ticketPrefix": row.try_get::<String, _>("ticket_prefix")?,
-                "estimateUnit": row.try_get::<String, _>("estimate_unit")?,
-                "archivedAt": archived,
+                "workspaceId": head.workspace_id,
+                "name": head.name,
+                "ticketPrefix": head.ticket_prefix,
+                "estimateUnit": head.estimate_unit,
+                "archivedAt": head.archived_at,
             },
             "workflow": {"version": version, "states": to_value(&states)?},
             "labels": to_value(&labels)?,
@@ -1567,7 +1566,7 @@ pub static OPS: &[Operation] = &[
         "project.team_participation",
         "project_team_participation_set",
         "Set a Team's role in a Project",
-        "Let a linked Team's members into the Project with a role, or end it with role null (Project admins). Administrative: it changes many people's rights at once.",
+        "Let a linked Team's members into the Project with a role, or end it with role null (Project admins). Send `expectedRole` with the Team's role you read (null: none) so that another person's change is not undone (version_conflict). Administrative: it changes many people's rights at once.",
         MANAGE_SCOPE,
         RiskClass::Administrative,
         PROJECT,

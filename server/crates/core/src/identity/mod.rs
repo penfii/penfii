@@ -1040,6 +1040,47 @@ pub async fn update_public_profile(
     load_user(pool, user_id).await
 }
 
+/// The language e-mail and push are written in for this person: their own choice, else the server's default (PFI-358).
+pub async fn notification_locale(pool: &PgPool, user_id: Uuid) -> Result<String, CoreError> {
+    let locale: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(u.locale, ''), (SELECT default_locale FROM penfii.instance_settings))
+         FROM penfii.users u WHERE u.id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    Ok(locale.unwrap_or_else(|| "ko-KR".to_string()))
+}
+
+/// Saves the person's language for e-mail and push, and nothing else of the account. The same value again changes
+/// nothing. A screen's own language is the browser's and is not read from here.
+pub async fn set_locale(
+    pool: &PgPool,
+    user_id: Uuid,
+    locale: &str,
+) -> Result<penfii_contracts::MeLocale, CoreError> {
+    require_locale(locale)?;
+    sqlx::query("UPDATE penfii.users SET locale = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(locale)
+        .execute(pool)
+        .await?;
+    Ok(penfii_contracts::MeLocale {
+        locale: locale.to_string(),
+        // A chosen language is the one used: there is no server default to fall back to.
+        notification_locale: locale.to_string(),
+    })
+}
+
+/// The languages a person can choose.
+pub fn require_locale(locale: &str) -> Result<(), CoreError> {
+    match locale {
+        "ko-KR" | "en-US" => Ok(()),
+        _ => Err(CoreError::validation("locale must be ko-KR or en-US")),
+    }
+}
+
 pub async fn load_user(pool: &PgPool, user_id: Uuid) -> Result<User, CoreError> {
     let row = sqlx::query_as::<_, UserRow>(&format!(
         "SELECT {USER_COLUMNS} FROM penfii.users WHERE id = $1"

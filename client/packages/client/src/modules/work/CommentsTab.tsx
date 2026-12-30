@@ -28,6 +28,7 @@ import { fileMarkdown } from '../markdown-editor/references'
 import { useShortConflict } from '../markdown-editor/conflict'
 import type { MarkdownEditorHandle } from '../markdown-editor/types'
 import { markdownFits } from './ticketModel'
+import { focusIsLost } from '../../design/focusMain'
 import { TicketMarkdownEditor, TicketMarkdownView, useTicketMarkdownUploads } from './TicketMarkdown'
 import { UnsavedBlocker, type UnsavedCopy } from '../../ui/UnsavedBlocker'
 import { leavesTicketPanel } from './panelParam'
@@ -35,6 +36,7 @@ import { markWorded } from '../../ui/errorText'
 import { LinkedComment } from '../comments/LinkedComment'
 import { PersonAvatar } from '../people/faces'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 type EditResult = 'saved' | 'failed' | TicketComment
 
@@ -79,7 +81,7 @@ export function CommentList({ ticketId, workspaceId, onView, projectArchived = f
   const [resumed, setResumed] = useState<string | null>(null)
   const keptBase = (commentId: string) => keptEditBase(meId, 'ticket-comment', commentId)
   const listRef = useRef<HTMLDivElement>(null)
-  const [actionFailed, setActionFailed] = useState<false | 'error' | 'archived'>(false)
+  const [actionFailed, setActionFailed] = useState<false | 'error' | 'archived' | 'lost.save' | 'lost.done'>(false)
   // The line about an archived Project goes with the archiving.
   useEffect(() => { if (!projectArchived) setActionFailed((now) => (now === 'archived' ? false : now)) }, [projectArchived])
   // Edit and Delete are taken away when the Project is archived; the keyboard stays on their comment.
@@ -125,9 +127,9 @@ export function CommentList({ ticketId, workspaceId, onView, projectArchived = f
   }
 
   /** A write the Project's archiving refused: said so, and the Project list is read again so that the actions follow. */
-  function refused(cause: unknown) {
+  function refused(cause: unknown, lost: 'lost.save' | 'lost.done') {
     const archived = readOnlyRefusal(cause) === 'project'
-    setActionFailed(archived ? 'archived' : 'error')
+    setActionFailed(archived ? 'archived' : noAnswer(cause) ? lost : 'error')
     if (archived) void queryClient.invalidateQueries({ queryKey: queries.space(workspaceId).queryKey })
   }
 
@@ -160,7 +162,7 @@ export function CommentList({ ticketId, workspaceId, onView, projectArchived = f
         if (latest && latest.version !== expectedVersion) return latest
       }
       // The box stays, with what was typed in it.
-      refused(cause)
+      refused(cause, 'lost.save')
       return 'failed'
     }
   }
@@ -173,7 +175,7 @@ export function CommentList({ ticketId, workspaceId, onView, projectArchived = f
       await api.deleteTicketComment(ticketId, commentId)
       await refresh()
     } catch (cause) {
-      refused(cause)
+      refused(cause, 'lost.done')
     }
   }
 
@@ -236,7 +238,7 @@ export function CommentList({ ticketId, workspaceId, onView, projectArchived = f
           ))}
         </ol>
       ) : null}
-      {actionFailed ? <p className="board-error" role="alert">{t(actionFailed === 'archived' ? 'life.refused.project' : 'work.comments.actionError')}</p> : null}
+      {actionFailed ? <p className="board-error" role="alert">{t(actionFailed === 'archived' ? 'life.refused.project' : actionFailed === 'error' ? 'work.comments.actionError' : actionFailed)}</p> : null}
       {confirmDialog}
     </div>
   )
@@ -331,7 +333,7 @@ function TicketCommentEdit({ comment, initialDraft, keptBase, workspaceId, onSav
       void cancelByKey()
     }}>
       {/* Back, Forward or an in-app navigation that closes the panel asks the same question as Esc (PFI-049). */}
-      <UnsavedBlocker active={draft !== base.bodyMd || added} copy={COMMENT_LEAVE} leaves={leavesTicketPanel} leaveTone="danger" />
+      <UnsavedBlocker active={draft !== base.bodyMd || added} copy={COMMENT_LEAVE} leaves={leavesTicketPanel} leaveTone="danger" onLeave={onCancel} />
       <FileDropZone onFiles={addFiles} disabled={busy} className="comment-surface">
       <TicketMarkdownEditor
         ref={editRef}
@@ -374,6 +376,53 @@ function TicketCommentEdit({ comment, initialDraft, keptBase, workspaceId, onSav
   )
 }
 
+/**
+ * Brings a row into view, a row taller than its panel by its start, and does so again while sizes change after it (the
+ * "to top" strip that comes with the scroll shortens the panel; an image loads). A row the list has not drawn yet is
+ * waited for. All of it ends when the person does something; a scroll of theirs also stops the one on its way. The section
+ * tabs stay on top of the panel, so a row starts below them. Returns how to end it sooner.
+ */
+function keepInView(find: () => HTMLElement | null, behavior: ScrollBehavior): () => void {
+  let drawing: MutationObserver | undefined
+  let sizes: ResizeObserver | undefined
+  let panel: HTMLElement | null = null
+  const acts = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
+  const stop = (act?: Event) => {
+    if (panel && (act?.type === 'wheel' || act?.type === 'touchstart')) panel.scrollTo?.({ top: panel.scrollTop, behavior: 'instant' })
+    drawing?.disconnect()
+    sizes?.disconnect()
+    for (const act of acts) window.removeEventListener(act, stop, true)
+  }
+  const follow = (row: HTMLElement) => {
+    panel = row.parentElement
+    while (panel && !/auto|scroll/.test(getComputedStyle(panel).overflowY)) panel = panel.parentElement
+    const show = () => {
+      const tabs = row.closest('.ticket-section')?.querySelector<HTMLElement>(':scope > .tabs')
+      const covered = tabs && getComputedStyle(tabs).position === 'sticky' ? tabs.offsetHeight : 0
+      row.style.scrollMarginTop = `${String(covered)}px`
+      const room = (panel?.clientHeight || window.innerHeight) - covered
+      row.scrollIntoView?.({ block: row.getBoundingClientRect().height > room ? 'start' : 'nearest', behavior })
+    }
+    show()
+    if (typeof ResizeObserver !== 'function') return
+    sizes = new ResizeObserver(show)
+    for (const element of [row, row.parentElement, panel]) if (element) sizes.observe(element)
+  }
+  for (const act of acts) window.addEventListener(act, stop, true)
+  const row = find()
+  if (row) follow(row)
+  else {
+    drawing = new MutationObserver(() => {
+      const drawn = find()
+      if (!drawn) return
+      drawing?.disconnect()
+      follow(drawn)
+    })
+    drawing.observe(document.body, { childList: true, subtree: true })
+  }
+  return stop
+}
+
 /** The comment box lives outside the scrolling area so it is always at the bottom of the panel. */
 export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId: string; workspaceId: string; projectId?: string }) {
   const { t } = useI18n()
@@ -384,7 +433,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
   useUnsent(`ticket:${ticketId}`, 'comment', draft)
   const [busy, setBusy] = useState(false)
   // M53: a Ticket the person can no longer see or comment on is said, not offered for another try.
-  const [failed, setFailed] = useState<false | 'error' | 'offline' | 'accessEnded' | 'archived'>(false)
+  const [failed, setFailed] = useState<false | 'error' | 'lost' | 'offline' | 'accessEnded' | 'archived'>(false)
   const clearOffline = useCallback(() => setFailed((now) => (now === 'offline' ? false : now)), [])
   useClearWhenOnline(failed === 'offline', clearOffline)
   // "The Project is archived" is true only while it is (PFI-178): the line goes when the Project list, read again after the
@@ -406,6 +455,24 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
   const editorRef = useCallback((editor: MarkdownEditorHandle | null) => {
     focusEditor.current = editor
   }, [])
+  // A comment that was sent is brought into view, and the writing goes on in the box (PFI-362).
+  const [posted, setPosted] = useState<string | null>(null)
+  const composer = useRef<HTMLFormElement>(null)
+  useEffect(() => {
+    if (posted === null || busy) return
+    setPosted(null)
+    // A person who went on to another field or place while it was being sent keeps their focus.
+    const active = document.activeElement
+    const inBox = composer.current?.contains(active) === true
+    if (focusIsLost() || inBox) focusEditor.current?.focus({ immediate: true })
+    // Nor is the page moved under somebody who is typing elsewhere.
+    else if (active instanceof Element && active.closest('input, textarea, select, [contenteditable="true"]')) return
+    const still = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    stopKeeping.current()
+    stopKeeping.current = keepInView(() => document.querySelector<HTMLElement>(`[data-comment-id="${posted}"]`), still ? 'auto' : 'smooth')
+  }, [posted, busy])
+  const stopKeeping = useRef<() => void>(() => undefined)
+  useEffect(() => () => stopKeeping.current(), [])
   const blank = draft.trim() === ''
   const canSubmit = (!blank || readyIds.length > 0) && markdownFits(draft) && !busy && !blocking && !inlineFiles.blocking
 
@@ -423,7 +490,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
     const signature = JSON.stringify({ bodyMd, fileIds })
     if (key.current?.signature !== signature) key.current = { signature, key: newIdempotencyKey() }
     try {
-      await api.createTicketComment(ticketId, bodyMd, fileIds, key.current.key)
+      const created = await api.createTicketComment(ticketId, bodyMd, fileIds, key.current.key)
       key.current = null
       clearDraft()
       settleUnsent(`ticket:${ticketId}`, 'comment', draft)
@@ -433,6 +500,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
         queryClient.invalidateQueries({ queryKey: queryKeys.ticketComments(ticketId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.ticketActivity(ticketId) }),
       ])
+      setPosted(created?.id ?? null)
     } catch (cause) {
       // The text stays in the box for another try.
       const ended = isApiError(cause) && (cause.status === 404 || cause.status === 403)
@@ -443,7 +511,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
         // Ask for the Project's state again: the refusal is the server's word, the list is how this screen learns the rest.
         void queryClient.invalidateQueries({ queryKey: queries.space(workspaceId).queryKey })
       }
-      setFailed(readOnlyRefusal(cause) === 'project' ? 'archived' : ended ? 'accessEnded' : isOfflineRefusal(cause) ? 'offline' : 'error')
+      setFailed(readOnlyRefusal(cause) === 'project' ? 'archived' : ended ? 'accessEnded' : isOfflineRefusal(cause) ? 'offline' : noAnswer(cause) ? 'lost' : 'error')
       if (ended) void queryClient.invalidateQueries({ queryKey: queryKeys.ticket(ticketId) })
     } finally {
       running.current = false
@@ -453,6 +521,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
 
   return (
     <form
+      ref={composer}
       className="comment-form comment-composer"
       onSubmit={(event) => {
         event.preventDefault()
@@ -482,7 +551,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
         />
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {uploadFailed || inlineFiles.failed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
-        {failed ? <p className="board-error" role="alert">{t(failed === 'archived' ? 'life.refused.project' : failed === 'accessEnded' ? 'work.comments.accessEnded' : 'work.comments.error')}</p> : null}
+        {failed ? <p className="board-error" role="alert">{t(failed === 'archived' ? 'life.refused.project' : failed === 'accessEnded' ? 'work.comments.accessEnded' : failed === 'lost' ? 'lost.again' : 'work.comments.error')}</p> : null}
       </FileDropZone>
     </form>
   )

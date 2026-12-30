@@ -671,7 +671,9 @@ pub async fn velocity(
     limit: Option<i64>,
 ) -> Result<VelocityReport, CoreError> {
     let limit = crate::paging::clamp_limit(limit, VELOCITY_DEFAULT, VELOCITY_MAX);
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    crate::db::make_instance_key(&mut conn).await;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     require_project_role(&mut tx, project_id, actor_id, false).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
         .fetch_one(&mut *tx)
@@ -737,7 +739,8 @@ pub async fn status_summary(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<ProjectStatusSummary, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     require_project_role(&mut tx, project_id, actor_id, false).await?;
     let (now, today): (DateTime<Utc>, NaiveDate) = sqlx::query_as(
         "SELECT now(), (now() AT TIME ZONE w.time_zone)::date FROM penfii.projects p JOIN penfii.workspaces w ON w.id=p.workspace_id WHERE p.id=$1",

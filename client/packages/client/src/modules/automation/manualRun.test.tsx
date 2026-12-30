@@ -31,6 +31,27 @@ describe('Manual run dialog', () => {
     expect(await screen.findByText(/accepted/)).toBeTruthy()
   })
 
+  it('after a lost answer sends the same inputs with the same id, and changed inputs with one of their own', async () => {
+    api.runAutomationRule.mockRejectedValue(new TypeError('Failed to fetch'))
+    renderWithProviders(<ManualRunDialog rule={rule} projectId="p" ticketId="t1" onClose={() => {}} />)
+    const note = screen.getByLabelText('Note')
+    const press = async (times: number) => {
+      fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+      await waitFor(() => expect(api.runAutomationRule).toHaveBeenCalledTimes(times))
+      await screen.findByText(/we do not know whether it was done/)
+    }
+    fireEvent.change(note, { target: { value: 'urgent' } })
+    await press(1)
+    await press(2)
+    fireEvent.change(note, { target: { value: 'can wait' } })
+    await press(3)
+    const [first, second, third] = api.runAutomationRule.mock.calls.map((call) => call[1])
+    expect(second).toEqual(first)
+    expect(third.inputs).toEqual({ note: 'can wait' })
+    expect(third.requestId).not.toBe(first.requestId)
+    for (const body of [first, third]) expect(body.requestId).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+  })
+
   it('moves the focus to the result when the run is accepted, so it is not left on the removed Run button', async () => {
     renderWithProviders(<ManualRunDialog rule={rule} projectId="p" ticketId="t1" onClose={() => {}} />)
     fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'urgent' } })

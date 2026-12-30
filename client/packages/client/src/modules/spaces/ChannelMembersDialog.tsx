@@ -12,6 +12,7 @@ import { useSession } from '../identity'
 import { PersonPicker } from './PersonPicker'
 import { PersonAvatar } from '../people/faces'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * The people of a channel and a way to put more in, the same picker that adds people to a Team. The
@@ -72,7 +73,7 @@ export function ChannelMembersDialog({
       setNotice(t('channel.addPeople.removed', { name: member.displayName }))
     } catch (failure) {
       await queryClient.invalidateQueries({ queryKey: queryKeys.channelMembers(channelId) })
-      setError(isApiError(failure) && failure.code === 'last_manager' ? t('channel.addPeople.lastManager') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
+      setError(isApiError(failure) && failure.code === 'last_manager' ? t('channel.addPeople.lastManager') : noAnswer(failure) ? t('lost.done') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
     }
   }
 
@@ -85,7 +86,7 @@ export function ChannelMembersDialog({
       onChanged?.()
       setNotice(t('channel.addPeople.invitesSaved'))
     } catch (failure) {
-      setError(errorText(failure, t('error.generic'), t('error.dbUnavailable')))
+      setError(noAnswer(failure) ? t('lost.done') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
     }
   }
 
@@ -97,7 +98,7 @@ export function ChannelMembersDialog({
       await queryClient.invalidateQueries({ queryKey: queryKeys.channelMembers(channelId) })
       setNotice(t('channel.addPeople.added', { name: person.displayName }))
     } catch (failure) {
-      setError(errorText(failure, t('error.generic'), t('error.dbUnavailable')))
+      setError(noAnswer(failure) ? t('lost.done') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
     }
   }
 
@@ -115,7 +116,7 @@ export function ChannelMembersDialog({
       setNotice(t('channel.addPeople.roleSet', { name: member.displayName }))
     } catch (failure) {
       await queryClient.invalidateQueries({ queryKey: queryKeys.channelMembers(channelId) })
-      setError(isApiError(failure) && failure.code === 'last_manager' ? t('channel.addPeople.lastManager') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
+      setError(isApiError(failure) && failure.code === 'last_manager' ? t('channel.addPeople.lastManager') : noAnswer(failure) ? t('lost.done') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
     } finally {
       setRoleSaving(false)
     }

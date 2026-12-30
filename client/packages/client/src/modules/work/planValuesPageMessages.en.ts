@@ -19,7 +19,6 @@ export const planValuesPageEn: Record<keyof typeof planValuesPageKo, string> = {
   'work.estimate.unit.HOURS': 'Hours',
   'work.estimate.unit.NONE': 'No estimates',
   'work.panel.invalidValue': 'This value cannot be saved. Only a Task has an estimate, written in the Project unit, and work time must follow the rules.',
-  'work.restore.reason.estimate_unit_changed': 'The Project estimate unit changed, so that estimate cannot be restored',
   'work.schedule.title': 'Work schedule',
   'work.schedule.lead': 'Planned start and work time. The planned end is calculated from those two, and is separate from the due date.',
   'work.schedule.none': 'No work schedule.',

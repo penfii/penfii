@@ -21,6 +21,65 @@ struct Spec {
     inputs: &'static [(&'static str, &'static str, bool)],
 }
 
+/// The Korean name and description, the words the web app's template list shows.
+fn korean_words(id: &str) -> (&'static str, &'static str) {
+    match id {
+        "assign_on_status" => (
+            "상태에 도달하면 담당자 지정",
+            "티켓이 선택한 상태가 되면 선택한 사람(검토자나 알림 대상)을 담당자로 지정합니다. 별도의 검토자 필드는 없습니다.",
+        ),
+        "triage_new_ticket" => (
+            "새 티켓 분류",
+            "우선순위가 없는 새 티켓에 보통 우선순위와 선택한 담당자를 지정합니다.",
+        ),
+        "comment_when_done" => (
+            "완료되면 댓글",
+            "티켓이 완료 상태가 되면 누가 완료했는지 댓글을 남깁니다. 미완료 하위 작업·의존성 제한은 그대로 적용됩니다.",
+        ),
+        "due_tomorrow" => (
+            "마감 하루 전 알림",
+            "매일 아침 내일 마감인 티켓에 댓글을 남깁니다.",
+        ),
+        "overdue_notice" => (
+            "기한 초과 알림",
+            "마감일이 지난 뒤 일주일 동안 매일 댓글을 남깁니다.",
+        ),
+        "parent_start" => (
+            "첫 하위 작업이 시작되면 상위 시작",
+            "하위 작업이 진행 중 상태가 되고 상위 작업이 시작 전이면 상위 작업을 선택한 상태로 옮깁니다.",
+        ),
+        "parent_complete" => (
+            "모든 하위 작업이 끝나면 상위 완료",
+            "마지막 미완료 하위 작업이 완료되면 상위 작업을 선택한 상태로 옮깁니다. 상위 작업의 워크플로 제한은 그대로 적용되며, 거부되면 이 단계는 차단됩니다.",
+        ),
+        "weekly_status" => (
+            "채널 주간 현황",
+            "매주 금요일 17:00에 최근 7일간 완료된 티켓 수와 최대 20건의 목록을 선택한 채널에 올립니다. 프로젝트 밖 채널은 관리자의 공개 승인이 필요합니다.",
+        ),
+        "escalate_button" => (
+            "에스컬레이션 버튼",
+            "티켓에 버튼을 추가해 누르면 긴급으로 바꾸고 입력한 메모를 댓글로 남깁니다.",
+        ),
+        "recurring_task" => (
+            "반복 작업",
+            "매주 월요일 09:00에 이 프로젝트에 정한 제목의 티켓을 만들고, 사람을 고르면 그 사람에게 배정합니다.",
+        ),
+        "sprint_notice" => (
+            "스프린트 시작 알림",
+            "이 프로젝트의 스프린트가 시작되면 선택한 채널에 알림을 올립니다. 프로젝트 밖 채널은 관리자의 공개 승인이 필요합니다.",
+        ),
+        "cross_project_move" => (
+            "특정 상태에서 다른 프로젝트로 이동",
+            "티켓이 선택한 상태가 되면 선택한 프로젝트로 옮깁니다. 상태는 이름(없으면 분류)으로 맞추며, 자동으로 맞출 수 없는 값이 있으면 아무것도 옮기지 않고 \"매핑 필요\"로 멈춥니다.",
+        ),
+        "qa_mirror" => (
+            "특정 상태에서 QA 보드에 표시",
+            "티켓이 선택한 상태가 되면 선택한 프로젝트 보드의 첫 열에 미러를 놓습니다. 티켓은 그대로 있고, 미러는 그 보드의 집계에 들어가지 않습니다.",
+        ),
+        _ => unreachable!("every template has Korean words"),
+    }
+}
+
 const SPECS: &[Spec] = &[
     Spec {
         id: "assign_on_status",
@@ -168,7 +227,14 @@ fn target_project(inputs: &Map<String, Value>, project: Uuid) -> Result<Uuid, Co
     Ok(target)
 }
 
-fn definition(id: &str, project: Uuid, inputs: &Map<String, Value>) -> Result<Value, CoreError> {
+fn definition(
+    id: &str,
+    project: Uuid,
+    inputs: &Map<String, Value>,
+    korean: bool,
+) -> Result<Value, CoreError> {
+    // The words a rule writes. The `{{…}}` places and variable names are the same in both languages.
+    let say = |en: &'static str, ko: &'static str| if korean { ko } else { en };
     let scope = json!({"projectIds": [project], "channelIds": []});
     Ok(match id {
         "assign_on_status" => {
@@ -193,15 +259,15 @@ fn definition(id: &str, project: Uuid, inputs: &Map<String, Value>) -> Result<Va
         "comment_when_done" => json!({"schema": 1,
             "trigger": {"kind": "EVENT", "eventKind": "ticket.status_changed",
                 "filter": {"field": "statusCategory", "operator": "changedTo", "value": "DONE"}},
-            "branches": [{"actions": [{"kind": "comment", "params": {"format": "plain", "text": "{{ticket.key}} was completed by {{actor.name}}."}}]}],
+            "branches": [{"actions": [{"kind": "comment", "params": {"format": "plain", "text": say("{{ticket.key}} was completed by {{actor.name}}.", "{{actor.name}} 님이 {{ticket.key}}을(를) 완료했습니다.")}}]}],
             "scope": scope}),
         "due_tomorrow" => json!({"schema": 1,
             "trigger": {"kind": "DUE_DATE", "when": {"kind": "BEFORE", "days": 1}, "time": "09:00"},
-            "branches": [{"actions": [{"kind": "comment", "params": {"format": "plain", "text": "{{ticket.key}} is due tomorrow ({{ticket.dueOn}})."}}]}],
+            "branches": [{"actions": [{"kind": "comment", "params": {"format": "plain", "text": say("{{ticket.key}} is due tomorrow ({{ticket.dueOn}}).", "{{ticket.key}}의 마감일은 내일({{ticket.dueOn}})입니다.")}}]}],
             "scope": scope, "settings": {"timeZone": time_zone(inputs)}}),
         "overdue_notice" => json!({"schema": 1,
             "trigger": {"kind": "DUE_DATE", "when": {"kind": "OVERDUE", "days": 7}, "time": "09:00"},
-            "branches": [{"actions": [{"kind": "comment", "params": {"format": "plain", "text": "{{ticket.key}} is overdue (due {{ticket.dueOn}})."}}]}],
+            "branches": [{"actions": [{"kind": "comment", "params": {"format": "plain", "text": say("{{ticket.key}} is overdue (due {{ticket.dueOn}}).", "{{ticket.key}}의 기한이 지났습니다(마감일 {{ticket.dueOn}}).")}}]}],
             "scope": scope, "settings": {"timeZone": time_zone(inputs)}}),
         "parent_start" => {
             let status = id_input(inputs, "statusId")?;
@@ -233,16 +299,16 @@ fn definition(id: &str, project: Uuid, inputs: &Map<String, Value>) -> Result<Va
                 "branches": [{"actions": [{"kind": "send_channel_message", "params": {
                     "format": "plain",
                     "channelId": channel,
-                    "text": "Weekly status: {{search.count}} tickets completed in the last 7 days.\n{{search.list}}\nNot listed here: {{search.more}}"}}]}],
+                    "text": say("Weekly status: {{search.count}} tickets completed in the last 7 days.\n{{search.list}}\nNot listed here: {{search.more}}", "주간 현황: 최근 7일 동안 티켓 {{search.count}}건을 완료했습니다.\n{{search.list}}\n여기에 없는 티켓: {{search.more}}건")}}]}],
                 "scope": {"projectIds": [project], "channelIds": [channel]},
                 "settings": {"timeZone": time_zone(inputs)}})
         }
         "escalate_button" => json!({"schema": 1,
-            "trigger": {"kind": "MANUAL", "buttonLabel": "Escalate", "targetKind": "TICKET", "runnableBy": "EDITOR",
-                "variables": [{"name": "note", "valueType": "TEXT", "required": true, "label": "Note"}]},
+            "trigger": {"kind": "MANUAL", "buttonLabel": say("Escalate", "에스컬레이션"), "targetKind": "TICKET", "runnableBy": "EDITOR",
+                "variables": [{"name": "note", "valueType": "TEXT", "required": true, "label": say("Note", "메모")}]},
             "branches": [{"actions": [
                 {"kind": "update_fields", "params": {"priority": "URGENT"}},
-                {"kind": "comment", "params": {"format": "plain", "text": "Escalated by {{actor.name}}: {{input.note}}"}}]}],
+                {"kind": "comment", "params": {"format": "plain", "text": say("Escalated by {{actor.name}}: {{input.note}}", "{{actor.name}} 님이 에스컬레이션했습니다: {{input.note}}")}}]}],
             "scope": scope}),
         "recurring_task" => {
             let title = inputs
@@ -270,7 +336,7 @@ fn definition(id: &str, project: Uuid, inputs: &Map<String, Value>) -> Result<Va
                 "branches": [{"actions": [{"kind": "send_channel_message", "params": {
                     "format": "plain",
                     "channelId": channel,
-                    "text": "A new sprint has started. Check the sprint board for what is planned."}}]}],
+                    "text": say("A new sprint has started. Check the sprint board for what is planned.", "새 스프린트가 시작되었습니다. 스프린트 보드에서 계획한 작업을 확인하세요.")}}]}],
                 "scope": {"projectIds": [project], "channelIds": [channel]}})
         }
         "cross_project_move" => {
@@ -316,6 +382,7 @@ pub async fn create_from_template(
         None,
         None,
         inputs,
+        None,
     )
     .await
 }
@@ -333,6 +400,7 @@ pub async fn create_from_template_with(
     description: Option<String>,
     owner_user_id: Option<Uuid>,
     inputs: &Map<String, Value>,
+    locale: Option<&str>,
 ) -> Result<AutomationRuleDetail, CoreError> {
     create_from_template_keyed(
         pool,
@@ -344,6 +412,7 @@ pub async fn create_from_template_with(
         description,
         owner_user_id,
         inputs,
+        locale,
         None,
     )
     .await
@@ -361,12 +430,23 @@ pub async fn create_from_template_keyed(
     description: Option<String>,
     owner_user_id: Option<Uuid>,
     inputs: &Map<String, Value>,
+    locale: Option<&str>,
     idempotency_key: Option<&str>,
 ) -> Result<AutomationRuleDetail, CoreError> {
     let spec = SPECS
         .iter()
         .find(|s| s.id == template_id)
         .ok_or(CoreError::NotFound)?;
+    // No value means English, not the account's language: what a script made before stays what it makes (PFI-358).
+    if let Some(locale) = locale {
+        crate::identity::require_locale(locale)?;
+    }
+    let korean = locale == Some("ko-KR");
+    let (default_name, default_description) = if korean {
+        korean_words(spec.id)
+    } else {
+        (spec.name, spec.description)
+    };
     for (input, _, required) in spec.inputs {
         if *required && inputs.get(*input).is_none_or(Value::is_null) {
             return Err(CoreError::validation(format!("{input} is required")));
@@ -403,7 +483,7 @@ pub async fn create_from_template_keyed(
         .ok_or_else(|| CoreError::validation("projectId is not a project of this workspace"))?;
         inputs.insert("columnId".into(), json!(column));
     }
-    let definition = definition(spec.id, project_id, &inputs)?;
+    let definition = definition(spec.id, project_id, &inputs, korean)?;
     // A rule that acts on a second project is a multi-project (workspace) rule: a project rule's scope is its own
     // project only, and only a workspace administrator approves more than one.
     let cross_project = matches!(spec.id, "cross_project_move" | "qa_mirror");
@@ -421,11 +501,11 @@ pub async fn create_from_template_keyed(
             project_id: (!cross_project).then_some(project_id),
             name: name
                 .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| spec.name.to_string()),
+                .unwrap_or_else(|| default_name.to_string()),
             description: Some(
                 description
                     .filter(|d| !d.trim().is_empty())
-                    .unwrap_or_else(|| spec.description.to_string()),
+                    .unwrap_or_else(|| default_description.to_string()),
             ),
             owner_user_id,
             definition: Some(definition),

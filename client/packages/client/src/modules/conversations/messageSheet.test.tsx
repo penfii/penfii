@@ -106,6 +106,18 @@ describe('a message on a phone', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
+  it('offers no way to its actions while the message is being edited, so it cannot be deleted under the box (PFI-299)', () => {
+    const view = row({ bodyMd: 'hello' })
+    const article = view.container.querySelector('article') as Element
+    hold(article, 'touch')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    expect(screen.queryByRole('button', { name: 'Message actions' })).toBeNull()
+    hold(article, 'touch')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+    expect(screen.getByRole('button', { name: 'Message actions' })).toBeTruthy()
+  })
+
   it('has a visible actions button, because there is no hover: it opens the same sheet', () => {
     const view = row()
     fireEvent.click(view.container.querySelector('.message-more') as Element)

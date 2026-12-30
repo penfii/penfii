@@ -18,7 +18,8 @@ pub async fn impact(
     id: Uuid,
     recently_authenticated: bool,
 ) -> Result<SpacePurgeImpact, CoreError> {
-    let mut conn = pool.acquire().await?;
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
     let window = crate::identity::reauth_window_seconds();
     match kind {
         Kind::Project => {

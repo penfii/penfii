@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import type { BulkChange, BulkItemResult, BulkResult } from '@penfii/contracts'
 import { Button, useConfirm } from '../../design/ui'
-import { BULK_REQUEST_LIMIT, archivePlan, runBulkChange, runLifecycle } from './bulkLifecycle'
+import { BULK_REQUEST_LIMIT, answerLost, archivePlan, runBulkChange, runLifecycle } from './bulkLifecycle'
 import { ArchiveExcluded, announceArchived } from './archiveFeedback'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
@@ -10,6 +10,7 @@ import { PRIORITIES } from './ticketModel'
 import type { WorkTicket } from './viewModel'
 import { useStateGate } from './statePaths'
 import { queries } from '../../data/queries'
+import { noAnswer } from '../../ui/lostAnswer'
 
 export type Field = 'STATUS' | 'ASSIGNEE' | 'PRIORITY' | 'ADD_LABELS' | 'REMOVE_LABELS' | 'SPRINT' | 'ADD_MILESTONES' | 'REMOVE_MILESTONES'
 
@@ -43,6 +44,8 @@ export function failureKey(item: BulkItemResult): MessageKey | null {
       return 'bulk.fail.not_finished'
     case 'ticket_trashed':
       return 'bulk.fail.ticket_trashed'
+    case 'no_answer':
+      return 'lost.done'
     case 'not_processed':
       return 'bulk.lifecycle.notProcessed'
     case null:
@@ -244,8 +247,8 @@ export function BulkBar({
       {archiving ? <p className="hint" role="status">{t('bulk.lifecycle.running', { done: archiving.done, total: archiving.total })}</p> : null}
       {progress ? <p className="hint" role="status">{t('bulk.progress', { done: progress.done.toLocaleString(locale), total: progress.total.toLocaleString(locale) })}</p> : null}
       {dialog}
-      {locked ? <small className="field-hint">{t('bulk.oneProject')}</small> : null}
-      {bulk.isError ? <p className="board-error" role="alert">{t('bulk.error')}</p> : null}
+      {locked && selected.length > 0 ? <small className="field-hint">{t('bulk.oneProject')}</small> : null}
+      {bulk.isError ? <p className="board-error" role="alert">{t(noAnswer(bulk.error) ? 'lost.done' : 'bulk.error')}</p> : null}
       <BulkResultView result={result} names={names} />
     </div>
   )
@@ -258,7 +261,7 @@ export function BulkResultView({ result, names }: { result: BulkResult | null; n
   const failed = result.items.filter((item) => !item.ok)
   return (
         <div className={failed.length > 0 ? 'bulk-result has-failures' : 'bulk-result'} role="status">
-          <strong>{t('bulk.result', { total: result.total, ok: result.succeeded, failed: result.failed })}</strong>
+          <strong>{answerLost(result) ? t('lost.done') : t('bulk.result', { total: result.total, ok: result.succeeded, failed: result.failed })}</strong>
           {failed.length > 0 ? (
             <ul className="bulk-failures">
               {failed.map((item) => {

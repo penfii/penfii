@@ -315,15 +315,11 @@ async fn project_permissions(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RoleBody {
-    pub role: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GrantBody {
-    pub role: Option<String>,
-    /// PFI-239: the direct role that was read (`null`: none). Absent compares nothing.
+    /// Required; `null` ends a Team's participation. Left out is not `null`: it must not end anything.
+    #[serde(default, deserialize_with = "crate::extract::present_or_null")]
+    pub role: Option<Option<String>>,
+    /// PFI-239, PFI-308: the role that was read (`null`: none). Absent compares nothing.
     #[serde(default, deserialize_with = "crate::extract::present_or_null")]
     pub expected_role: Option<Option<String>>,
 }
@@ -336,6 +332,7 @@ async fn set_project_grant(
 ) -> Result<Response, ApiError> {
     let role = body
         .role
+        .flatten()
         .ok_or_else(|| penfii_core::CoreError::validation("role is required"))?;
     let notices = project_access::set_grant(
         &state.pool,
@@ -393,14 +390,18 @@ async fn set_project_team_participation(
     State(state): State<AppState>,
     Path((id, team_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
-    Body(body): Body<RoleBody>,
+    Body(body): Body<GrantBody>,
 ) -> Result<Response, ApiError> {
+    let role = body
+        .role
+        .ok_or_else(|| penfii_core::CoreError::validation("role is required"))?;
     let notices = project_access::set_team_participation(
         &state.pool,
         user_id,
         id,
         team_id,
-        body.role.as_deref(),
+        role.as_deref(),
+        body.expected_role.as_ref().map(Option::as_deref),
     )
     .await?;
     state.publish(notices);

@@ -118,7 +118,10 @@ describe('a create that is on its way', () => {
     type(title, 'first')
     const press = async () => {
       await act(async () => { create() })
-      await screen.findByText(/Could not create the ticket/)
+      // It may have been made: not claimed either way, and what is safe is said.
+      await screen.findByText(/we do not know whether it was done.*Pressing again unchanged does not do it twice/)
+      expect(screen.queryByText(/Could not create the ticket/)).toBeNull()
+      expect((await titleBox()).value).not.toBe('')
     }
     await press()
     await press()

@@ -22,6 +22,8 @@ pub struct Failure {
     /// What to send instead, where the failure has one fixed answer (`content_format_required`, `representation_removed`).
     pub hint: Option<&'static str>,
     pub details: serde_json::Map<String, Value>,
+    /// Made from a state that is no longer the current one, or against one that forbids it.
+    conflict: bool,
 }
 
 impl Failure {
@@ -32,6 +34,7 @@ impl Failure {
             needed_scopes: Vec::new(),
             hint: None,
             details: serde_json::Map::new(),
+            conflict: false,
         }
     }
 
@@ -69,6 +72,21 @@ impl Failure {
             _ => "error",
         }
     }
+
+    /// What `/metrics` counts the call as: one of `penfii_core::metrics::MCP_OUTCOMES`.
+    pub(crate) fn counted_as(&self) -> &'static str {
+        match self.code {
+            "insufficient_scope" | "policy_denied" | "forbidden" => "denied",
+            "rate_limited" => "rate_limited",
+            _ if self.conflict => "conflict",
+            _ => "error",
+        }
+    }
+
+    fn of_a_conflict(mut self) -> Self {
+        self.conflict = true;
+        self
+    }
 }
 
 impl From<CoreError> for Failure {
@@ -103,9 +121,11 @@ impl From<CoreError> for Failure {
                 extra,
             } if !extra.is_empty() => {
                 let extra = mcp_names(extra);
-                Self::new(code, format!("{message} {}", json!(extra))).with_details(extra)
+                Self::new(code, format!("{message} {}", json!(extra)))
+                    .with_details(extra)
+                    .of_a_conflict()
             }
-            CoreError::Conflict { code, message, .. } => Self::new(code, message),
+            CoreError::Conflict { code, message, .. } => Self::new(code, message).of_a_conflict(),
             CoreError::ReauthRequired { .. } => {
                 Self::new("reauth_required", "recent authentication is required")
             }
@@ -643,9 +663,7 @@ pub(crate) fn announce(
     ctx: &McpContext,
     changes: impl IntoIterator<Item = penfii_core::ChangeNotice>,
 ) {
-    for change in changes {
-        let _ = ctx.changes.send(change);
-    }
+    penfii_core::platform::send_changes(&ctx.changes, changes);
 }
 
 /// A Ticket command's result. The log names the Ticket but no revision: the revision a call wrote

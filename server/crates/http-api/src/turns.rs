@@ -9,7 +9,7 @@ use axum::http::Method;
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::Response;
-use penfii_core::fairness::{Turn, UserGates};
+use penfii_core::fairness::{Surface, Turn, UserGates};
 use uuid::Uuid;
 
 use crate::error::ApiError;
@@ -58,7 +58,7 @@ pub(crate) async fn enter(parts: &Parts, user: Uuid) -> Result<(), ApiError> {
     if let Some(place) = parts.extensions.get::<Place>()
         && place.turn.get().is_none()
     {
-        let turn = place.gates.enter(user).await?;
+        let turn = place.gates.enter(user, Surface::Web).await?;
         let _ = place.turn.set(turn);
     }
     Ok(())

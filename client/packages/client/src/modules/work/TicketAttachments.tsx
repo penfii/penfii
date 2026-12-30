@@ -14,6 +14,7 @@ import { useFileUploads } from '../files/useFileUploads'
 import { TrashIcon } from '../../design/icons'
 import { IconButton, useConfirm } from '../../design/ui'
 import { QueryError } from '../../ui/QueryError'
+import { noAnswer } from '../../ui/lostAnswer'
 
 export type TicketAttachmentHandle = { addFiles: (files: File[]) => void }
 
@@ -23,7 +24,7 @@ export const TicketAttachments = forwardRef<TicketAttachmentHandle, { ticket: Ti
   const session = useSession()
   const queryClient = useQueryClient()
   const attachments = useQuery(queries.ticketAttachments(ticket.id))
-  const [removeFailed, setRemoveFailed] = useState(false)
+  const [removeFailed, setRemoveFailed] = useState<false | 'lost.done' | 'work.attachments.removeError'>(false)
   const { confirm, dialog: confirmDialog } = useConfirm()
   const { uploads, addFiles, retry, remove } = useFileUploads({
     workspaceId: ticket.workspaceId,
@@ -40,8 +41,8 @@ export const TicketAttachments = forwardRef<TicketAttachmentHandle, { ticket: Ti
     try {
       await api.deleteTicketAttachment(ticket.id, attachmentId)
       await queryClient.invalidateQueries({ queryKey: queryKeys.ticketAttachments(ticket.id) })
-    } catch {
-      setRemoveFailed(true)
+    } catch (cause) {
+      setRemoveFailed(noAnswer(cause) ? 'lost.done' : 'work.attachments.removeError')
     }
   }
 
@@ -63,7 +64,7 @@ export const TicketAttachments = forwardRef<TicketAttachmentHandle, { ticket: Ti
           }
         />
         <UploadCards items={uploads} onRetry={retry} onRemove={remove} />
-        {removeFailed ? <p className="board-error" role="alert">{t('work.attachments.removeError')}</p> : null}
+        {removeFailed ? <p className="board-error" role="alert">{t(removeFailed)}</p> : null}
         {canEdit ? <div className="attachment-actions"><AttachButton onFiles={addFiles} /></div> : null}
       </FileDropZone>
       {confirmDialog}

@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { BULK_FIELDS, BulkResultView, useArchiveAction, useBulkForm, selectedText, type Field } from './BulkBar'
 import type { WorkTicket } from './viewModel'
 import { ArchiveExcluded } from './archiveFeedback'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * Select mode on a phone: the List's rows get a check, and this bar holds what can be done with
@@ -78,7 +79,7 @@ export function PhoneBulk({
             {options.map((option) => (
               <SheetRow key={option.value} selected={picked && option.value === value} disabled={option.blocked !== undefined} hint={option.blocked} onClick={() => { setValue(option.value); setPicked(true) }}>{option.label}</SheetRow>
             ))}
-            {bulk.isError ? <p className="board-error" role="alert">{t('bulk.error')}</p> : null}
+            {bulk.isError ? <p className="board-error" role="alert">{t(noAnswer(bulk.error) ? 'lost.done' : 'bulk.error')}</p> : null}
             <button type="button" className="btn btn-primary m-sheet-apply" disabled={!ready || !picked || bulk.isPending} onClick={apply}>{t('bulk.applyTo', { count: selected.length })}</button>
           </>
         )}

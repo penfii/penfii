@@ -1,5 +1,5 @@
 .connection-pill { display: inline-flex; justify-content: center; }
-.connection-pill button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 2px var(--space-2); border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--text); font-size: .72rem; line-height: 1.2; cursor: pointer; }
+.connection-pill button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 2px var(--space-2); border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--text); font-size: max(.72rem, 10px); line-height: 1.2; cursor: pointer; }
 .connection-pill svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .rail .connection-pill button { flex-direction: column; border-radius: var(--radius-md, 8px); padding: 4px; max-width: 100%; text-align: center; }
 .connection-pill.is-icon button { min-width: 44px; min-height: 44px; justify-content: center; }

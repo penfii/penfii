@@ -104,6 +104,21 @@ pub async fn recover_manager(
     user_id: Uuid,
 ) -> Result<DocManagerRecovery, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Doc(page_id),
+        Some(actor),
+    )
+    .await?;
+    // PFI-334: the rights before the row, which a long deletion may hold, and again under its lock.
+    let workspace: Uuid = sqlx::query_scalar(
+        "SELECT workspace_id FROM penfii.doc_pages WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(page_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    crate::admin::require_manager(&mut tx, workspace, actor).await?;
     let page: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT workspace_id, visibility FROM penfii.doc_pages
          WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",

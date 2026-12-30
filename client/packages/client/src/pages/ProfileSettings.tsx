@@ -14,6 +14,7 @@ import { queryKeys } from '../data/queryKeys'
 import { errorText } from '../ui/errorText'
 import { LABEL_MAX, labelProblem } from '../ui/labelRule'
 import { JOB_TITLE_MAX, STATUS_TEXT_MAX } from '../ui/fieldLimits'
+import { noAnswer } from '../ui/lostAnswer'
 import { shortLength } from '../ui/shortCount'
 import { UnsavedBlocker, type UnsavedCopy } from '../ui/UnsavedBlocker'
 import {
@@ -47,7 +48,7 @@ function zones(): string[] {
 /** The server refuses control characters in every profile text (a pasted tab is one). */
 const CONTROL = /\p{Cc}/u
 
-type Feedback = { kind: 'saved'; at: Date } | { kind: 'failed' } | { kind: 'conflict' }
+type Feedback = { kind: 'saved'; at: Date } | { kind: 'failed'; lost: boolean } | { kind: 'conflict' }
 
 export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
   const { t, locale } = useI18n()
@@ -217,7 +218,7 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
         setNameError(t('profile.nameRejected'))
         nameRef.current?.focus()
       } else {
-        setFeedback({ kind: 'failed' })
+        setFeedback({ kind: 'failed', lost: noAnswer(caught) })
       }
       return false
     } finally {
@@ -249,6 +250,7 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
       await readPhotoAgain()
     } catch (caught) {
       if (isApiError(caught) && caught.code === 'storage_unavailable') setError(t('error.storageUnavailable'))
+      else if (noAnswer(caught)) setError(t('lost.done'))
       else if (isApiError(caught)) setError(errorText(caught, t('profile.photoError')))
       else setError(t('profile.photoError'))
     } finally {
@@ -311,7 +313,7 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
                       setPhotoBusy(true)
                       void api.deleteAvatar().then(async () => {
                         await readPhotoAgain()
-                      }).catch((caught: unknown) => setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))).finally(() => setPhotoBusy(false))
+                      }).catch((caught: unknown) => setError(noAnswer(caught) ? t('lost.done') : errorText(caught, t('error.generic'), t('error.dbUnavailable')))).finally(() => setPhotoBusy(false))
                     }}
                   >
                     {t('profile.remove')}
@@ -392,7 +394,7 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
             <div className="profile-savebar" data-state={busy ? 'busy' : feedback?.kind ?? (dirty ? 'dirty' : 'idle')}>
               {feedback?.kind === 'failed' ? (
                 <p className="savebar-problem" role="alert">
-                  {t('profile.saveFailed')} <Button type="submit" variant="secondary" disabled={busy}>{t('profile.saveRetry')}</Button>
+                  {t(feedback.lost ? 'lost.save' : 'profile.saveFailed')} <Button type="submit" variant="secondary" disabled={busy}>{t('profile.saveRetry')}</Button>
                 </p>
               ) : null}
               {feedback?.kind === 'conflict' ? (

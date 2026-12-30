@@ -174,6 +174,13 @@ pub async fn set(
     input: PolicyInput,
 ) -> Result<McpPolicy, CoreError> {
     let mut tx = pool.begin().await?;
+    // PFI-334: an admin whose role is being taken away saves nothing (contract K5.3).
+    crate::platform::permission_admin_lock(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+        Some(session.user.id),
+    )
+    .await?;
     let role = access::require_member(&mut tx, workspace_id, session.user.id).await?;
     if role != "OWNER" && role != "ADMIN" {
         return Err(CoreError::forbidden(

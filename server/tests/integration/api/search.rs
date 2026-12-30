@@ -789,6 +789,8 @@ async fn search_is_separate_from_commands_and_recovers_after_an_outage(pool: PgP
     )
     .await;
     assert_eq!(b["results"].as_array().unwrap().len(), 2, "{b}");
+    // Document by document the index says what PostgreSQL says (PFI-332).
+    assert_eq!(super::search_verify::differences(&sw, false).await, []);
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -854,6 +856,10 @@ async fn a_full_rebuild_keeps_search_working_and_ends_with_the_same_documents(po
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids.len(), 31);
+    // The events of what this test wrote are still waiting; a change made during a rebuild arrives this way.
+    index_now(&sw, workspace_id).await;
+    // Document by document the index says what PostgreSQL says (PFI-332).
+    assert_eq!(super::search_verify::differences(&sw, false).await, []);
 }
 
 /// FEA-007: what a person types against what the index answers, for the word forms that the

@@ -348,6 +348,145 @@ async fn the_dispatcher_survives_failures_duplicates_crashes_and_parallel_runs(p
     assert_eq!(total, 11);
 }
 
+/// Closes the connection of whoever runs `what` (a trigger event) on `table`, at the end of that statement: PostgreSQL
+/// goes away after the work and before the commit.
+async fn cut_connection_on(pool: &PgPool, table: &str, what: &str) {
+    sqlx::raw_sql(&format!(
+        "CREATE OR REPLACE FUNCTION penfii.p62_cut() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL; END $$;
+         CREATE TRIGGER p62_cut AFTER {what} ON penfii.{table} EXECUTE FUNCTION penfii.p62_cut()"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn reconnect(pool: &PgPool, table: &str) {
+    sqlx::raw_sql(&format!("DROP TRIGGER p62_cut ON penfii.{table}"))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A connection lost before each commit of the pipeline (fan-out, PostgreSQL consumer, the report of an external
+/// consumer), and an event whose transaction commits after a later one was delivered. In the end the events, their
+/// receipts and the effects are the same set: nothing lost, nothing twice.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_lost_connection_at_any_commit_loses_and_repeats_nothing(pool: PgPool) {
+    use penfii_core::events::{self, ExternalConsumer, PgConsumer};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    let world = &World::new(pool).await;
+    let pool = &world.pool;
+    probe_table(pool).await;
+    let ws = workspace(world, &format!("p62-cut-{}", Uuid::new_v4())).await;
+    let inner = Arc::new(p62_probe::Probe::new("inner", 0, false));
+    let outer = Arc::new(p62_probe::ExternalProbe {
+        name: "outer",
+        calls: 0.into(),
+    });
+    let mut registry = fast_registry(ws);
+    registry.pg = vec![inner.clone()];
+    registry.external = vec![outer.clone()];
+    // The lease of a worker that went away is over at once.
+    registry.lease_secs = 0;
+    events::run_until_idle(pool, &registry).await.unwrap();
+
+    let emit = async |conn: &mut sqlx::PgConnection| {
+        events::emit_simple(
+            conn,
+            ws,
+            "TICKET",
+            Uuid::new_v4(),
+            "ticket.updated",
+            None,
+            json!({}),
+        )
+        .await
+        .unwrap()
+    };
+    let mut tx = pool.begin().await.unwrap();
+    for _ in 0..5 {
+        emit(&mut tx).await;
+    }
+    tx.commit().await.unwrap();
+    let waiting = "SELECT count(*) FROM penfii.outbox o JOIN penfii.domain_events e USING (event_id)
+                   WHERE e.workspace_id=$1 AND e.event_kind='ticket.updated' AND o.dispatched_at IS NULL";
+    let count = async |sql: &str| -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(ws)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+
+    cut_connection_on(pool, "outbox", "UPDATE").await;
+    events::fan_out(pool, &registry, 100).await.unwrap_err();
+    reconnect(pool, "outbox").await;
+    assert_eq!(count(waiting).await, 5);
+    assert!(receipt_states(pool, "inner", ws).await.is_empty());
+    assert_eq!(events::fan_out(pool, &registry, 100).await.unwrap(), 5);
+
+    let consumer: Arc<dyn PgConsumer> = inner.clone();
+    cut_connection_on(pool, "consumer_receipts", "UPDATE OF state").await;
+    events::run_pg_consumer(pool, &registry, &consumer)
+        .await
+        .unwrap_err();
+    assert_eq!(inner.calls.load(Ordering::SeqCst), 5);
+    assert_eq!(probe_count(pool, "inner", ws).await, 0, "rolled back");
+    reconnect(pool, "consumer_receipts").await;
+
+    // The external effect happened and its report was lost: the claim is made first, then the connection is cut.
+    let consumer: Arc<dyn ExternalConsumer> = outer.clone();
+    sqlx::raw_sql(
+        "CREATE FUNCTION penfii.p62_cut_done() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN IF NEW.state = 'DONE' THEN PERFORM pg_terminate_backend(pg_backend_pid()); END IF; RETURN NULL; END $$;
+         CREATE TRIGGER p62_cut AFTER UPDATE ON penfii.consumer_receipts FOR EACH ROW EXECUTE FUNCTION penfii.p62_cut_done()",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    events::run_external_consumer(pool, &registry, &consumer)
+        .await
+        .unwrap_err();
+    assert_eq!(probe_count(pool, "outer", ws).await, 1, "it had its effect");
+    reconnect(pool, "consumer_receipts").await;
+
+    events::run_until_idle(pool, &registry).await.unwrap();
+    assert_eq!(probe_count(pool, "inner", ws).await, 5);
+
+    // Written first, committed last: the later one is delivered meanwhile.
+    let mut late = pool.begin().await.unwrap();
+    emit(&mut late).await;
+    let mut tx = pool.begin().await.unwrap();
+    emit(&mut tx).await;
+    tx.commit().await.unwrap();
+    events::run_until_idle(pool, &registry).await.unwrap();
+    assert_eq!(probe_count(pool, "inner", ws).await, 6);
+    late.commit().await.unwrap();
+    events::run_until_idle(pool, &registry).await.unwrap();
+
+    assert_eq!(count(waiting).await, 0);
+    for consumer in ["inner", "outer"] {
+        assert_eq!(probe_count(pool, consumer, ws).await, 7, "{consumer}");
+        let states = receipt_states(pool, consumer, ws).await;
+        assert_eq!(states.len(), 7, "{consumer}: {states:?}");
+        assert!(
+            states.iter().all(|(state, _)| state == "DONE"),
+            "{consumer}: {states:?}"
+        );
+    }
+    // The original, the delivery record and the effect of every event, side by side.
+    let unmatched = "SELECT count(*) FROM (SELECT event_id FROM penfii.domain_events
+                                           WHERE workspace_id=$1 AND event_kind='ticket.updated') e
+                     CROSS JOIN (VALUES ('inner'), ('outer')) c(name)
+                     LEFT JOIN penfii.consumer_receipts r ON r.event_id=e.event_id AND r.consumer=c.name AND r.state='DONE'
+                     LEFT JOIN penfii.p62_probe p ON p.event_id=e.event_id AND p.consumer=c.name
+                     WHERE r.event_id IS NULL OR p.event_id IS NULL";
+    assert_eq!(count(unmatched).await, 0);
+    assert_eq!(inner.calls.load(Ordering::SeqCst), 5 + 7);
+}
+
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn dead_deliveries_are_listed_and_requeued_safely(pool: PgPool) {
     use penfii_core::events;

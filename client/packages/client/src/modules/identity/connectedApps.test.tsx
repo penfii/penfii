@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api'
 import { I18nProvider } from '../../i18n/I18nProvider'
 import { LOCALE_STORAGE_KEY } from '../../i18n/messages'
@@ -25,6 +25,7 @@ function mount() {
 }
 
 describe('connected apps', () => {
+  beforeEach(() => { vi.spyOn(api, 'listWorkspaces').mockResolvedValue([]) })
   afterEach(() => { vi.restoreAllMocks() })
 
   it('shows the address of the chosen tools and says the permissions in words', async () => {
@@ -70,6 +71,30 @@ describe('connected apps', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /again|retry/i })).toBeTruthy(), { timeout: 5000 })
     expect(screen.queryByText('No apps are connected')).toBeNull()
     expect(screen.getByRole('textbox')).toBeTruthy()
+  })
+
+  it('says where Workspace policy blocks AI apps or lets them only read, and nothing for the others (PFI-361)', async () => {
+    vi.spyOn(api, 'serverInfo').mockResolvedValue(info(['mcp']))
+    vi.spyOn(api, 'oauthGrants').mockResolvedValue([grant('Codex', ['ticket:read'])])
+    const revoke = vi.spyOn(api, 'revokeOAuthGrant').mockResolvedValue(undefined)
+    vi.spyOn(api, 'listWorkspaces').mockResolvedValue(['Off', 'Look', 'Open', 'Unread'].map((name) => ({ id: name, name })) as Awaited<ReturnType<typeof api.listWorkspaces>>)
+    const flags: Record<string, [boolean, boolean]> = { Off: [false, false], Look: [true, false], Open: [true, true] }
+    vi.spyOn(api, 'mcpPolicy').mockImplementation(async (id) => {
+      const [mcpEnabled, allowWrite] = flags[id] ?? []
+      if (mcpEnabled === undefined) throw new Error('down')
+      return { mcpEnabled, allowWrite } as Awaited<ReturnType<typeof api.mcpPolicy>>
+    })
+    mount()
+    expect(await screen.findByText('Off: AI app (MCP) access is blocked by workspace policy.')).toBeTruthy()
+    expect(await screen.findByText('Look: AI apps can only read, by workspace policy.')).toBeTruthy()
+    expect(screen.queryByText(/^(Open|Unread):/)).toBeNull()
+    // A policy that cannot be read takes nothing away.
+    // One app is asked about too: it cannot be undone.
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(revoke).not.toHaveBeenCalled()
+    const dialog = screen.getByRole('dialog', { name: 'Disconnect Codex?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith('Codex'))
   })
 
   // UI-2 R-12: one press ended every app's access, with no question.

@@ -22,11 +22,21 @@ describe('errorText while the server is away', () => {
     ['a coded 503 without a sentence', new ApiError(503, 'maintenance', 'HTTP 503'), AWAY],
     ['no answer at all', new TypeError('Failed to fetch'), AWAY],
     ['the database away', new ApiError(503, 'db_unavailable', 'db'), 'database'],
-    ['a coded 500', new ApiError(500, 'internal', 'Something specific'), 'Something specific'],
+    ['a coded 500, whose sentence is the server\'s own', new ApiError(500, 'internal', 'internal error'), 'fallback'],
     ['a refusal with its sentence', new ApiError(403, 'forbidden', 'Not yours'), 'Not yours'],
     ['a status without a sentence below 500', new ApiError(413, 'error', 'HTTP 413'), 'fallback'],
     ['anything else', new Error('boom'), 'fallback'],
   ])('%s', (_name, error, said) => {
     expect(errorText(error, 'fallback', 'database')).toBe(said)
+  })
+})
+
+// The server words its refusals in English only: a Korean reader first reads what failed, in Korean.
+describe('the reason the server gives, in Korean', () => {
+  it('stands behind the sentence of the screen', async () => {
+    localStorage.setItem('penfii.locale', 'ko-KR')
+    await loadCatalog('ko-KR')
+    expect(errorText(new ApiError(403, 'forbidden', 'Not yours, not $& either'), '저장하지 못했습니다.')).toBe('저장하지 못했습니다. (서버가 알린 이유: Not yours, not $& either)')
+    expect(errorText(new ApiError(500, 'internal', 'internal error'), '저장하지 못했습니다.')).toBe('저장하지 못했습니다.')
   })
 })

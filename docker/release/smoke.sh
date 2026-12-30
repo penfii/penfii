@@ -265,6 +265,8 @@ backups() (
     mkdir "$BACKUP_OFFSITE_DIR"
   else
     echo "skipped: age is not installed, so the encrypted copy is not checked"
+    # On GitHub the run's summary shows it, not only the step's log.
+    [ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning::age is not installed: the encrypted backup copy was not checked"
   fi
 
   (cd "$DIR" && BACKUP_KEEP=1 scripts/backup-run.sh "$parent")
@@ -343,7 +345,9 @@ restored() (
   [ ! -f "$NETWORKS" ] || cp "$NETWORKS" "$copy/"
   SMOKE_PROJECT="$target" SMOKE_URL="$url" "$SELF" check "$copy"
   SMOKE_PROJECT="$target" SMOKE_URL="$url" "$SELF" gone "$copy" "$gone"
-  ok "restored into an empty project under $url, and the erased ticket stayed erased"
+  [ "$(docker compose -p "$target" --env-file "$copy/.env" -f "$copy/compose.yaml" exec -T postgres psql -U penfii -d penfii -Atc \
+    "SELECT bool_and(change_floor > 1::bigint << 40) FROM penfii.projects")" = t ] || die "the change numbers go on from the backup"
+  ok "restored into an empty project under $url, the erased ticket stayed erased, and change numbers are new"
   docker compose -p "$target" --env-file "$copy/.env" -f "$copy/compose.yaml" down -v
   dc up -d --wait --wait-timeout 300
 )

@@ -51,10 +51,7 @@ pub(super) async fn plan_trash(
     .await?
     .ok_or(CoreError::NotFound)?;
     let rights = if lock {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
-            .bind(workspace)
-            .execute(&mut *tx)
-            .await?;
+        crate::locks::doc_tree(&mut *tx, workspace).await?;
         lock_readable(&mut *tx, actor, page_id).await?.1
     } else {
         let rights = rights_of(&mut *tx, actor, page_id).await?;
@@ -132,7 +129,8 @@ pub(super) async fn plan_trash(
 /// with it, and how many that the person can read stay and go up one level. Pages the person cannot read are not
 /// counted and not named (they go up as well).
 pub async fn trash_preview(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let plan = plan_trash(&mut tx, actor, page_id, false).await?;
     tx.rollback().await?;
     let moves_up = plan

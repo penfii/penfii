@@ -16,4 +16,4 @@
 .multi-select-check { flex: none; width: 1rem; text-align: center; color: var(--accent-strong); }
 .multi-select.is-readonly .multi-select-list li { cursor: default; color: var(--text-secondary); }
 .multi-select.is-invalid .multi-select-list, .multi-select:has(.is-invalid) .multi-select-list { border-color: var(--danger); }
-@media (pointer: coarse) { .multi-select-list li { min-height: var(--control-h-coarse, 2.75rem); } .multi-select-chips button { min-width: 2.75rem; min-height: 2.75rem; } }
+@media (pointer: coarse) { .multi-select-list li { min-height: var(--control-h-coarse, 2.75rem); } .multi-select-chips button { min-width: max(44px, 2.75rem); min-height: max(44px, 2.75rem); } }

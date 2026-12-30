@@ -9,10 +9,11 @@ import { Sheet, SheetRow } from '../../design/Sheet'
 import { announceToggle, notify, type ToggleMessages } from '../../design/notices'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useState } from 'react'
+import { noAnswer } from '../../ui/lostAnswer'
 
 function useMessages(name: 'favorite' | 'later' | 'pin'): ToggleMessages {
   const { t } = useI18n()
-  return { on: t(`notice.${name}.on`), off: t(`notice.${name}.off`), error: t('notice.save.error'), undo: t('notice.undo') }
+  return { on: t(`notice.${name}.on`), off: t(`notice.${name}.off`), error: t('notice.save.error'), lost: t('lost.done'), undo: t('notice.undo') }
 }
 
 /** The Favorite state of one target: not known yet, not known because the list failed to load, or known. */
@@ -79,8 +80,8 @@ export function useFavorite(workspaceId: string, kind: SavedKind, targetId: stri
   async function change(next: boolean, folderId?: string | null, before?: Set<string>) {
     try {
       await set.mutateAsync({ next, folderId, before })
-    } catch {
-      notify({ kind: 'error', message: messages.error })
+    } catch (cause) {
+      notify({ kind: 'error', message: noAnswer(cause) ? messages.lost : messages.error })
       return
     }
     if (next) notify({ message: messages.on })

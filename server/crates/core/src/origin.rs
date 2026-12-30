@@ -13,15 +13,18 @@
 //! neither can be credited to a call. Only ids are stored, never a token or a payload.
 
 use serde_json::{Value, json};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The MCP call a command runs in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpCall {
     /// `mcp_call_log.id` of the call, written before the call ends.
     pub call_id: Uuid,
     pub grant_id: Uuid,
     pub client_pk: Uuid,
+    /// The app's name as authentication read it, which history rows keep (PFI-356).
+    pub client_name: Arc<str>,
 }
 
 tokio::task_local! {
@@ -35,7 +38,13 @@ pub async fn within_mcp_call<F: Future>(call: McpCall, work: F) -> F::Output {
 
 /// The MCP call the current task runs in, if any.
 pub fn mcp_call() -> Option<McpCall> {
-    MCP_CALL.try_with(|call| *call).ok()
+    MCP_CALL.try_with(Clone::clone).ok()
+}
+
+/// The `via` a history row records: the name of the AI app whose MCP call writes it, as it is now. Stored with the row
+/// because the call log expires and an app can rename itself.
+pub fn via() -> Option<String> {
+    MCP_CALL.try_with(|call| call.client_name.to_string()).ok()
 }
 
 /// The automation run a command runs in (PFI-070). Core commands run as the rule's approver, so every
@@ -154,6 +163,7 @@ mod tests {
             call_id: Uuid::new_v4(),
             grant_id: Uuid::new_v4(),
             client_pk: Uuid::new_v4(),
+            client_name: "Test app".into(),
         }
     }
 
@@ -163,12 +173,14 @@ mod tests {
         assert_eq!(command_id(own), own);
         assert_eq!(audit_data(json!({"email": "a@b"})), json!({"email": "a@b"}));
         assert_eq!(mcp_call(), None);
+        assert_eq!(via(), None);
     }
 
     #[tokio::test]
     async fn inside_a_call_rows_carry_the_call() {
         let call = call();
-        within_mcp_call(call, async move {
+        within_mcp_call(call.clone(), async move {
+            assert_eq!(via().as_deref(), Some("Test app"));
             assert_eq!(command_id(Uuid::new_v4()), call.call_id);
             let data = audit_data(json!({"email": "a@b", "via": "admin-cli"}));
             assert_eq!(data["email"], "a@b");
@@ -185,11 +197,11 @@ mod tests {
     async fn concurrent_calls_keep_their_own_origin() {
         let (a, b) = (call(), call());
         let (seen_a, seen_b) = tokio::join!(
-            within_mcp_call(a, async {
+            within_mcp_call(a.clone(), async {
                 tokio::task::yield_now().await;
                 command_id(Uuid::new_v4())
             }),
-            within_mcp_call(b, async {
+            within_mcp_call(b.clone(), async {
                 tokio::task::yield_now().await;
                 command_id(Uuid::new_v4())
             }),

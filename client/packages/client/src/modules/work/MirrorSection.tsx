@@ -9,6 +9,7 @@ import { queryKeys } from '../../data/queryKeys'
 import { api } from '../../api'
 import { refreshOwn } from '../../data/ownWrites'
 import { workQueries } from './queries'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /**
  * The Ticket detail's Mirrors: where the Ticket is also shown. The status above is the source's; each placement here
@@ -26,7 +27,7 @@ export function MirrorSection({ ticketId, workspaceId, sourceStatusName }: { tic
       setConfirming(null)
       await refreshOwn(queryClient, [queryKeys.ticketMirrors(ticketId), queryKeys.projectBoard(projectId)])
     },
-    onError: () => notify({ message: t('work.mirror.error.generic') }),
+    onError: (cause) => notify({ message: t(noAnswer(cause) ? 'lost.done' : 'work.mirror.error.generic') }),
   })
   const items = list.data ?? []
   if (items.length === 0) return null

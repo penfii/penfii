@@ -1,4 +1,5 @@
-//! Index settings and mappings. Changing anything here means bumping `MAPPING_VERSION`.
+//! Index settings and mappings. Changing anything here means bumping `MAPPING_VERSION`, except [`REFRESH_INTERVAL`], which
+//! an existing index takes while it works.
 
 use serde_json::{Value, json};
 
@@ -39,10 +40,16 @@ fn date() -> Value {
     json!({"type": "date"})
 }
 
+/// How soon a change can be found. It is OpenSearch's own default, but written down: an index without it is not
+/// refreshed any more once nobody has searched for 30 seconds, and the next search then waits up to a second (PFI-366).
+/// An index gets it when it takes over; until then nobody searches it, and it is filled without (`-1`).
+pub const REFRESH_INTERVAL: &str = "1s";
+
 pub fn settings() -> Value {
     json!({
         "number_of_shards": 1,
         "number_of_replicas": 0,
+        "refresh_interval": "-1",
         "max_ngram_diff": 1,
         "analysis": {
             "tokenizer": {

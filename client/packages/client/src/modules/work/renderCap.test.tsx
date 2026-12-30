@@ -69,9 +69,7 @@ describe('what of a list is drawn', () => {
     expect(document.activeElement).toBe(screen.getByLabelText('Open A-51'))
   })
 
-  // The budget of a first drawing: at most 12,000 elements with up to 10 columns or sections (PFI-228), met by bare
-  // Tickets. With assignee, priority and due on every one, the Table is over that budget (12,165 when written): known
-  // and recorded as a follow-up; its ceiling here is just above the number, so that it cannot grow unseen.
+  // The budget of a first drawing: at most 12,000 elements with up to 10 columns or sections (PFI-228).
   const filled = { assigneeId: 'u1', assigneeName: 'John Park', priority: 'HIGH', dueOn: '2026-12-31' }
   it.each([
     ['board', 'bare', '', {}, 12_000],
@@ -79,7 +77,7 @@ describe('what of a list is drawn', () => {
     ['table', 'bare', '?layout=table&d=1&group=STATUS', {}, 12_000],
     ['board', 'filled', '', filled, 12_000],
     ['list', 'filled', '?layout=list&d=1&group=STATUS', filled, 12_000],
-    ['table', 'filled', '?layout=table&d=1&group=STATUS', filled, 12_400],
+    ['table', 'filled', '?layout=table&d=1&group=STATUS', filled, 12_000],
   ])('keeps a %s of 10 full columns of %s Tickets within its element budget', async (_layout, _fields, query, fields, ceiling) => {
     const states = Array.from({ length: 10 }, (_, n) => ({ id: `s-${n}`, projectId: 'p', name: `State ${n}`, category: 'IN_PROGRESS' as const, position: n, isInitial: n === 0, wipLimit: null }))
     const tickets = Array.from({ length: 1000 }, (_, n) => ticket({ id: `t${n}`, key: `A-${n}`, title: `Ticket ${n}`, statusId: `s-${n % 10}`, position: n, ...fields } as never))

@@ -8,6 +8,7 @@ mod error;
 mod extract;
 mod knowledge;
 mod mcp_routes;
+mod measure;
 mod ops;
 mod origin;
 mod routes;
@@ -76,6 +77,9 @@ pub struct AppState {
     pub upload_idle: std::time::Duration,
     /// Live sockets that are open now (the operator listener reports them).
     pub open_sockets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub metrics: std::sync::Arc<penfii_core::metrics::Metrics>,
+    /// What the open sockets may tell of conversations, read once for all that ask at the same moment.
+    pub socket_rights: std::sync::Arc<penfii_core::conversation::SharedRights>,
 }
 
 impl AppState {
@@ -89,14 +93,15 @@ impl AppState {
     /// is not an error.
     fn publish(&self, changes: impl IntoIterator<Item = ChangeNotice>) {
         let mark = write_id::current();
-        for mut change in changes {
+        let marked = changes.into_iter().map(|mut change| {
             if let ChangeNotice::Project { write_id, .. } | ChangeNotice::Ticket { write_id, .. } =
                 &mut change
             {
                 write_id.clone_from(&mark);
             }
-            let _ = self.changes.send(change);
-        }
+            change
+        });
+        penfii_core::platform::send_changes(&self.changes, marked);
     }
 }
 
@@ -188,6 +193,8 @@ pub struct RouterConfig {
     pub database_full: DatabaseFullMark,
     /// The turns of each person's requests (`PENFII_HTTP_USER_CONCURRENCY`); tests keep a handle to hold turns.
     pub turns: std::sync::Arc<penfii_core::fairness::UserGates>,
+    /// What the process counts; give the same one to [`ops_router`].
+    pub metrics: std::sync::Arc<penfii_core::metrics::Metrics>,
 }
 
 impl RouterConfig {
@@ -218,6 +225,7 @@ impl RouterConfig {
             turns: std::sync::Arc::new(penfii_core::fairness::UserGates::new(
                 penfii_core::fairness::DEFAULT_USER_CONCURRENCY,
             )),
+            metrics: Default::default(),
         }
     }
 }
@@ -271,6 +279,7 @@ pub fn router_from(config: RouterConfig) -> Router {
         open_sockets,
         database_full,
         turns,
+        metrics,
     } = config;
     let changes = changes.unwrap_or_else(|| broadcast::channel(256).0);
     let allowed_origins = origin::allowed_origins_from_env();
@@ -287,6 +296,7 @@ pub fn router_from(config: RouterConfig) -> Router {
                 mailer: mailer.clone(),
                 invite_links: invite_links.clone(),
                 turns: turns.clone(),
+                metrics: metrics.clone(),
             },
             mcp_listen,
         ))
@@ -313,6 +323,8 @@ pub fn router_from(config: RouterConfig) -> Router {
         upload_wait,
         upload_idle,
         open_sockets,
+        metrics,
+        socket_rights: Default::default(),
     };
     let doc_text = extract::DocBodyLimit::for_text(state.knowledge.doc_max_content_bytes);
     let routes = api_routes()
@@ -335,6 +347,7 @@ fn assemble(
     allowed_origins: &[String],
     diag: diag::Diag,
 ) -> Router {
+    let metrics = state.metrics.clone();
     routes
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(middleware::from_fn(csrf))
@@ -375,10 +388,27 @@ fn assemble(
                 .on_request(())
                 .on_response(ProbeQuiet),
         )
+        .layer(middleware::from_fn_with_state(metrics, measure::request))
+        // Outside everything that keeps something for the request (the browser's mark, the person's turn, the log line),
+        // so that a write goes on with all of it when the client has gone.
+        .layer(middleware::from_fn(finish_writes))
         // The outermost layer: the server's own id for the request, the `X-Request-Id` answer header
         // and the diagnostic line of a failed MCP or OAuth request (see `diag`).
         .layer(middleware::from_fn_with_state(diag, diag::trace))
         .with_state(state)
+}
+
+/// A request that may write runs to its end although its client goes away: it sends its notices after the commit. Reads end
+/// with their client. `/mcp` decides for each call (every one is a POST).
+async fn finish_writes(request: Request, next: Next) -> Response {
+    let reads = matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    );
+    if reads || request.uri().path() == "/mcp" {
+        return next.run(request).await;
+    }
+    penfii_core::lifecycle::finish_write(next.run(request)).await
 }
 
 /// Put on the answer of a health probe (`/healthz`, `/readyz`): its request line is logged at `debug`. A probe
@@ -592,6 +622,8 @@ mod tests {
             upload_wait: std::time::Duration::from_secs(30),
             upload_idle: std::time::Duration::from_secs(30),
             open_sockets: Default::default(),
+            metrics: Default::default(),
+            socket_rights: Default::default(),
         }
     }
 

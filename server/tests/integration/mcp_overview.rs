@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::mcp_oauth::{
     Env, add_member, mcp, modern_call, modern_meta, rest, setup, structured, token_for,
 };
-use crate::mcp_support::mcp_err;
+use crate::mcp_support::{mcp_err, mcp_ok};
 
 const SECTIONS: [&str; 4] = ["teams", "projects", "channels", "dms"];
 const SCOPE: &str = "workspace:read";
@@ -53,13 +53,26 @@ async fn overview(env: &Env, token: &str, args: Value) -> (Value, usize) {
     (structured(&reply).clone(), bytes)
 }
 
-/// The overview as the person's own screens get it.
+/// The overview as the person's own screens get it, and what a client that polls compares.
 async fn everything(env: &Env, person: &str) -> Value {
-    let space =
-        penfii_core::organization::space(&env.pool, person.parse().unwrap(), env.workspace_id)
-            .await
-            .unwrap();
-    serde_json::to_value(space).unwrap()
+    let person: Uuid = person.parse().unwrap();
+    let space = penfii_core::organization::space(&env.pool, person, env.workspace_id)
+        .await
+        .unwrap();
+    let mut whole = serde_json::to_value(space).unwrap();
+    for channel in whole["channels"].as_array_mut().unwrap() {
+        let newest: i64 = sqlx::query_scalar(
+            "SELECT last_change_seq FROM penfii.conversations WHERE id=$1::uuid",
+        )
+        .bind(channel["id"].as_str().unwrap())
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        channel["lastChangeSeq"] = json!(newest);
+    }
+    let version = penfii_core::platform::access_version(&env.pool, person).await;
+    whole["accessVersion"] = json!(version.unwrap());
+    whole
 }
 
 fn ids(list: &Value) -> Vec<String> {
@@ -82,18 +95,36 @@ async fn an_overview_that_fits_is_the_whole_answer_as_before(pool: PgPool) {
     )
     .await;
     create(&env, "projects", json!({"name": "Launch", "teamIds": []})).await;
-    create(
+    let channel = create(
         &env,
         "channels",
         json!({"name": "general-talk", "visibility": "PUBLIC"}),
     )
     .await;
     create(&env, "dms", json!({"userIds": [env.owner_id, mina]})).await;
-    let token = token_for(&env, &env.owner_cookie, SCOPE).await;
+    let scopes = format!("{SCOPE} conversation:read conversation:write");
+    let token = token_for(&env, &env.owner_cookie, &scopes).await;
 
     let (answer, _) = overview(&env, &token, json!({})).await;
 
     assert_eq!(answer, everything(&env, &env.owner_id.to_string()).await);
+
+    // The number of a channel is a position of its change feed: a client reads only the channels where it moved.
+    let id = channel["id"].as_str().unwrap();
+    let position = |answer: &Value| {
+        let channels = answer["channels"].as_array().unwrap();
+        let shown = channels.iter().find(|channel| channel["id"] == id);
+        shown.unwrap()["lastChangeSeq"].as_i64().unwrap()
+    };
+    let before = position(&answer);
+    let body = json!({"format": "plain", "value": "hello"});
+    let args = json!({"conversationId": id, "body": body});
+    mcp_ok(&env, &token, "message_send", args).await;
+    let (answer, _) = overview(&env, &token, json!({})).await;
+    assert!(position(&answer) > before, "{answer}");
+    let args = json!({"conversationId": id, "afterSeq": before});
+    let changes = mcp_ok(&env, &token, "conversation_changes_list", args).await;
+    assert_eq!(changes["nextAfterSeq"], position(&answer));
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -162,6 +193,8 @@ async fn a_large_overview_is_cut_says_so_and_can_be_read_to_the_end(pool: PgPool
             assert_eq!(first["truncated"][cut], ids(&whole[cut]).len(), "{first}");
             assert!(first["notice"].as_str().unwrap().contains(cut), "{first}");
         }
+        // Also a part of the list says which access it was read with.
+        assert_eq!(first["accessVersion"], whole["accessVersion"]);
         for section in SECTIONS {
             // No list is pushed out by a longer one.
             assert!(!ids(&first[section]).is_empty(), "{section}: {first}");
@@ -177,6 +210,7 @@ async fn a_large_overview_is_cut_says_so_and_can_be_read_to_the_end(pool: PgPool
                     assert_eq!(page.get(other).is_some(), other == section, "{page}");
                 }
                 assert!(!ids(&page[section]).is_empty(), "{section} {at}");
+                assert_eq!(page["accessVersion"], whole["accessVersion"]);
                 read.extend(ids(&page[section]));
                 cursor = page["nextCursor"][section].clone();
             }

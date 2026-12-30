@@ -13,7 +13,10 @@ use super::states::{StateRow, state};
 use super::{TICKET_COLUMNS, TICKET_FROM, TicketRow, attach_labels_batch, ticket};
 use crate::error::CoreError;
 use crate::planning;
-use crate::project_role::{can_collaborate, can_manage, channel_allowed, require_project_role};
+use crate::project_role::{
+    can_collaborate, can_manage, channel_allowed, channels_allowed, require_project_role,
+    workspace_project_roles,
+};
 
 /// The Board with whole Tickets, description included, for the readers that hand Tickets out in full (the
 /// Project's Ticket list and the MCP Board). It serializes like `ProjectBoard` with `Ticket` in place of
@@ -22,6 +25,7 @@ use crate::project_role::{can_collaborate, can_manage, channel_allowed, require_
 #[serde(rename_all = "camelCase")]
 pub struct FullBoard {
     pub project_id: Uuid,
+    pub change_seq: i64,
     pub workflow_version: i64,
     pub estimate_unit: String,
     pub can_edit: bool,
@@ -64,9 +68,10 @@ pub async fn board(
     project_id: Uuid,
     actor_id: Uuid,
 ) -> Result<ProjectBoard, CoreError> {
-    let full = load(pool, project_id, actor_id, false).await?;
+    let full = load(pool, project_id, actor_id, false, None).await?;
     Ok(ProjectBoard {
         project_id: full.project_id,
+        change_seq: full.change_seq,
         workflow_version: full.workflow_version,
         estimate_unit: full.estimate_unit,
         can_edit: full.can_edit,
@@ -98,7 +103,30 @@ pub async fn full_board(
     project_id: Uuid,
     actor_id: Uuid,
 ) -> Result<FullBoard, CoreError> {
-    load(pool, project_id, actor_id, true).await
+    load(pool, project_id, actor_id, true, None).await
+}
+
+/// `full_board` with only the first `per_column` Tickets of each column, and only those read; `ticket_count` still
+/// says how many the column holds. With `state_id`, only that column is answered.
+pub async fn board_top(
+    pool: &PgPool,
+    project_id: Uuid,
+    actor_id: Uuid,
+    per_column: i64,
+    state_id: Option<Uuid>,
+) -> Result<FullBoard, CoreError> {
+    let cut = Cut {
+        per_column,
+        state_id,
+    };
+    load(pool, project_id, actor_id, true, Some(cut)).await
+}
+
+/// Which part of the Board is read, when it is not all of it.
+#[derive(Clone, Copy)]
+struct Cut {
+    per_column: i64,
+    state_id: Option<Uuid>,
 }
 
 /// The Tickets on a Project's Board, in the order their cards stand (`$1`: the Project). The Board and the read of single
@@ -127,13 +155,12 @@ async fn readable_channels(
     channels: impl Iterator<Item = Option<Uuid>>,
     actor_id: Uuid,
 ) -> Result<HashSet<Uuid>, CoreError> {
-    let mut readable = HashSet::new();
-    for channel_id in channels.flatten().collect::<HashSet<_>>() {
-        if channel_allowed(conn, Some(channel_id), actor_id).await? {
-            readable.insert(channel_id);
-        }
-    }
-    Ok(readable)
+    let asked: Vec<Uuid> = channels
+        .flatten()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    channels_allowed(conn, &asked, actor_id).await
 }
 
 /// Child counts per parent, from `(parent, status)` of the Tickets this viewer can see.
@@ -159,6 +186,46 @@ fn child_summaries(
     summaries
 }
 
+/// What the cards of a part of the Board show: the card fields, and the child counts over every Ticket of the
+/// Project the person sees, on the page or not.
+pub(super) async fn describe_cards(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    actor_id: Uuid,
+    tickets: &mut [Ticket],
+) -> Result<(), CoreError> {
+    attach_card_fields(conn, tickets, actor_id).await?;
+    let parents: Vec<Uuid> = tickets.iter().map(|t| t.id).collect();
+    if parents.is_empty() {
+        return Ok(());
+    }
+    // Counted in the database: a parent's children are not bounded by the page. As `child_summaries` counts them, a
+    // child in a retired State is one of the total and neither done nor canceled.
+    let counts: Vec<(Uuid, i64, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT t.parent_id, count(*),
+                count(*) FILTER (WHERE s.category='DONE' AND s.retired_at IS NULL),
+                count(*) FILTER (WHERE s.category='CANCELED' AND s.retired_at IS NULL)
+         FROM penfii.tickets t JOIN penfii.workflow_statuses s ON s.id=t.status_id
+         WHERE {} AND t.parent_id=ANY($3) GROUP BY t.parent_id",
+        super::ticket_query::seen_on_board()
+    ))
+    .bind(project_id)
+    .bind(actor_id)
+    .bind(&parents)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (parent, total, done, canceled) in counts {
+        if let Some(item) = tickets.iter_mut().find(|t| t.id == parent) {
+            item.child_summary = ChildSummary {
+                total,
+                done,
+                canceled,
+            };
+        }
+    }
+    Ok(())
+}
+
 /// What a card shows beyond the Ticket's own row.
 async fn attach_card_fields(
     conn: &mut PgConnection,
@@ -172,7 +239,7 @@ async fn attach_card_fields(
 
 /// Without the description, an empty document stands in for it so the row type stays the same; it is dropped before
 /// anything is returned.
-fn card_columns() -> String {
+pub(super) fn card_columns() -> String {
     TICKET_COLUMNS.replacen("t.description_md,", "''::text AS description_md,", 1)
 }
 
@@ -305,8 +372,15 @@ async fn load(
     project_id: Uuid,
     actor_id: Uuid,
     with_description: bool,
+    cut: Option<Cut>,
 ) -> Result<FullBoard, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    // Only descriptions hide links behind the instance key; the card board needs none.
+    if with_description {
+        crate::db::make_instance_key(&mut conn).await;
+    }
+    // One picture: whoever goes on from `change_seq` gets every change that the cards do not show yet.
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let (workflow_version, states) = board_states(&mut tx, project_id).await?;
     let columns = if with_description {
@@ -314,35 +388,74 @@ async fn load(
     } else {
         card_columns()
     };
-    let rows = sqlx::query_as::<_, TicketRow>(&format!(
-        "SELECT {columns} FROM {TICKET_FROM} {ON_BOARD} {BOARD_ORDER}"
-    ))
-    .bind(project_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let mut tickets = rows.into_iter().map(ticket).collect::<Vec<_>>();
-    let readable =
-        readable_channels(&mut tx, tickets.iter().map(|t| t.channel_id), actor_id).await?;
-    tickets.retain(|item| item.channel_id.is_none_or(|id| readable.contains(&id)));
+    // How many Tickets each column holds, when only some of them are read.
+    let mut counts: HashMap<Uuid, i64> = HashMap::new();
+    let mut tickets = match cut {
+        None => {
+            let rows = sqlx::query_as::<_, TicketRow>(&format!(
+                "SELECT {columns} FROM {TICKET_FROM} {ON_BOARD} {BOARD_ORDER}"
+            ))
+            .bind(project_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut tickets = rows.into_iter().map(ticket).collect::<Vec<_>>();
+            let readable =
+                readable_channels(&mut tx, tickets.iter().map(|t| t.channel_id), actor_id).await?;
+            tickets.retain(|item| item.channel_id.is_none_or(|id| readable.contains(&id)));
+            tickets
+        }
+        Some(cut) => {
+            let rows: Vec<(Uuid, Uuid, i64)> = sqlx::query_as(&format!(
+                "SELECT id, status_id, total FROM (
+                     SELECT t.id, t.status_id, t.created_at, o.sort_key,
+                            count(*) OVER (PARTITION BY t.status_id) AS total,
+                            row_number() OVER (PARTITION BY t.status_id
+                                               ORDER BY o.sort_key NULLS LAST,t.created_at,t.id) AS place
+                     FROM penfii.tickets t
+                     JOIN penfii.workflow_statuses s ON s.id=t.status_id AND s.retired_at IS NULL
+                     LEFT JOIN penfii.project_ticket_order o ON o.ticket_id=t.id
+                     WHERE {seen} AND ($3::uuid IS NULL OR t.status_id=$3)
+                 ) x WHERE place <= $4
+                 ORDER BY sort_key NULLS LAST, created_at, id",
+                seen = super::ticket_query::seen_on_board(),
+            ))
+            .bind(project_id)
+            .bind(actor_id)
+            .bind(cut.state_id)
+            .bind(cut.per_column)
+            .fetch_all(&mut *tx)
+            .await?;
+            counts.extend(rows.iter().map(|&(_, status, total)| (status, total)));
+            let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+            super::ticket_query::tickets_in_order(&mut tx, &columns, &ids).await?
+        }
+    };
     // Whole Tickets are read as a single Ticket is: each description masked for this reader (CONTRACT section 4).
     if with_description {
         for item in &mut tickets {
             super::tickets::project_ticket(&mut tx, actor_id, item).await?;
         }
     }
-    attach_card_fields(&mut tx, &mut tickets, actor_id).await?;
-    // Child counts come from the tickets this viewer can already see.
-    let mut summaries =
-        child_summaries(&states, tickets.iter().map(|t| (t.parent_id, t.status_id)));
-    for item in &mut tickets {
-        if let Some(summary) = summaries.remove(&item.id) {
-            item.child_summary = summary;
+    if cut.is_some() {
+        describe_cards(&mut tx, project_id, actor_id, &mut tickets).await?;
+    } else {
+        attach_card_fields(&mut tx, &mut tickets, actor_id).await?;
+        // Child counts come from the tickets this viewer can already see.
+        let mut summaries =
+            child_summaries(&states, tickets.iter().map(|t| (t.parent_id, t.status_id)));
+        for item in &mut tickets {
+            if let Some(summary) = summaries.remove(&item.id) {
+                item.child_summary = summary;
+            }
         }
     }
+    let only = cut.and_then(|cut| cut.state_id);
     let mut mirror_cards =
-        super::mirror::board_cards(&mut tx, actor_id, project_id, &role, with_description).await?;
+        super::mirror::board_cards(&mut tx, actor_id, project_id, &role, with_description, only)
+            .await?;
     let columns = states
         .iter()
+        .filter(|s| only.is_none_or(|id| s.id == id))
         .map(|s| {
             let mirrors = mirror_cards.remove(&s.id).unwrap_or_default();
             let in_column: Vec<Ticket> = tickets
@@ -357,7 +470,10 @@ async fn load(
                 position: s.position,
                 state_id: s.id,
                 state_ids: vec![s.id],
-                ticket_count: in_column.len() as i64,
+                ticket_count: match cut {
+                    Some(_) => counts.get(&s.id).copied().unwrap_or(0),
+                    None => in_column.len() as i64,
+                },
                 wip_limit: s.wip_limit,
                 tickets: in_column,
                 mirror_count: mirrors.len() as i64,
@@ -372,9 +488,11 @@ async fn load(
             .await?;
     // An archived Project is read-only for everyone: the Board says so, whatever the person's role is.
     let writable = crate::project_role::project_takes_writes(&mut tx, project_id).await?;
+    let change_seq = super::project_feed_head(&mut *tx, project_id).await?;
     tx.commit().await?;
     Ok(FullBoard {
         project_id,
+        change_seq,
         workflow_version,
         estimate_unit,
         can_edit: writable && can_collaborate(&role),
@@ -384,14 +502,97 @@ async fn load(
     })
 }
 
-/// Whether `actor` may be told about a change of one Ticket on the Project's Board: they take part in the
-/// Project (otherwise `NotFound`: the socket closes) and can read the Ticket's channel, if it has one. The
-/// Ticket's own state does not matter, so a Ticket that was just archived, trashed or purged is still
-/// announced to the people who could see it. Reads a few rows; it never loads the Board.
+/// Which of `changes` (a Ticket and the kind of its change) `actor` may be told about on the Project's Board, in their
+/// order: they take part in the Project (otherwise `NotFound`: the socket closes) and can read the Ticket's channel, if it
+/// has one. The Ticket's own state does not matter, so a Ticket that was just archived, trashed or purged is still
+/// announced to the people who could see it. A few small statements however many changes there are; it never loads the
+/// Board.
 /// A Ticket that is no longer in this Project: its own `ticket.moved_out` row is told to everyone who reads the
 /// Project (the card leaves their Board). Any other row about it (a Mirror placed back here) is told only to who may
 /// read the Ticket where it is now: a role in its Project and its channel gate.
 /// Unknown Ticket: not visible.
+pub async fn ticket_changes_visible(
+    pool: &PgPool,
+    project_id: Uuid,
+    changes: &[(Uuid, &str)],
+    actor_id: Uuid,
+) -> Result<Vec<bool>, CoreError> {
+    let mut pooled = pool.acquire().await?;
+    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
+    ticket_changes_visible_in(&mut conn, project_id, changes, actor_id).await
+}
+
+/// [`ticket_changes_visible`] inside the caller's snapshot.
+pub(crate) async fn ticket_changes_visible_in(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    changes: &[(Uuid, &str)],
+    actor_id: Uuid,
+) -> Result<Vec<bool>, CoreError> {
+    let (workspace_id, _) = require_project_role(conn, project_id, actor_id, false).await?;
+    let asked: HashSet<Uuid> = changes.iter().map(|(ticket_id, _)| *ticket_id).collect();
+    let asked: Vec<Uuid> = asked.into_iter().collect();
+    let tickets: Vec<(Uuid, Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT id, project_id, channel_id FROM penfii.tickets WHERE id=ANY($1)")
+            .bind(&asked)
+            .fetch_all(&mut *conn)
+            .await?;
+    let channels: HashSet<Uuid> = tickets.iter().filter_map(|t| t.2).collect();
+    let channels = if channels.is_empty() {
+        channels
+    } else {
+        let channels: Vec<Uuid> = channels.into_iter().collect();
+        channels_allowed(conn, &channels, actor_id).await?
+    };
+    let elsewhere: Vec<Uuid> = tickets
+        .iter()
+        .filter(|(_, home, _)| *home != project_id)
+        .map(|(id, _, _)| *id)
+        .collect();
+    let (roles, left) = if elsewhere.is_empty() {
+        (HashMap::new(), HashSet::new())
+    } else {
+        // A Ticket never leaves its Workspace, and neither does a Mirror of it.
+        let left: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT ticket_id FROM penfii.project_ticket_changes
+             WHERE project_id=$1 AND ticket_id=ANY($2) AND change_kind='ticket.moved_out'",
+        )
+        .bind(project_id)
+        .bind(&elsewhere)
+        .fetch_all(&mut *conn)
+        .await?;
+        // Who may see a Ticket that left does not depend on where it is now.
+        let elsewhere: HashSet<Uuid> = elsewhere.into_iter().collect();
+        let asks_there = changes
+            .iter()
+            .any(|(id, kind)| *kind != "ticket.moved_out" && elsewhere.contains(id));
+        let roles = if asks_there {
+            workspace_project_roles(conn, workspace_id, actor_id).await?
+        } else {
+            HashMap::new()
+        };
+        (roles, left.into_iter().collect())
+    };
+    let tickets: HashMap<Uuid, (Uuid, Option<Uuid>)> = tickets
+        .into_iter()
+        .map(|(id, home, channel_id)| (id, (home, channel_id)))
+        .collect();
+    Ok(changes
+        .iter()
+        .map(|(ticket_id, change_kind)| {
+            let Some((home, channel_id)) = tickets.get(ticket_id) else {
+                return false;
+            };
+            if *home != project_id && *change_kind == "ticket.moved_out" {
+                return left.contains(ticket_id);
+            }
+            (*home == project_id || roles.contains_key(home))
+                && channel_id.is_none_or(|id| channels.contains(&id))
+        })
+        .collect())
+}
+
+/// [`ticket_changes_visible`] for one change.
 pub async fn ticket_change_visible(
     pool: &PgPool,
     project_id: Uuid,
@@ -399,34 +600,9 @@ pub async fn ticket_change_visible(
     change_kind: &str,
     actor_id: Uuid,
 ) -> Result<bool, CoreError> {
-    let mut pooled = pool.acquire().await?;
-    let mut conn = crate::db::read_snapshot(&mut pooled).await?;
-    require_project_role(&mut conn, project_id, actor_id, false).await?;
-    let row: Option<(Uuid, Option<Uuid>)> =
-        sqlx::query_as("SELECT project_id, channel_id FROM penfii.tickets WHERE id=$1")
-            .bind(ticket_id)
-            .fetch_optional(&mut *conn)
-            .await?;
-    let Some((home, channel_id)) = row else {
-        return Ok(false);
-    };
-    if home == project_id {
-        return channel_allowed(&mut conn, channel_id, actor_id).await;
-    }
-    if change_kind == "ticket.moved_out" {
-        return Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM penfii.project_ticket_changes WHERE project_id=$1 AND ticket_id=$2 AND change_kind='ticket.moved_out')",
-        )
-        .bind(project_id)
-        .bind(ticket_id)
-        .fetch_one(&mut *conn)
-        .await?);
-    }
-    match require_project_role(&mut conn, home, actor_id, false).await {
-        Ok(_) => channel_allowed(&mut conn, channel_id, actor_id).await,
-        Err(CoreError::NotFound | CoreError::Forbidden(_)) => Ok(false),
-        Err(other) => Err(other),
-    }
+    let visible =
+        ticket_changes_visible(pool, project_id, &[(ticket_id, change_kind)], actor_id).await?;
+    Ok(visible == [true])
 }
 
 /// The Project a Ticket is in, when `actor` may read it: the Project role and the Ticket's channel gate, as
@@ -505,7 +681,8 @@ pub async fn project_labels(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<Vec<TicketLabel>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let _ = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let rows = sqlx::query("SELECT id,name,color,group_id FROM penfii.labels WHERE project_id=$1 AND retired_at IS NULL ORDER BY name,id")
         .bind(project_id)
@@ -598,7 +775,8 @@ pub async fn project_members(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<Vec<ProjectMember>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (workspace, _) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     // The people work can be given to: the Project's participants.
     let rows = sqlx::query("SELECT u.id,u.display_name FROM penfii.workspace_members wm JOIN penfii.users u ON u.id=wm.user_id WHERE wm.workspace_id=$1 AND wm.state='ACTIVE' AND penfii.in_share_scope($2,NULL,u.id) ORDER BY u.display_name,u.id")
@@ -623,7 +801,8 @@ pub async fn project_ticket_types(
     actor_id: Uuid,
     project_id: Uuid,
 ) -> Result<Vec<TicketType>, CoreError> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let _ = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let rows = sqlx::query("SELECT id,name,color FROM penfii.ticket_types WHERE project_id=$1 AND retired_at IS NULL ORDER BY name,id")
         .bind(project_id)

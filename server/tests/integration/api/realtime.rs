@@ -344,3 +344,61 @@ async fn a_conversation_the_person_lost_ends_with_close_code_4404(pool: PgPool) 
     assert_eq!(close_code(&mut again).await, 4404);
     socket.stop();
 }
+
+/// Positions the conversation's feed does not have (PFI-294), for the socket and the list alike: past the newest change or
+/// below the floor means read again; 0 is a reader with nothing, which starts after the floor.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_position_the_conversation_does_not_have_means_read_again_and_zero_does_not(
+    pool: PgPool,
+) {
+    use penfii_core::conversation::queries::list_changes;
+    let world = World::new(pool).await;
+    let (conversation_id, last) = conversation(&world).await;
+    let socket = Socket::start(&world).await;
+    let owner = (world.owner_cookie.as_str(), world.owner_id);
+    let refused = async |after: i64| {
+        let mut ws = open(&socket, owner.0, conversation_id, after).await;
+        let frame = next_frame(&mut ws, HANG_GUARD_MS).await.expect("a frame");
+        assert_eq!(frame["type"], "resync_required", "{after}: {frame}");
+        let listed = list_changes(&world.pool, owner.1, conversation_id, Some(after), None).await;
+        assert!(
+            matches!(
+                listed,
+                Err(penfii_core::CoreError::Conflict {
+                    code: "resync_required",
+                    ..
+                })
+            ),
+            "{after}: {listed:?}"
+        );
+    };
+    refused(last + 1).await;
+
+    // The numbers start again far above everything that was given out; the old rows stay.
+    let floor = last + 1000;
+    sqlx::query(
+        "UPDATE penfii.conversations SET last_change_seq=$2, replay_floor_seq=$2 WHERE id=$1",
+    )
+    .bind(conversation_id)
+    .bind(floor)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    for after in [1, last, floor - 1, floor + 1] {
+        refused(after).await;
+    }
+    for after in [None, Some(0), Some(floor)] {
+        let listed = list_changes(&world.pool, owner.1, conversation_id, after, None).await;
+        assert!(listed.unwrap().is_empty(), "{after:?}");
+    }
+    let mut ws = open(&socket, owner.0, conversation_id, 0).await;
+    assert!(until_pong(&mut ws).await.is_empty(), "it stays open");
+    let (status, _) = send(&world, owner.0, conversation_id, "two", None, None).await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    let mut again = open(&socket, owner.0, conversation_id, 0).await;
+    assert_eq!(until_pong(&mut again).await, vec![floor + 1]);
+    let listed = list_changes(&world.pool, owner.1, conversation_id, Some(0), None).await;
+    let listed: Vec<i64> = listed.unwrap().iter().map(|c| c.change_seq).collect();
+    assert_eq!(listed, vec![floor + 1]);
+    socket.stop();
+}

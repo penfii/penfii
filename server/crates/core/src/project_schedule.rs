@@ -127,7 +127,8 @@ pub async fn schedule(
             .map_err(|_| CoreError::validation("invalid cursor"))?,
         None => 0,
     };
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = crate::db::read_snapshot(&mut conn).await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let writable = crate::project_role::project_takes_writes(&mut tx, project_id).await?;
     let calendar = calendar::load(&mut tx, project_id).await?;

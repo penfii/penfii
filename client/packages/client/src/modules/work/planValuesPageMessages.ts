@@ -18,7 +18,6 @@ export const planValuesPageKo = {
   'work.estimate.unit.HOURS': '시간',
   'work.estimate.unit.NONE': '추정하지 않음',
   'work.panel.invalidValue': '이 값은 저장할 수 없습니다. 추정치는 작업에만, 프로젝트의 단위로 입력할 수 있고 작업 시간은 규칙에 맞아야 합니다.',
-  'work.restore.reason.estimate_unit_changed': '프로젝트의 추정 단위가 바뀌어 그 추정치는 되돌릴 수 없습니다',
   'work.schedule.title': '작업 일정',
   'work.schedule.lead': '계획 시작과 작업 시간입니다. 예정 종료는 이 둘로 계산하며, 기한과는 별개입니다.',
   'work.schedule.none': '작업 일정이 없습니다.',

@@ -16,7 +16,7 @@ export function RootBar({ workspaceId, area, title }: { workspaceId: string; are
   const user = useSession().data
   return (
     <header className="mobile-bar is-root">
-      <h1>{title}</h1>
+      <h1 title={title}>{title}</h1>
       <div className="mobile-bar-end">
         <ConnectionPill />
         <NavLink to={`/w/${workspaceId}/search`} className="mobile-bar-button" aria-label={t('nav.search')} aria-current={area === 'search' ? 'page' : undefined}>

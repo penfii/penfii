@@ -39,7 +39,7 @@ export function OrganizationPage() {
           </li>
         ))}
       </ul>
-      {start.error ? <p className="form-error">{t('error.generic')}</p> : null}
+      {start.error ? <p className="form-error">{t(start.error)}</p> : null}
     </div>
   )
 }

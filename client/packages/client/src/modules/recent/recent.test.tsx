@@ -126,6 +126,33 @@ describe('Recent visits setting', () => {
     await waitFor(() => expect(api.setRecentVisitSettings).toHaveBeenCalledWith('w', { retentionDays: 30 }))
   })
 
+  it('asks only about the retention chosen last, however late the earlier count comes (PFI-359)', async () => {
+    let release = () => {}
+    api.previewRecentVisitRetention.mockImplementation((_workspace: string, days: number) => days === 30
+      ? new Promise((resolve) => { release = () => resolve({ count: 12 }) })
+      : Promise.resolve({ count: 3 }))
+    api.setRecentVisitSettings.mockResolvedValue({ ...settings({ retentionDays: 7 }), removed: 3 })
+    settingsPage()
+    fireEvent.click(await screen.findByRole('radio', { name: '30 days' }))
+    fireEvent.click(screen.getByRole('radio', { name: '7 days' }))
+    expect(await screen.findByText(/3 visits older than 7 days are removed now/)).toBeTruthy()
+    await act(async () => release())
+    expect(screen.getByText(/3 visits older than 7 days are removed now/)).toBeTruthy()
+    expect(screen.queryByText(/older than 30 days/)).toBeNull()
+  })
+
+  it('does not ask about a shorter retention on top of the question about clearing (PFI-359)', async () => {
+    let release = () => {}
+    api.previewRecentVisitRetention.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ count: 12 }) }))
+    settingsPage()
+    fireEvent.click(await screen.findByRole('radio', { name: '30 days' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all visit history' }))
+    const question = await screen.findByRole('dialog')
+    await act(async () => release())
+    expect(screen.getAllByRole('dialog')).toEqual([question])
+    expect(screen.queryByText(/older than 30 days/)).toBeNull()
+  })
+
   it('saves a longer retention without asking and says nothing comes back', async () => {
     api.getRecentVisitSettings.mockResolvedValue(settings({ retentionDays: 7 }))
     api.setRecentVisitSettings.mockResolvedValue({ ...settings({ retentionDays: 30 }), removed: 0 })

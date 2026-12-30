@@ -47,8 +47,9 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-/** The page as the live refresh would read it again after a move. */
+/** The page as the live refresh would read it again after a move. The server has it so too: the page may read it once more. */
 async function arrives(client: ReturnType<typeof renderWithProviders>['client'], over: Partial<DocPage>) {
+  api.getDoc.mockResolvedValue(page(over))
   await act(async () => { client.setQueryData(queryKeys.doc('p1'), page(over)) })
 }
 
@@ -114,7 +115,11 @@ describe('A document moved while it is open (PFI-085 #7)', () => {
     api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'a', name: 'Alpha' }], channels: [], dms: [] })
     const { client } = renderWithProviders(<DocPageView workspaceId="w" docId="p1" scopeProjectId="a" />, { route: '/w/w/projects/a/docs', path: '/w/:workspaceId/projects/:projectId/docs' })
     await screen.findByRole('heading', { name: 'Plan' })
+    await waitFor(() => expect(client.getQueryData(queryKeys.space('w'))).toBeDefined())
     await arrives(client, { projectId: 'c' })
+    // Its new Project is not in the reader's list, so the page reads itself again; the link is there after that too.
+    await waitFor(() => expect(api.getDoc).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(client.isFetching({ queryKey: queryKeys.doc('p1') })).toBe(0))
     const link = await screen.findByRole('link', { name: 'Open in its new location' })
     expect(link.getAttribute('href')).toBe('/w/w/docs?doc=p1')
   })

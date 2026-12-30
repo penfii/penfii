@@ -6,6 +6,7 @@ import { ApiError } from '@penfii/api-client'
 
 const api = vi.hoisted(() => ({
   listAutomationRules: vi.fn(),
+  duplicateAutomationRule: vi.fn(),
   previewAutomationRule: vi.fn(),
   search: vi.fn(),
   getAutomationRule: vi.fn(),
@@ -73,6 +74,19 @@ beforeEach(() => {
   api.getProjectCalendar.mockResolvedValue({ calendar: null, suggestion: null, canManage: true })
 })
 afterEach(cleanup)
+
+describe('duplicating a rule from the list', () => {
+  it.each([
+    ['no answer came', new TypeError('Failed to fetch'), /we do not know whether it was made\. Look in the list first/],
+    ['the server refuses', new ApiError(403, 'forbidden', 'no'), /That did not work/],
+  ])('says what is known when %s, and reads the list again', async (_why, cause, text) => {
+    api.duplicateAutomationRule.mockRejectedValue(cause)
+    renderAt('/w/w/automation')
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Duplicate' }))[0]!)
+    expect((await screen.findByRole('alert')).textContent).toMatch(text)
+    await waitFor(() => expect(api.listAutomationRules.mock.calls.length).toBeGreaterThan(1))
+  })
+})
 
 describe('Automation rule list', () => {
   it('lists the rules with their state and why a suspended one stopped', async () => {

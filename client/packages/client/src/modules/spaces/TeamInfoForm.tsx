@@ -13,6 +13,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../data/queryKeys'
 import { focusFirstOver } from '../../ui/countedInput'
 import { LABEL_MAX } from '../../ui/labelRule'
+import { noAnswer } from '../../ui/lostAnswer'
 
 /** Name and description of a Team; the description is Markdown in the short form of the shared Editor (PFI-106). */
 const TEAM_DESCRIPTION_MAX_CHARS = 2000
@@ -67,7 +68,7 @@ export function TeamInfoForm({ workspaceId, team }: { workspaceId: string; team:
         fields.refuse()
       } else if (isApiError(caught) && caught.code === 'validation') setError(t('teams.descriptionTooLong'))
       else if (isApiError(caught) && caught.code === 'team_archived') setError(t('teams.error.archived'))
-      else setError(t('error.generic'))
+      else setError(t(noAnswer(caught) ? 'lost.save' : 'error.generic'))
     } finally {
       setBusy(false)
     }
